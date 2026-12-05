@@ -16,7 +16,7 @@
  * `tool.result.kind` taxonomy are kept compatible on purpose.
  */
 
-import { commitHeader, isCommitCommand, directoryOutput } from "../shell-evidence.ts";
+import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import {
@@ -203,7 +203,6 @@ function toolStep(
 			[ATTR.TOOL_CALL_ID]: blockId,
 			[ATTR.TOOL_ARGS]: input,
 			[ATTR.TOOL_RESULT_KIND]: RESULT_KIND[name] ?? "other",
-			...(str(ev["cwd"]) ? { [ATTR.TOOL_CALL_CWD]: ev["cwd"] } : {}),
 		};
 	}
 	const step = baseStep(blockId, kind, ev, subId, ts);
@@ -252,25 +251,10 @@ function mergeResult(
 		}
 	}
 	if (result["staleReadFileStateHint"]) step.attributes[ATTR.STALE_READ] = true;
-	const content = resultText(block["content"]);
-	const output = content ?? str(result["stdout"]);
+	const output = resultText(block["content"]) ?? str(result["stdout"]);
 	const successful =
 		step.status === "ok" &&
 		(typeof result["exitCode"] !== "number" || result["exitCode"] === 0);
-	if (step.kind === "tool_call") {
-		const args = asObj(step.attributes[ATTR.TOOL_ARGS]);
-		// A repeated event cwd describes the caller. A cwd in the tool's
-		// own receipt is independent evidence, even when it equals the caller's.
-		const envelope = str(ev["cwd"]);
-		const explicitDirectory = ["workdir", "working_directory", "cwd"].some((field) => field in args);
-		const receiptCwd = (soleResult ? str(result["cwd"]) : undefined) ??
-			(explicitDirectory || envelope !== step.attributes[ATTR.TOOL_CALL_CWD] ? envelope : undefined);
-		if (receiptCwd) step.attributes[ATTR.TOOL_RESULT_CWD] = receiptCwd;
-		if (successful && step.attributes[ATTR.TOOL_RESULT_KIND] === "bash") {
-			const path = directoryOutput(args, soleResult ? output : content);
-			if (path) step.attributes[ATTR.DIRECTORY_OUTPUT] = path;
-		}
-	}
 	const commitMatch =
 		successful && step.attributes[ATTR.TOOL_RESULT_KIND] === "bash" && isCommitCommand(asObj(step.attributes[ATTR.TOOL_ARGS]), str(step.attributes[ATTR.TOOL_NAME]) ?? "")
 			? output && commitHeader(output)

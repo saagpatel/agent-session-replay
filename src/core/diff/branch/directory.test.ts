@@ -20,17 +20,20 @@ function bash(id: string, command: string, second: number, output = "", args = {
 	];
 }
 const graphFor = (...events: unknown[]) => buildBranchGraph(parseClaudeCodeEvents([session, ...events]), {});
-function localPwd(workdir?: string, readFile = "y.ts") {
+function localPwd(readFile = "y.ts") {
 	return parseCodexEvents([
 		{ type: "session_meta", payload: { id: "fixture", cwd: root } },
 		{ type: "response_item", timestamp: time(1), payload: {
-			type: "local_shell_call", id: "pwd", action: { command: ["pwd"], ...(workdir ? { working_directory: workdir } : {}) },
+			type: "local_shell_call", id: "pwd", action: { command: ["pwd"] },
 		} },
 		{ type: "response_item", timestamp: time(2), payload: {
 			type: "local_shell_call_output", id: "pwd", status: "completed", output: "Process exited with code 0\nOutput:\n/work/other\n",
 		} },
 		{ type: "response_item", timestamp: time(3), payload: {
 			type: "local_shell_call", id: "read", action: { command: ["cat", readFile] },
+		} },
+		{ type: "response_item", timestamp: time(4), payload: {
+			type: "local_shell_call_output", id: "read", status: "completed", output: "Process exited with code 0\nOutput:\n",
 		} },
 	]);
 }
@@ -55,46 +58,75 @@ test("unfamiliar Claude records are counted in the branch report with both neigh
 	assert.match(renderBranchReport(report), /1 unsupported record/i);
 });
 
-test("a successful literal cd carries the session-relative directory to the next read", () => {
-	const graph = graphFor(...bash("move", "cd sub", 1), ...bash("read", "cat x.ts", 3));
-	assert.deepEqual(graph.nodes.filter((n) => n.stepId === "read").map((n) => n.target), ["sub/x.ts"]);
-});
+function assertRead(graph: ReturnType<typeof buildBranchGraph>, target: string, id = "read") {
+	const nodes = graph.nodes.filter((n) => n.stepId === id && n.action === "read");
+	assert.deepEqual(nodes.map((n) => [n.target, n.status]), [[target, "ok"]]);
+}
 
-test("a single absolute pwd result locates the next read outside the workspace", () => {
-	for (const graph of [graphFor(...bash("pwd", "pwd", 1, "/work/other\n"), ...bash("read", "cat y.ts", 3)),
-		buildBranchGraph(localPwd(), {})]) {
-		assert.deepEqual(graph.nodes.filter((n) => n.stepId === "read").map((n) => n.target), ["/work/other/y.ts"]);
-	}
-});
-
-test("a conflicting call directory and pwd receipt leave a single unresolved read", () => {
-	for (const graph of [graphFor(...bash("pwd", "pwd", 1, "/work/other", { workdir: root }), ...bash("read", "cat y.ts", 3)),
-		buildBranchGraph(localPwd(root), {}), buildBranchGraph(localPwd(root, "two words.ts"), {})]) {
-		assert.deepEqual(graph.nodes.filter((n) => n.stepId === "read").map((n) => [n.action, n.target]), [["read", null]]);
-	}
-});
-
-test("cd agrees with its receipt before its destination can locate later reads", () => {
+test("cd in a previous call does not locate a read, but the read's own workdir does", () => {
 	const [call, receipt] = bash("move", "cd sub", 1);
-	for (const events of [
-		[call, { ...receipt, cwd: "/work/other" }],
-		[{ ...call, cwd: root }, { ...receipt, cwd: root, toolUseResult: { cwd: root } }],
-		bash("move", "cd sub", 1, "/work/other"),
-		[{ ...call, cwd: root }, { ...receipt, cwd: "/work/other" }],
-	]) {
-		const graph = graphFor(...events, ...bash("read", "cat x.ts", 3));
-		assert.deepEqual(graph.nodes.filter((n) => n.stepId === "read").map((n) => n.target), [null]);
-	}
+	const move = [call, { ...receipt, toolUseResult: { exitCode: 0 } }];
+	assertRead(graphFor(...move, ...bash("read", "cat x.ts", 3)), "x.ts");
+	assertRead(graphFor(...move, ...bash("read", "cat x.ts", 3, "", { workdir: "sub" })), "sub/x.ts");
+	const read = bash("read", "cat x.ts", 3).map((event) => ({ ...event, cwd: root }));
+	assertRead(graphFor(...move, ...read), "x.ts");
 });
 
-test("directory evidence stays in its sidechain and requires a successful single-path receipt", () => {
-	const failed = bash("failed", "cd wrong", 7);
-	const graph = graphFor(
-		...bash("move", "cd sub", 1).map((ev) => ({ ...ev, isSidechain: true, agentId: "helper" })),
-		...bash("child", "cat child.ts", 3).map((ev) => ({ ...ev, isSidechain: true, agentId: "helper" })),
-		...bash("noisy", "pwd", 5, "/outside\n/second\n"),
-		failed[0], { ...failed[1], toolUseResult: { exitCode: 1 } },
-		...bash("main", "cat main.ts", 9),
-	);
-	assert.deepEqual(graph.nodes.filter((n) => n.action === "read").map((n) => n.target), ["sub/child.ts", "main.ts"]);
+test("an anonymous sidechain cd cannot redirect a main-run read", () => {
+	const sidechain = bash("move", "cd sub", 1).map((event) => ({ ...event, isSidechain: true }));
+	assertRead(graphFor(...sidechain, ...bash("read", "cat x.ts", 3)), "x.ts");
+});
+
+test("a directory call without successful completion cannot redirect a later read", () => {
+	const [move, receipt] = bash("move", "cd sub", 1);
+	const read = bash("read", "cat x.ts", 3);
+	for (const events of [
+		[move],
+		[move, receipt], // Receipt without an exit code.
+		[move, { ...receipt, toolUseResult: { exitCode: 1 } }],
+		[move, { ...receipt, toolUseResult: { interrupted: true } }],
+	]) assertRead(graphFor(...events, ...read), "x.ts");
+});
+
+test("conflicting command and cmd keys cannot supply a later call's directory", () => {
+	const move = bash("move", "cd sub", 1, "", { cmd: "pwd" });
+	assertRead(graphFor(...move, ...bash("read", "cat x.ts", 3)), "x.ts");
+});
+
+test("a shell wrapper's cd locates its own read only", () => {
+	const graph = graphFor(...bash("wrapped", "bash -lc 'cd sub && cat x.ts'", 1), ...bash("read", "cat x.ts", 3));
+	assertRead(graph, "sub/x.ts", "wrapped");
+	assertRead(graph, "x.ts");
+});
+
+test("a successful pwd receipt cannot redirect a later Claude or Codex read", () => {
+	assertRead(graphFor(...bash("pwd", "pwd", 1, "/work/other\n"), ...bash("read", "cat y.ts", 3)), "y.ts");
+	assertRead(buildBranchGraph(localPwd(), {}), "y.ts");
+});
+
+test("an argv filename containing spaces is exactly one read target", () => {
+	assertRead(buildBranchGraph(localPwd("two words.ts"), {}), "two words.ts");
+});
+
+test("a Codex exec cell's pwd receipt cannot redirect the next inner call", () => {
+	const input = [
+		'text(await tools.exec_command({cmd:"cd stale"}));',
+		'text(await tools.exec_command({cmd:"pwd"}));',
+		'text(await tools.exec_command({cmd:"cat x.ts"}));',
+	].join(" ");
+	const trace = parseCodexEvents([
+		{ type: "session_meta", payload: { id: "fixture", cwd: root } },
+		{ type: "response_item", timestamp: time(1), payload: {
+			type: "function_call", name: "exec", call_id: "cell", arguments: JSON.stringify({ input }),
+		} },
+		{ type: "response_item", timestamp: time(2), payload: {
+			type: "function_call_output", call_id: "cell", output: [
+				{ type: "text", text: "Script completed\n" },
+				{ type: "text", text: JSON.stringify({ chunk_id: "move", exit_code: 0, output: "" }) },
+				{ type: "text", text: JSON.stringify({ chunk_id: "pwd", exit_code: 0, output: "/work/other\n" }) },
+				{ type: "text", text: JSON.stringify({ chunk_id: "read", exit_code: 0, output: "fixture" }) },
+			],
+		} },
+	]);
+	assertRead(buildBranchGraph(trace, {}), "x.ts", "cell");
 });

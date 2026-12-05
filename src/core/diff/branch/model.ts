@@ -1,6 +1,6 @@
 /** Evidence-only branch reconstruction; no filesystem access or execution. */
-import { ATTR, type ExecPart, type Step, type Trace } from "../../types.ts";
-import { directoryCommand, shellCommand, shellEvidence, type ShellEvidence } from "../../shell-evidence.ts";
+import { ATTR, type ExecPart, type Trace } from "../../types.ts";
+import { shellCommand, shellEvidence, type ShellEvidence } from "../../shell-evidence.ts";
 import {
 	classifyCommand,
 	literalExecCalls,
@@ -8,7 +8,7 @@ import {
 	splitStages,
 } from "../normalize.ts";
 import type { DiffAction, DiffStatus } from "../types.ts";
-import { absolute, lineagePath, readPath, workingDirectory } from "./path.ts";
+import { lineagePath, workingDirectory } from "./path.ts";
 import type {
 	Branch,
 	BranchGraph,
@@ -50,46 +50,7 @@ interface Effect extends EditEffect {
 	applied: boolean;
 }
 
-type Directories = Map<string | null, { path: string | null; at: number; stepId: string }>;
-
-/** Resolve this operation's directory and retain completed evidence for its own context. */
-function operationDirectory(
-	directories: Directories, step: Step, cwd: string | null | undefined,
-	args: Json, command: string | undefined,
-): string | null {
-	const context = step.subagent_id ?? null;
-	const previous = directories.get(context);
-	const overlapping = previous !== undefined && previous.stepId !== step.step_id && !(previous.at <= Date.parse(step.started_at));
-	const callCwd = str(step.attributes[ATTR.TOOL_CALL_CWD]);
-	const inherited = previous ? (overlapping ? null : previous.path) : callCwd ?? cwd;
-	const directory = workingDirectory(inherited, args);
-	const hasWorkdir = ["workdir", "working_directory", "cwd"].some((field) => field in args);
-	const call = hasWorkdir ? directory : callCwd ? absolute(callCwd) : undefined;
-	const receiptCwd = str(step.attributes[ATTR.TOOL_RESULT_CWD]);
-	const receipt = receiptCwd === undefined ? undefined : absolute(receiptCwd);
-	const change = command === undefined ? null : directoryCommand(command);
-	const expected = change?.kind === "cd" ? workingDirectory(directory, { cwd: change.path }) : call;
-	const printed = str(step.attributes[ATTR.DIRECTORY_OUTPUT]);
-	const output = printed === undefined ? undefined : absolute(printed);
-
-	const observations = [expected, receipt, output].filter((value) => value !== undefined);
-	const conflict = new Set(observations).size > 1;
-	const next = change?.kind === "cd" ? expected : output;
-	const results = step.attributes[ATTR.EXEC_RESULTS];
-	const yielded = Array.isArray(results) && results.some((result) => obj(result)["exit_code"] === null);
-	const successful = step.ended_at && (step.status ?? "ok") === "ok" && !yielded;
-	if (conflict || (change && next !== undefined && successful)) {
-		const at = Date.parse(step.ended_at ?? "");
-		directories.set(context, {
-			path: conflict || overlapping ? null : next ?? null,
-			at: overlapping ? Math.max(previous.at, at) : at,
-			stepId: step.step_id,
-		});
-	}
-	return conflict ? null : directory;
-}
-
-function operations(trace: Trace, directories: Directories = new Map()): Operation[] {
+function operations(trace: Trace): Operation[] {
 	const out: Operation[] = [];
 	// Use the same literal argv boundaries for label matching and branch nodes.
 	const labelSteps = trace.steps.map((step) => {
@@ -118,9 +79,7 @@ function operations(trace: Trace, directories: Directories = new Map()): Operati
 		const name = str(step.attributes[ATTR.TOOL_NAME]) ?? "";
 		const args = obj(step.attributes[ATTR.TOOL_ARGS]);
 		const fullCommand = shellCommand(args);
-		const directory = step.kind === "tool_call"
-			? operationDirectory(directories, step, cwd, args, SHELL_TOOLS.has(name) ? fullCommand : undefined)
-			: null;
+		const directory = workingDirectory(cwd, args);
 		const settled =
 			Boolean(step.ended_at) ||
 			step.status === "error" ||
@@ -184,7 +143,7 @@ function operations(trace: Trace, directories: Directories = new Map()): Operati
 							[ATTR.PATCH_CONFIRMED]: patchOK,
 							...(chunk ? { [ATTR.EXEC_RESULTS]: [chunk] } : {}),
 						},
-					}] }, directories);
+					}] });
 					for (const op of child)
 						out.push({ ...op, call: i, node: { ...op.node, part: part++, index: out.length } });
 				}
@@ -243,7 +202,6 @@ function operations(trace: Trace, directories: Directories = new Map()): Operati
 				str(args["cwd"]);
 			if (workdir !== undefined)
 				directoryStages.push(`cd ${JSON.stringify(workdir)}`);
-			let stageDirectory = directory;
 			for (const stage of stages) {
 				const classes = classifyCommand(
 					[...directoryStages, stage].join(" && "),
@@ -266,29 +224,20 @@ function operations(trace: Trace, directories: Directories = new Map()): Operati
 								Boolean(l.target?.endsWith(`/${c.target}`)),
 						);
 					if (at >= 0) consumed.add(at);
-					const target = c.file ? (c.action === "read" ? readPath(c.file, cwd, stageDirectory) : lineagePath(c.file, cwd, stageDirectory))
-						: at >= 0 ? (own[at]?.target ?? null) : c.target;
 					add(
 						own[at]?.action ?? c.action,
-						target,
+						at >= 0 ? (own[at]?.target ?? null) : c.target,
 						{ command: stage, evidence: shellEvidence(stage) ?? undefined, unparsed },
-						c.file && target === null ? "unknown" : own[at]?.status ?? (stages.length === 1 ? status : "unknown"),
+						own[at]?.status ?? (stages.length === 1 ? status : "unknown"),
 					);
 				}
-				if (/^\s*cd\s/.test(stage)) {
-					directoryStages.push(stage);
-					const move = directoryCommand(stage);
-					stageDirectory = move?.kind === "cd" ? workingDirectory(stageDirectory, { cwd: move.path }) : null;
-				}
+				if (/^\s*cd\s/.test(stage)) directoryStages.push(stage);
 			}
 			for (let i = 0; i < own.length; i++) {
 				const label = own[i];
 				if (!consumed.has(i) && label)
 					add(label.action, label.target, { unparsed }, label.status);
 			}
-		} else if ((name === "Read" || name === "read_file") && file) {
-			const target = readPath(file, cwd, directory);
-			add("read", target, {}, target === null ? "unknown" : status);
 		} else if (own.length) {
 			for (const label of own)
 				add(label.action, label.target, { unparsed: READ_TOOLS.has(name) ? undefined : name || "unknown tool" }, label.status);

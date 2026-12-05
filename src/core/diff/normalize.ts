@@ -285,9 +285,8 @@ function resolveIn(file: string, where: Where): string | null {
 }
 
 /** A file part whose location is unknown: no target, and never a known result. */
-function located(action: "read" | "write", file: string, where: Where): Classified {
-	const target = resolveIn(file, where);
-	return { action, target, file, ...(target === null ? { unlocated: true } : {}) };
+function located(action: "read" | "write", target: string | null): Classified {
+	return target === null ? { action, target: null, unlocated: true } : { action, target };
 }
 
 /** `workdir` null means one was given but could not be read (it is unknown). */
@@ -332,8 +331,6 @@ function fileArgs(ws: string[]): string[] {
 interface Classified {
 	action: DiffAction;
 	target: string | null;
-	/** Original path operand, before workspace-relative display normalization. */
-	file?: string;
 	/** Shown in the label but not part of the alignment signature. */
 	note?: string;
 	/** A command that feeds a pipe: the pipeline's exit status is the last command's. */
@@ -357,7 +354,7 @@ function classifyStage(stage: string, where: Where, coverage?: NormalizationCove
 	const teeAt = cmds.findIndex((c, i) => i > 0 && words(c)[0] === "tee");
 	const teeInto = teeAt > 0 ? words(cmds[teeAt] as string).slice(1).find((w) => !w.startsWith("-")) : undefined;
 	if (teeInto && !teeInto.startsWith("/dev/")) {
-		const write = located("write", teeInto, where);
+		const write = located("write", resolveIn(teeInto, where));
 		return [...base, teeAt === cmds.length - 1 ? write : { ...write, piped: true }];
 	}
 	return base;
@@ -381,7 +378,7 @@ function classifyFirst(stage: string, where: Where, coverage?: NormalizationCove
 	// `cat > f <<EOF`, `printf … > f`, `echo … >> f`, `… | tee f`: writing a file.
 	// Only unquoted redirects count: `echo "==> Building"` writes nothing.
 	const into = WRITE_CMDS.has(head) ? redirectTarget(toks) : undefined;
-	if (into && !into.startsWith("/dev/")) return [located("write", into, where)];
+	if (into && !into.startsWith("/dev/")) return [located("write", resolveIn(into, where))];
 	if (!head || NOISE_CMDS.has(head)) return [];
 	// sed fails closed: only `sed -n '<range>p' file…` is a read.
 	const sedRead = head === "sed" ? plainSedRead(withoutLeadingEnv(toks)) : null;
@@ -394,7 +391,7 @@ function classifyFirst(stage: string, where: Where, coverage?: NormalizationCove
 		if (coverage && files.length > MAX_STAGES) coverage.truncated = true;
 		return files
 			.slice(0, MAX_STAGES)
-			.map((f) => located("read", f, where));
+			.map((f) => located("read", resolveIn(f, where)));
 	}
 	// Read-only git inspection is a read of repo state, not a command that changes it.
 	if (head === "git" && GIT_READS.has(ws[1] ?? "") && !(ws[1] === "branch" && branchMutates(ws.slice(2))))

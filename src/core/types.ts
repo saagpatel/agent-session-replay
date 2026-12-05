@@ -110,10 +110,6 @@ export const ATTR = {
 	TOOL_CALL_ID: "gen_ai.tool.call.id",
 	TOOL_ARGS: "tool.arguments",
 	TOOL_RESULT_KIND: "tool.result.kind",
-	/** Single absolute path printed by a successful, literal cd or pwd. */
-	DIRECTORY_OUTPUT: "tool.output.directory",
-	TOOL_CALL_CWD: "tool.call.cwd",
-	TOOL_RESULT_CWD: "tool.result.cwd",
 	/** UUIDs of Claude user events whose tool results were merged into this step. */
 	CLAUDE_RESULT_EVENT_UUIDS: "claude.result_event_uuids",
 	/** Whether an Agent result conveys completed output or only a launch receipt. */

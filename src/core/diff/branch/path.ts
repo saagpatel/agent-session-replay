@@ -1,5 +1,5 @@
 /** Lexical POSIX identities only; no filesystem or symlink claims. */
-export function absolute(path: string): string | null {
+function absolute(path: string): string | null {
 	if (!path.startsWith("/")) return null;
 	const parts: string[] = [];
 	for (const part of path.split("/")) {
@@ -7,17 +7,6 @@ export function absolute(path: string): string | null {
 		else if (part && part !== ".") parts.push(part);
 	}
 	return `/${parts.join("/")}`;
-}
-
-/** Read labels retain the full path outside the workspace. */
-export function readPath(path: string, root: string | null | undefined, directory: string | null): string | null {
-	const resolved = absolute(path.startsWith("/") ? path : directory ? `${directory}/${path}` : "");
-	if (!resolved) return null;
-	const base = root ? absolute(root) : null;
-	if (!base) return resolved;
-	if (resolved === base) return ".";
-	const prefix = base === "/" ? base : `${base}/`;
-	return resolved.startsWith(prefix) ? resolved.slice(prefix.length) : resolved;
 }
 
 export function workingDirectory(root: string | null | undefined, args: Record<string, unknown>): string | null {
@@ -34,6 +23,9 @@ export function lineagePath(path: string, root: string | null | undefined, direc
 	const base = root ? absolute(root) : null;
 	const dir = directory ? absolute(directory) : null;
 	if (!base || !dir || !path) return null;
-	const target = readPath(path, base, dir);
-	return target?.startsWith("/") ? `external:${target}` : target;
+	const resolved = absolute(path.startsWith("/") ? path : `${dir}/${path}`);
+	if (!resolved) return null;
+	if (resolved === base) return ".";
+	const prefix = base === "/" ? base : `${base}/`;
+	return resolved.startsWith(prefix) ? resolved.slice(prefix.length) : `external:${resolved}`;
 }
