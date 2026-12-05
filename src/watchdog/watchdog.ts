@@ -394,6 +394,10 @@ async function tickWithProgress(
 			continue;
 		}
 		report.scannedSessions += 1;
+		// Record the retry requirement before parsing, so a read failure that
+		// exits early cannot leave an earlier "done" entry in place.
+		if (session.incomplete)
+			dirty = markProcessed(state, session.path, session.mtimeMs, true, nowMs) || dirty;
 
 		let trace: Trace;
 		let windowed: boolean;
