@@ -68,6 +68,7 @@ export function ccEvents(
 			type: "user",
 			uuid: `r${i}`,
 			timestamp: ts(),
+			...(tool.name === "Bash" ? { toolUseResult: { exitCode: tool.error ? 1 : 0 } } : {}),
 			message: {
 				role: "user",
 				content: [
@@ -77,7 +78,7 @@ export function ccEvents(
 						is_error: Boolean(tool.error),
 						content:
 							tool.error ??
-							("output" in tool && tool.output
+							("output" in tool && tool.output !== undefined
 								? tool.output
 								: tool.name === "Bash" && /\btest\b/.test(tool.command)
 									? PASS_SUMMARY

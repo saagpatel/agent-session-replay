@@ -83,6 +83,8 @@ export interface DiffStep {
 	/** Short human label: "edit src/parse.ts", "test pnpm test". */
 	label: string;
 	status: DiffStatus;
+	/** An attributable test outcome. The shell command can have a status without one. */
+	testOutcome?: "passed" | "failed";
 	/**
 	 * For a test run: what the runner's own summary line said, when the step's
 	 * output had one that could be tied to this test alone.

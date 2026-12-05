@@ -8,7 +8,7 @@ import type { Trace } from "../types.ts";
 import { alignSteps } from "./align.ts";
 import { normalizeTrace } from "./normalize.ts";
 import { explainDivergence, rankDivergences } from "./rank.ts";
-import { clipForDisplay, type DiffStep, isFailure, type RunDiff, type RunSide, type RunVerdict } from "./types.ts";
+import { clipForDisplay, type DiffStep, type RunDiff, type RunSide, type RunVerdict } from "./types.ts";
 
 /** Opt-in work equivalence; the existing Run Diff path remains unchanged. */
 export { alignEquivalent as diffRunsEquivalent } from "./equiv/align.ts";
@@ -32,15 +32,15 @@ export function runVerdict(
 		const s = steps[i] as DiffStep;
 		if (s.action !== "test") continue;
 		const name = `\`${clipForDisplay(s.target ?? "tests")}\``;
-		if (isFailure(s.status))
+		if (s.testOutcome === "failed")
 			return {
 				verdict: "failed",
 				reason: `last test run ${name} ${s.summary === "fail" ? "reported failing tests" : "exited with a failure"}`,
 			};
-		if (s.status === "ok" && s.summary === "pass")
-			return { verdict: "passed", reason: `last test run ${name} exited cleanly and reported passing tests` };
+		if (s.testOutcome === "passed")
+			return { verdict: "passed", reason: `last test run ${name} reported passing tests and the command exited cleanly` };
 		if (s.status === "ok")
-			return { verdict: "unclear", reason: `last test run ${name} exited cleanly but printed no passing summary` };
+			return { verdict: "unclear", reason: `no passing summary with a confirmed clean exit can be attributed to ${name}` };
 		if (s.summary === "pass")
 			return { verdict: "unclear", reason: `last test run ${name} reported passing tests but its exit status is unknown` };
 		return { verdict: "unclear", reason: `last test run ${name} has no clear result` };

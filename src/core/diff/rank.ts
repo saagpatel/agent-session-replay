@@ -237,6 +237,7 @@ export function describeStep(s: DiffStep): string {
 			phrase = `created ${t}`;
 			break;
 		case "test":
+			if (!s.testOutcome) return `issued a command containing ${t}, with no clear test result`;
 		case "run":
 			phrase = `ran ${t}`;
 			break;
@@ -266,7 +267,7 @@ export function describeStep(s: DiffStep): string {
 	}
 	if (isFailure(s.status)) return `${phrase}, which failed`;
 	// "Passed" needs the runner's own summary; a clean exit alone says less.
-	if (s.action === "test") return s.summary === "pass" ? `${phrase}, which passed` : `${phrase}, which exited cleanly`;
+	if (s.testOutcome === "passed") return `${phrase}, which passed`;
 	return phrase;
 }
 
@@ -293,11 +294,12 @@ export function explainDivergence(
 	let first: string;
 	if (r.left && r.right && r.relation === "same") {
 		const who = isFailure(r.left.status) ? left.label : right.label;
-		const shared = describeStep({ ...r.left, status: "ok" }).replace(
-			/, which passed$/,
-			"",
-		);
-		first = `${at} both runs ${shared}, but it failed only for ${who}.`;
+		if (r.left.action === "test" && (!r.left.testOutcome || !r.right.testOutcome)) {
+			first = `${at} both commands included ${code(r.left.target)}, and only ${who}'s command failed.`;
+		} else {
+			const shared = describeStep({ ...r.left, status: "ok" }).replace(/, which passed$/, "");
+			first = `${at} both runs ${shared}, but it failed only for ${who}.`;
+		}
 	} else if (r.left && r.right) {
 		first = `${at} ${left.label} ${describeStep(r.left)}, while ${right.label} ${describeStep(r.right)}.`;
 	} else {

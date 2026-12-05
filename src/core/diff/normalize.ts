@@ -298,20 +298,27 @@ function whereFor(root: string | null | undefined, workdir: string | null | unde
 	return { root: base, dir };
 }
 
-/** Drop `cd x &&`, env assignments and `bash -lc` wrappers to reach the real command. */
+/** Unwrap a literal shell script. Keep its entire body for outcome attribution. */
 function coreCommand(cmd: string): string {
-	let c = cmd.trim();
-	const wrapped = /^(?:\/bin\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1$/.exec(c);
-	if (wrapped?.[2]) c = wrapped[2].trim();
-	for (;;) {
-		const env = /^[A-Z_][A-Z0-9_]*=\S*\s+/.exec(c);
-		if (env) {
-			c = c.slice(env[0].length);
-			continue;
-		}
-		break;
-	}
-	return c;
+	const source = cmd.trim();
+	const wrapped = /^(?:\/bin\/)?(?:ba|z)?sh\s+-l?c\s+(?:'([^']*)'|"([^"$`\\]*)")$/.exec(source);
+	return (wrapped?.[1] ?? wrapped?.[2] ?? source).trim();
+}
+
+/** A line filter reading stdin, with no file operand that could supply a stale summary. */
+const STDIN_LINE_FILTER = /^(?:head|tail)(?:[ \t]+(?:-\d+|-n[ \t]*[+-]?\d+|--lines(?:=|[ \t]+)[+-]?\d+))?(?:[ \t]+--)?(?:[ \t]+-)?$/;
+
+function soloTest(script: string): boolean {
+	const [first, filter, ...rest] = pipeline(script);
+	if (!first || rest.length || (filter !== undefined && !STDIN_LINE_FILTER.test(filter))) return false;
+	const runner = first.replace(/[ \t]+2>&1$/, "");
+	// Quoted literal arguments are data. Reject other shell syntax and expansions
+	// before stripping assignments: an assignment can itself run a command.
+	const literal = runner.replace(/'[^'\n]*'|"[^"$`\\\n]*"/g, "ARG");
+	if (/[\r\n;&|<>(){}$`\\'"#]/.test(literal)) return false;
+	const invocation = literal.replace(/^(?:[A-Za-z_]\w*=\S*[ \t]+)+/, "").replace(RUNNER_PREFIX, "");
+	const test = TEST_RE.exec(invocation);
+	return !!test && /^([ \t]|$)/.test(invocation.slice(test[0].length));
 }
 
 /** Path-looking arguments of a read command (`sed -n 1,80p src/a.ts` -> [src/a.ts]). */
@@ -349,6 +356,12 @@ function classifyStage(stage: string, where: Where, coverage?: NormalizationCove
 	const base = classifyFirst(stage, where, coverage).map((c) =>
 		cmds.length > 1 ? { ...c, piped: true } : c,
 	);
+	// A downstream runner is visible as a test attempt, even though it cannot
+	// own this pipeline's output or verdict.
+	for (const downstream of cmds.slice(1)) {
+		for (const c of classifyFirst(downstream, where))
+			if (c.action === "test") base.push({ ...c, piped: true });
+	}
 	// `… | tee f` also writes f, after the command that feeds it; tee owns the
 	// pipeline's status only when it is the last command.
 	const teeAt = cmds.findIndex((c, i) => i > 0 && words(c)[0] === "tee");
@@ -518,10 +531,7 @@ function chainOf(seps: string[]): Chain {
 interface CommandParts {
 	parts: Classified[];
 	chain: Chain;
-	/**
-	 * The command is one test run and nothing else that prints (a `cd` aside),
-	 * so any test summary in its output came from that run.
-	 */
+	/** The command is a standalone test, optionally with one stdin line filter. */
 	solo: boolean;
 }
 
@@ -543,9 +553,14 @@ function commandParts(
 	// such scripts never hand their exit status to one stage.
 	const control = raw.some((x) => CONTROL_RE.test(x));
 	// Loop and case headers (`for f in a b`) are not commands themselves.
-	const stages = raw.map((x) => (/^(?:for|case|select)\s/.test(x) ? "" : x.replace(CONTROL_RE, "").trim()));
+	const inCase = raw.some((stage) => /^case\s/.test(stage));
+	const stages = raw.map((stage) => {
+		// Keep a runner in a group or case arm visible as an uncertain attempt.
+		const body = inCase ? stage.replace(/^(?:case\s+\S+\s+in\s+)?[\w*?|.-]+\)\s*/, "") : stage;
+		if (/^(?:for|case|select)\s/.test(body)) return "";
+		return body.replace(CONTROL_RE, "").replace(/^\(+\s*/, "").trim();
+	});
 	const parts: Classified[] = [];
-	let printing = 0;
 	stages.forEach((stage, i) => {
 		const last = i === stages.length - 1;
 		// A `cd` moves where the following stages run; it stays a stage, so a
@@ -558,12 +573,11 @@ function commandParts(
 			if (dynamicCd(w[1])) where.lost = true;
 			where.dir = to;
 		}
-		else if (stage) printing++;
 		for (const c of classifyStage(stage, where, coverage)) parts.push(last ? c : { ...c, last });
 	});
 	if (coverage && parts.some((c, i) => i >= MAX_STAGES && c.action !== "test" && c.last === false))
 		coverage.truncated = true;
-	const solo = !control && printing === 1 && parts.length === 1 && parts[0]?.action === "test";
+	const solo = parts.length === 1 && parts[0]?.action === "test" && soloTest(core);
 	// Every separator counts, including those around dropped stages: the
 	// `|| true` in `false && npm test || true` decides what the exit status means.
 	return {
@@ -587,12 +601,11 @@ function commandOf(args: unknown): string | undefined {
 	const a = asObj(args);
 	const cmd = a["cmd"] ?? a["command"];
 	if (typeof cmd === "string") return cmd;
-	if (Array.isArray(cmd)) {
-		const parts = cmd.filter((x): x is string => typeof x === "string");
+	if (Array.isArray(cmd) && cmd.every((x): x is string => typeof x === "string")) {
 		// ["bash", "-lc", "<script>"] -> the script
-		if (parts.length >= 3 && /sh$/.test(parts[0] ?? "") && /^-l?c$/.test(parts[1] ?? ""))
-			return parts.slice(2).join(" ");
-		return parts.join(" ");
+		if (/^(?:\/bin\/)?(?:sh|bash|zsh)$/.test(cmd[0] ?? "") && /^-l?c$/.test(cmd[1] ?? ""))
+			return cmd[2];
+		return cmd.map((word) => /^[\w./:=+-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`).join(" ");
 	}
 	return undefined;
 }
@@ -828,15 +841,17 @@ interface Unit {
 	/** See `CommandParts.solo`: only then can a test summary speak for the test. */
 	solo?: boolean;
 	result: DiffStatus | "pending";
+	exitCode?: number;
 	testFailures: boolean;
 	testPasses: boolean;
+	completeSummary?: "pass" | "fail";
 	/** A yielded command waiting on this session's final result. */
 	sessionId?: string;
 	/** A `write_stdin` poll of this session; carries no steps of its own. */
 	pollOf?: string;
 }
 
-type UnitResult = Pick<Unit, "result" | "testFailures" | "testPasses" | "sessionId">;
+type UnitResult = Pick<Unit, "result" | "exitCode" | "testFailures" | "testPasses" | "completeSummary" | "sessionId">;
 
 
 /** Calls in an exec cell that write one result chunk each. */
@@ -846,8 +861,8 @@ const UNKNOWN: UnitResult = { result: "unknown", testFailures: false, testPasses
 
 function chunkResult(r: ExecResult | undefined): UnitResult {
 	if (!r) return UNKNOWN;
-	const evidence = { testFailures: r.test_failures, testPasses: r.test_passes };
-	if (r.exit_code !== null) return { result: r.exit_code === 0 ? "ok" : "error", ...evidence };
+	const evidence = { testFailures: r.test_failures, testPasses: r.test_passes, completeSummary: r.test_summary };
+	if (r.exit_code !== null) return { result: r.exit_code === 0 ? "ok" : "error", exitCode: r.exit_code, ...evidence };
 	if (r.session_id) return { result: "pending", ...evidence, sessionId: r.session_id };
 	return { result: "unknown", ...evidence };
 }
@@ -1089,13 +1104,17 @@ function codexExecCell(step: Step, input: string, cwd: string | null | undefined
 	return out;
 }
 
-function stepResult(step: Step): { result: DiffStatus; testFailures: boolean; testPasses: boolean } {
+function stepResult(step: Step): UnitResult & { result: DiffStatus } {
 	// Parsers start a call as ok and settle it when its result arrives; a call
 	// whose result never arrived (a run cut off mid-command) proves nothing.
 	const awaited = step.kind === "tool_call" || step.kind === "agent";
 	const settled = Boolean(step.ended_at) || (step.status ?? "ok") !== "ok";
+	const exit = step.attributes[ATTR.SHELL_EXIT_CODE];
+	const summary = step.attributes[ATTR.TEST_SUMMARY];
 	return {
 		result: awaited && !settled ? "unknown" : (step.status ?? "ok"),
+		...(typeof exit === "number" ? { exitCode: exit } : {}),
+		...(summary === "pass" || summary === "fail" ? { completeSummary: summary } : {}),
 		testFailures: step.attributes[ATTR.TEST_FAILURES] === true,
 		testPasses: step.attributes[ATTR.TEST_PASSES] === true,
 	};
@@ -1193,8 +1212,6 @@ function make(
 	step: Step,
 	index: number,
 	c: Classified,
-	status: DiffStatus,
-	error: string | undefined,
 ): DiffStep {
 	// The full target identifies the step; only the label is clipped, so two
 	// long paths that share a prefix never collapse into one signature.
@@ -1210,12 +1227,11 @@ function make(
 			: c.note
 				? `${VERB[c.action]} (${c.note})`
 				: VERB[c.action],
-		status,
+		status: "unknown",
 		startedAt: step.started_at,
 		signature: `${c.action}:${target ?? ""}`,
 	};
 	if (c.note) out.note = c.note;
-	if (isFailure(status) && error) out.error = clip(error.trim(), ERROR_MAX);
 	return out;
 }
 
@@ -1263,19 +1279,29 @@ export function resolveStatuses(
 	return out;
 }
 
-/**
- * The test summary a unit's output carries, tied to its test only when the unit
- * is that test run alone (`CommandParts.solo`). A passing summary is recorded, never promoted to
- * an exit status: "passed" needs both (see `runVerdict`).
- */
-function summaries(
-	parts: Classified[],
-	testFailures: boolean,
-	testPasses: boolean,
-	solo = false,
-): Array<DiffStep["summary"]> {
-	const sum = testFailures ? "fail" : testPasses ? "pass" : undefined;
-	return parts.map(() => (solo ? sum : undefined));
+/** Apply the same evidence rules at command return and at the final poll. */
+function settle(unit: Unit, steps: DiffStep[], error: string | undefined): void {
+	const eligible = unit.solo && unit.exitCode !== undefined;
+	const filtered = unit.parts[0]?.piped;
+	const failed = filtered ? unit.completeSummary === "fail" : unit.testFailures;
+	const passed = filtered ? unit.completeSummary === "pass" && !unit.testFailures : unit.testPasses;
+	const statuses = resolveStatuses(unit.parts, unit.chain, unit.result, failed, unit.solo);
+	steps.forEach((step, i) => {
+		step.status = statuses[i] ?? "unknown";
+		if (step.action === "test" && eligible) {
+			if (failed) step.summary = "fail";
+			else if (passed) step.summary = "pass";
+			if (isFailure(step.status)) step.testOutcome = "failed";
+			else if (step.summary === "pass" && unit.exitCode === 0 && unit.result === "ok") {
+				step.testOutcome = "passed";
+				step.status = "ok";
+			}
+		}
+		if (isFailure(step.status)) {
+			if (error) step.error = clip(error.trim(), ERROR_MAX);
+			else if (step.summary === "fail") step.error = "output reports failing tests";
+		}
+	});
 }
 
 function stepUnits(step: Step, cwd: string | null | undefined, coverage?: NormalizationCoverage): Unit[] {
@@ -1344,38 +1370,18 @@ export function normalizeTrace(trace: Trace): DiffStep[] {
 				// Test summaries can arrive in any poll; keep them all.
 				waiting.unit.testFailures ||= unit.testFailures;
 				waiting.unit.testPasses ||= unit.testPasses;
+				if (unit.completeSummary && waiting.unit.completeSummary !== "fail")
+					waiting.unit.completeSummary = unit.completeSummary;
 				if (unit.result === "pending") continue;
 				const { unit: orig, steps } = waiting;
-				const statuses = resolveStatuses(orig.parts, orig.chain, unit.result, orig.testFailures, orig.solo);
-				const sums = summaries(orig.parts, orig.testFailures, orig.testPasses, orig.solo);
-				steps.forEach((d, i) => {
-					d.status = statuses[i] ?? "unknown";
-					const sum = sums[i];
-					if (sum) d.summary = sum;
-					if (isFailure(d.status) && error) d.error = clip(error.trim(), ERROR_MAX);
-				});
+				settle({ ...orig, result: unit.result, exitCode: unit.exitCode }, steps, error);
 				pending.delete(unit.pollOf);
 				continue;
 			}
 			const parts = rewritesAsEdits(unit.parts, seen);
 			if (parts.length === 0) continue;
-			const statuses = resolveStatuses(parts, unit.chain, unit.result, unit.testFailures, unit.solo);
-			const sums = summaries(parts, unit.testFailures, unit.testPasses, unit.solo);
-			const made = parts.map((c, i) =>
-				make(
-					step,
-					out.length + i,
-					c,
-					statuses[i] ?? "unknown",
-					isFailure(statuses[i] ?? "ok") && !error && unit.testFailures
-						? "output reports failing tests"
-						: error,
-				),
-			);
-			made.forEach((d, i) => {
-				const sum = sums[i];
-				if (sum) d.summary = sum;
-			});
+			const made = parts.map((c, i) => make(step, out.length + i, c));
+			settle(unit, made, error);
 			out.push(...made);
 			if (unit.result === "pending" && unit.sessionId)
 				pending.set(unit.sessionId, { unit: { ...unit, parts }, steps: made });

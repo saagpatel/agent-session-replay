@@ -399,9 +399,9 @@ test("raw JSONL for both harnesses flows through the shared parseTranscript snif
 });
 
 test("describeStep reads like a sentence fragment", () => {
-	assert.equal(describeStep(step("test", "pnpm test", "error")), "ran `pnpm test`, which failed");
-	assert.equal(describeStep(step("test", "pnpm test")), "ran `pnpm test`, which exited cleanly");
-	assert.equal(describeStep({ ...step("test", "pnpm test"), summary: "pass" }), "ran `pnpm test`, which passed");
+	assert.equal(describeStep({ ...step("test", "pnpm test", "error"), testOutcome: "failed" }), "ran `pnpm test`, which failed");
+	assert.equal(describeStep(step("test", "pnpm test", "error")), "issued a command containing `pnpm test`, with no clear test result");
+	assert.equal(describeStep({ ...step("test", "pnpm test"), testOutcome: "passed" }), "ran `pnpm test`, which passed");
 	assert.equal(describeStep(step("write", "src/new.ts")), "created `src/new.ts`");
 	assert.equal(describeStep(step("plan", null)), "updated its plan");
 });
@@ -750,7 +750,7 @@ test("test evidence from an intermediate poll survives the final one", () => {
 	const steps = normalizeTrace(
 		parseCodexEvents(
 			cellEvents([
-				{ input: execCall("npm test | cat"), chunks: [{ session_id: 7 }] },
+				{ input: execCall("npm test | tail -20"), chunks: [{ session_id: 7 }] },
 				{ input: pollCall(7), chunks: [{ session_id: 7, output: "ℹ tests 3\nℹ pass 2\nℹ fail 1" }] },
 				{ input: pollCall(7), chunks: [{ exit_code: 0 }] },
 			]),
@@ -786,10 +786,9 @@ test("passed needs both a clean exit and the runner's passing summary", () => {
 	const quiet = verdict("npm test", "done");
 	assert.equal(quiet.verdict, "unclear");
 	assert.match(quiet.verdictReason, /no passing summary/);
-	// Passing summary, but the exit belongs to `tail`.
+	// A single line filter retained the passing summary.
 	const piped = verdict("npm test | tail -3", "ℹ tests 2\nℹ pass 2\nℹ fail 0");
-	assert.equal(piped.verdict, "unclear");
-	assert.match(piped.verdictReason, /exit status is unknown/);
+	assert.equal(piped.verdict, "passed");
 	// A failing summary or a failing exit is enough to fail.
 	assert.equal(verdict("npm test | tail -3", "ℹ tests 2\nℹ pass 1\nℹ fail 1").verdict, "failed");
 	assert.equal(verdict("npm test", undefined, "Exit code 1").verdict, "failed");
@@ -814,6 +813,53 @@ function plainCalls(calls: Array<{ name: string; args: Record<string, unknown>; 
 	]);
 }
 
+const pytestPass = "3 passed in 0.12s";
+const pytestFail = "1 failed, 2 passed in 0.12s";
+
+for (const [command, exitCode, output, expected] of [
+	["false && pytest -q", 1, "", "unclear"],
+	["make build && pytest -q", 0, pytestPass, "unclear"],
+	["[ -f x ] && pytest -q", 0, pytestPass, "unclear"],
+	["pytest -q || true", 0, pytestFail, "unclear"],
+	["pytest -q 2>&1 | tail -n 20", 0, pytestPass, "passed"],
+	["pytest -q 2>&1", 0, pytestPass, "passed"],
+	["pytest -q | head -20", 0, "3 passed in", "unclear"],
+	["pytest -q", 1, pytestFail, "failed"],
+	["pytest -q | head -n 1", 0, ".", "unclear"],
+	["pytest -q | head -n 1", 1, "", "unclear"],
+	["pytest -q | tail -n 2 old.log", 0, pytestPass, "unclear"],
+	["pytest -q | head | tail", 0, pytestPass, "unclear"],
+	["pytest -q | cat", 0, "===== 1 failed in 0.12s =====", "unclear"],
+	["cd pkg && pytest -q", 0, pytestPass, "unclear"],
+	["make build; pytest -q", 1, pytestFail, "unclear"],
+	["pytest; pytest -q", 1, pytestFail, "unclear"],
+	["if true; then pytest -q; fi", 0, pytestPass, "unclear"],
+	["(pytest -q)", 0, pytestPass, "unclear"],
+	["case x in x) pytest -q;; esac", 0, pytestPass, "unclear"],
+	["cat data | pytest -q", 0, pytestPass, "unclear"],
+	["pytest -q > output.log", 1, "", "unclear"],
+	["pytest -q | head -20", 0, pytestFail, "failed"],
+	["npm test | head -1", 0, "not ok 1 - example", "unclear"],
+	["pytest -q", undefined, "===== 3 passed in 0.12s =====", "unclear"],
+	["pytest -q", undefined, "===== 1 failed in 0.12s =====", "unclear"],
+	["pytest -q", undefined, "Process exited with code 0\n3 passed in 0.12s", "unclear"],
+] as const) {
+	for (const harness of ["Claude Bash", "Codex exec_command"]) {
+		test(`runner evidence: ${harness} ${command} (exit ${exitCode}, ${output || "empty"})`, () => {
+			const cc = ccEvents(PROMPT, [{ name: "Bash", command, output }]);
+			const result = cc.find((event) => event.uuid === "r0")!;
+			result.toolUseResult = { exitCode };
+			const header = exitCode === undefined ? "" : `Process exited with code ${exitCode}\n`;
+			const trace = harness === "Claude Bash" ? parseClaudeCodeEvents(cc) : plainCalls([
+				{ name: "exec_command", args: { cmd: command }, output: `${header}Output:\n${output}` },
+			]);
+			assert.equal(diffRuns(trace, trace).left.verdict, expected);
+			const shell = trace.steps.find((step) => step.kind === "tool_call");
+			assert.equal(shell?.status, exitCode === 1 ? "error" : "ok");
+		});
+	}
+}
+
 test("a yielded plain-format command is settled by its write_stdin poll", () => {
 	const yielded = { name: "exec_command", args: { cmd: "pnpm test" }, output: "Wall time: 10s\nProcess running with session ID 123\nOutput:\n" };
 	const failing = plainCalls([
@@ -836,7 +882,7 @@ test("the stage cap never drops a test run or the final stage", () => {
 	const cmd = "npm test; git status; git diff; cat a; cat b; cat c; npm run test:integration";
 	assert.deepEqual(sig(cmd).at(-1), "test:npm test:integration");
 	const trace = parseClaudeCodeEvents(ccEvents(PROMPT, [{ name: "Bash", command: cmd, error: "Exit code 1" }]));
-	assert.equal(diffRuns(trace, trace).left.verdict, "failed");
+	assert.equal(diffRuns(trace, trace).left.verdict, "unclear");
 });
 
 test("a fan-out cell's passing summary cannot make an unattributed test pass", () => {
@@ -972,15 +1018,15 @@ test("a leading cd stays a dependency of the command after it", () => {
 	);
 	assert.deepEqual(normalizeTrace(failedCd).map((s) => s.status), ["unknown"]);
 	assert.equal(diffRuns(failedCd, failedCd).left.verdict, "unclear");
-	// The cd prints nothing, so the test still owns its own failing summary.
+	// Even a quiet cd makes the runner conditional.
 	const failedTest = parseClaudeCodeEvents(
 		ccEvents(PROMPT, [{ name: "Bash", command: "cd pkg && npm test", error: "ℹ tests 2\nℹ pass 1\nℹ fail 1" }]),
 	);
-	assert.equal(diffRuns(failedTest, failedTest).left.verdict, "failed");
+	assert.equal(diffRuns(failedTest, failedTest).left.verdict, "unclear");
 	const passed = parseClaudeCodeEvents(
 		ccEvents(PROMPT, [{ name: "Bash", command: "cd pkg && npm test", output: "ℹ tests 2\nℹ pass 2\nℹ fail 0" }]),
 	);
-	assert.equal(diffRuns(passed, passed).left.verdict, "passed");
+	assert.equal(diffRuns(passed, passed).left.verdict, "unclear");
 });
 
 test("passed and completed rest on different evidence and are not a proven difference", () => {
@@ -994,8 +1040,8 @@ test("passed and completed rest on different evidence and are not a proven diffe
 });
 
 test("two unclear runs never claim the outcome was unchanged", () => {
-	const left = parseClaudeCodeEvents(ccEvents(PROMPT, [{ name: "Edit", file: "a.ts" }, { name: "Bash", command: "npm test | tail" }]));
-	const right = parseClaudeCodeEvents(ccEvents(PROMPT, [{ name: "Edit", file: "b.ts" }, { name: "Bash", command: "npm test | tail" }]));
+	const left = parseClaudeCodeEvents(ccEvents(PROMPT, [{ name: "Edit", file: "a.ts" }, { name: "Bash", command: "npm test | cat" }]));
+	const right = parseClaudeCodeEvents(ccEvents(PROMPT, [{ name: "Edit", file: "b.ts" }, { name: "Bash", command: "npm test | cat" }]));
 	const diff = diffRuns(left, right);
 	assert.equal(diff.left.verdict, "unclear");
 	assert.match(diff.explanation, /whether it changed the outcome is unknown/);
