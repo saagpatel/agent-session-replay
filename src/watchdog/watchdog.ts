@@ -387,11 +387,17 @@ async function tickWithProgress(
 		// Idle sessions linger in the mtime window for many ticks; skip the
 		// re-parse when nothing changed AND the last pass left nothing pending
 		// (a held silent_stall waiting out quiescence, or a failed post).
-		if (canSkip(state, session.path, session.mtimeMs)) {
+		// An incomplete discovery cannot vouch for an unchanged session: its
+		// unlisted sidechains may be older than the cached mtime.
+		if (!session.incomplete && canSkip(state, session.path, session.mtimeMs)) {
 			report.skippedUnchanged += 1;
 			continue;
 		}
 		report.scannedSessions += 1;
+		// Record the retry requirement before parsing, so a read failure that
+		// exits early cannot leave an earlier "done" entry in place.
+		if (session.incomplete)
+			dirty = markProcessed(state, session.path, session.mtimeMs, true, nowMs) || dirty;
 
 		let trace: Trace;
 		let windowed: boolean;
@@ -438,6 +444,12 @@ async function tickWithProgress(
 				continue;
 			}
 			observedKeys.set(session.path, undefined);
+			if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+				// Removed between discovery and parse: an expected absence, not a
+				// coverage failure. Nothing is cached, so a reappearance is re-read.
+				console.log(`watchdog: transcript removed before parse: ${session.path}`);
+				continue;
+			}
 			report.parseFailures += 1;
 			console.error(
 				`watchdog: parse failed for ${session.path}: ${String(err)}`,
@@ -509,7 +521,7 @@ async function tickWithProgress(
 				state,
 				session.path,
 				session.mtimeMs,
-				held > 0 || failed > 0,
+				held > 0 || failed > 0 || session.incomplete === true,
 				nowMs,
 			) || dirty;
 	}

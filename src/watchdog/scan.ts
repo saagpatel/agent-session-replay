@@ -54,6 +54,7 @@ export function scanClaudeProjects(root: string, cutoffMs: number, fs: FileSyste
 			const subagentPaths: string[] = [];
 			let mtimeMs = mainStat.mtimeMs;
 			let sizeBytes = mainStat.size;
+			const diagnosticsBefore = diagnostics.length;
 			for (const sub of listDir(sidechainDir, fs, diagnostics)) {
 				if (!sub.endsWith(".jsonl")) continue;
 				const subPath = join(sidechainDir, sub);
@@ -63,7 +64,10 @@ export function scanClaudeProjects(root: string, cutoffMs: number, fs: FileSyste
 				mtimeMs = Math.max(mtimeMs, subStat.mtimeMs);
 				sizeBytes += subStat.size;
 			}
-			if (mtimeMs >= cutoffMs) sessions.push({ harness: "claude-code", path: main, subagentPaths, mtimeMs, sizeBytes });
+			// A sidechain that could not be listed or stat'ed may hold findings the
+			// main mtime does not reflect; the session must not be cached as done.
+			const incomplete = diagnostics.length > diagnosticsBefore;
+			if (mtimeMs >= cutoffMs) sessions.push({ harness: "claude-code", path: main, subagentPaths, mtimeMs, sizeBytes, ...(incomplete ? { incomplete } : {}) });
 		}
 	}
 	return { sessions, diagnostics };

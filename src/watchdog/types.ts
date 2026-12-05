@@ -20,6 +20,8 @@ export interface SessionFile {
 	subagentPaths: string[];
 	/** Newest write across main + sidechains, ms epoch. */
 	mtimeMs: number;
+	/** A sidechain listing or stat failed: the parse is not a complete pass. */
+	incomplete?: boolean;
 	/** Total bytes across main + sidechains. */
 	sizeBytes: number;
 }

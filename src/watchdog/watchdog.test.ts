@@ -1144,3 +1144,97 @@ test("a state read error fails the tick and keeps the retained ledger", async ()
 	assert.equal(readFileSync(config.statePath, "utf8"), before);
 	assert.equal(retainedPayloadStats(loadState(config.statePath)).retainedPayloads, 1);
 });
+
+test("a transcript removed between discovery and parse is not a coverage failure", async () => {
+	const { config, codexRoot } = fixture();
+	const victim = writeCodexSession(codexRoot, codexStallTranscript());
+	const original = fs.openSync;
+	(fs as { openSync: unknown }).openSync = ((path: fs.PathLike, ...rest: unknown[]) => {
+		if (String(path) === victim && existsSync(victim)) rmSync(victim);
+		return (original as (...args: unknown[]) => number)(path, ...rest);
+	});
+	syncBuiltinESMExports();
+	let report: Awaited<ReturnType<typeof tick>>;
+	try {
+		report = await tick(config, Date.now());
+	} finally {
+		(fs as { openSync: unknown }).openSync = original;
+		syncBuiltinESMExports();
+	}
+	assert.equal(report.parseFailures, 0);
+	assert.equal(reportTerminal(report, config).state, "succeeded");
+});
+
+test("a sidechain that could not be listed is examined once it recovers", async (t) => {
+	const { config, claudeRoot } = fixture();
+	const main = writeCcSession(claudeRoot, "{}\n");
+	const subs = join(main.slice(0, -6), "subagents");
+	mkdirSync(subs, { recursive: true });
+	const side = join(subs, "agent-a.jsonl");
+	writeFileSync(side, ccGrindTranscript(320));
+	const earlier = (Date.now() - 5 * 60 * 1000) / 1000;
+	fs.utimesSync(side, earlier, earlier); // the main transcript is newer than its sidechain
+
+	chmodSync(subs, 0o000);
+	t.after(() => chmodSync(subs, 0o755));
+	const blocked = await tick(config, Date.now());
+	assert.equal(blocked.discoveryDiagnostics.length, 1);
+	assert.equal(reportTerminal(blocked, config).state, "partial");
+	chmodSync(subs, 0o755);
+
+	const recovered = await tick(config, Date.now());
+	assert.equal(recovered.skippedUnchanged, 0);
+	assert.equal(postedEvents(config).filter((e) => e.context["detector"] === "grind_loop").length, 1);
+});
+
+test("a sidechain discovery failure re-reads a session that was already cached as done", async (t) => {
+	const { config, claudeRoot } = fixture();
+	const main = writeCcSession(claudeRoot, "{}\n");
+	const cached = await tick(config, Date.now());
+	assert.equal(cached.scannedSessions, 1);
+
+	const subs = join(main.slice(0, -6), "subagents");
+	mkdirSync(subs, { recursive: true });
+	const side = join(subs, "agent-a.jsonl");
+	writeFileSync(side, ccGrindTranscript(320));
+	const earlier = (Date.now() - 5 * 60 * 1000) / 1000;
+	fs.utimesSync(side, earlier, earlier); // older than the cached main mtime
+
+	chmodSync(subs, 0o000);
+	t.after(() => chmodSync(subs, 0o755));
+	const blocked = await tick(config, Date.now());
+	assert.equal(blocked.discoveryDiagnostics.length, 1);
+	assert.equal(blocked.skippedUnchanged, 0);
+	chmodSync(subs, 0o755);
+
+	const recovered = await tick(config, Date.now());
+	assert.equal(recovered.skippedUnchanged, 0);
+	assert.equal(postedEvents(config).filter((e) => e.context["detector"] === "grind_loop").length, 1);
+});
+
+test("a cached session stays pending when discovery and the main read both fail", async (t) => {
+	const { config, claudeRoot } = fixture();
+	const main = writeCcSession(claudeRoot, "{}\n");
+	const cached = await tick(config, Date.now());
+	assert.equal(cached.scannedSessions, 1);
+
+	const subs = join(main.slice(0, -6), "subagents");
+	mkdirSync(subs, { recursive: true });
+	const side = join(subs, "agent-a.jsonl");
+	writeFileSync(side, ccGrindTranscript(320));
+	const earlier = (Date.now() - 5 * 60 * 1000) / 1000;
+	fs.utimesSync(side, earlier, earlier); // older than the cached main mtime
+
+	chmodSync(subs, 0o000);
+	chmodSync(main, 0o000);
+	t.after(() => { chmodSync(subs, 0o755); chmodSync(main, 0o644); });
+	const blocked = await tick(config, Date.now());
+	assert.equal(blocked.discoveryDiagnostics.length, 1);
+	assert.equal(blocked.parseFailures, 1);
+	chmodSync(subs, 0o755);
+	chmodSync(main, 0o644);
+
+	const recovered = await tick(config, Date.now());
+	assert.equal(recovered.skippedUnchanged, 0);
+	assert.equal(postedEvents(config).filter((e) => e.context["detector"] === "grind_loop").length, 1);
+});
