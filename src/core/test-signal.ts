@@ -12,7 +12,7 @@
  */
 
 // Pytest -q omits the equals-sign borders but retains the counts and duration.
-const PYTEST_SUMMARY = /^(?:=+ )?((?:\d+ [a-z]+, )*\d+ [a-z]+) in \d+(?:\.\d+)?s(?: =+)?[ \t]*$/gm;
+const PYTEST_SUMMARY = /^(?:=+ )?((?:\d+ [a-z]+, )*\d+ [a-z]+) in \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?(?: =+)?[ \t]*$/gm;
 function pytestCount(text: string, count: RegExp): boolean {
 	for (const match of text.matchAll(PYTEST_SUMMARY))
 		if (count.test(match[1]!)) return true;
@@ -22,44 +22,36 @@ function pytestCount(text: string, count: RegExp): boolean {
 const FAIL_PATTERNS: readonly RegExp[] = [
 	/^[ \t]*ℹ fail [1-9]\d*[ \t]*$/m, // node --test
 	/^# fail [1-9]\d*[ \t]*$/m, // node --test (TAP)
-	/^[ \t]*Tests?[ \t]+.*\b[1-9]\d* failed\b.*\(\d+\)[ \t]*$/m, // vitest
-	/^Tests:[ \t]+[1-9]\d* failed, .*\d+ total[ \t]*$/m, // jest
+	/^[ \t]*Tests?[ \t]+.*\b[1-9]\d* failed\b/m, // vitest
+	/^Tests:[ \t]+[1-9]\d* failed/m, // jest
 	/^[ \t]*[1-9]\d* failing[ \t]*$/m, // mocha
-	/^test result: FAILED\..*\d+ filtered out;.*$/m, // cargo
-	/^FAIL(?:[ \t]+\S+[ \t]+[\d.]+s)?[ \t]*$/m, // go
+	/^test result: FAILED/m, // cargo
+	/^not ok\b/m, // TAP
+	/^--- FAIL:/m, // go
+	/^FAIL(?:[ \t]|$)/m, // go package / jest file summary
 ];
 
 const PASS_PATTERNS: readonly RegExp[] = [
 	/^[ \t]*ℹ fail 0[ \t]*$/m, // node --test
 	/^# fail 0[ \t]*$/m, // node --test (TAP)
-	/^[ \t]*Tests?[ \t]+\d+ passed\b.*\(\d+\)[ \t]*$/m, // vitest
+	/^[ \t]*Tests?[ \t]+\d+ passed\b/m, // vitest
 	/^Tests:[ \t]+\d+ passed, \d+ total[ \t]*$/m, // jest
-	/^[ \t]*\d+ passing(?: \([^)\n]+\))?[ \t]*$/m, // mocha
-	/^test result: ok\..*\d+ filtered out;.*$/m, // cargo
+	/^[ \t]*\d+ passing\b/m, // mocha
+	/^test result: ok\./m, // cargo
 	/^ok[ \t]+\S+[ \t]+(?:[\d.]+s|\(cached\))[ \t]*$/m, // go: `ok  pkg 0.01s`, never TAP's `ok 1 - name`
 	/^PASS[ \t]*$/m, // go
 ];
 
-/** Codex exec cells nest output as JSON strings, leaving newlines escaped. */
-function unescape(text: string): string {
-	return text.replace(/\\n/g, "\n");
-}
-
-/** Keep individual test signals for direct commands. A line filter needs a final summary. */
-export function testSignals(text: string) {
-	const t = unescape(text);
-	const failed = FAIL_PATTERNS.some((re) => re.test(t)) || pytestCount(t, /\b[1-9]\d* (?:failed|errors?)\b/);
-	if (failed) return { test_failures: true, test_passes: false, test_summary: "fail" as const };
-	const failureSignal = /^(?:not ok\b|--- FAIL:|FAIL[ \t]|test result: FAILED|Tests:[ \t]+[1-9]\d* failed|[ \t]*Tests?[ \t]+.*\b[1-9]\d* failed\b)/m;
-	if (failureSignal.test(t)) return { test_failures: true, test_passes: false };
-	const passed = PASS_PATTERNS.some((re) => re.test(t)) || pytestCount(t, /\b[1-9]\d* passed\b/);
-	if (passed) return { test_failures: false, test_passes: true, test_summary: "pass" as const };
-	const passSignal = /^(?:test result: ok\.|[ \t]*\d+ passing\b|[ \t]*Tests?[ \t]+\d+ passed\b)/m;
-	return { test_failures: false, test_passes: passSignal.test(t) };
-}
-
+/** Match actual output lines. Structured exec-cell chunks have already been decoded. */
 export function hasTestFailures(text: string): boolean {
-	return testSignals(text).test_failures;
+	return FAIL_PATTERNS.some((re) => re.test(text)) || pytestCount(text, /\b[1-9]\d* (?:failed|errors?)\b/);
+}
+
+export function testSignals(text: string) {
+	const test_failures = hasTestFailures(text);
+	const test_passes = !test_failures &&
+		(PASS_PATTERNS.some((re) => re.test(text)) || pytestCount(text, /\b[1-9]\d* passed\b/));
+	return { test_failures, test_passes };
 }
 
 export function hasTestPasses(text: string): boolean {

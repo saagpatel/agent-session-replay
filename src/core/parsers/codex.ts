@@ -361,7 +361,6 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		const signals = testSignals(output);
 		if (results.some((r) => r.test_failures) || signals.test_failures) step.attributes[ATTR.TEST_FAILURES] = true;
 		else if (results.some((r) => r.test_passes) || signals.test_passes) step.attributes[ATTR.TEST_PASSES] = true;
-		if (signals.test_summary) step.attributes[ATTR.TEST_SUMMARY] = signals.test_summary;
 	};
 
 	events.forEach((ev, idx) => {

@@ -45,6 +45,11 @@ function clip(s: string, n: number): string {
  */
 const TEST_RE =
 	/^(?:(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?test(?:[:\w-]*\b)?|node\s+--test\b|python3?\s+-m\s+(?:pytest|unittest)\b|pytest\b|cargo\s+(?:test|nextest)\b|go\s+test\b|vitest\b|jest\b|swift\s+test\b|make\s+test\b|xcodebuild\b.*\btest\b)/;
+// A runner name inside opaque shell syntax can make the last attempt uncertain.
+const POSSIBLE_TEST = new RegExp("(?:^|[\\s(){}&|'\"`])" + TEST_RE.source.slice(1));
+const LITERAL_ARGUMENT = /'[^'\n]*'|"[^"$`\\\n]*"/g;
+const LEADING_ASSIGNMENTS = /^(?:[A-Za-z_]\w*=\S*[ \t]+)+/;
+
 /** Wrappers that run the real command: stripped before the test check. */
 const RUNNER_PREFIX =
 	/^(?:(?:npx|bunx|pnpm\s+(?:exec|dlx)|yarn\s+exec|uv\s+run|poetry\s+run|timeout\s+\S+|time)\s+)+/;
@@ -298,27 +303,50 @@ function whereFor(root: string | null | undefined, workdir: string | null | unde
 	return { root: base, dir };
 }
 
-/** Unwrap a literal shell script. Keep its entire body for outcome attribution. */
+/** Drop leading env assignments and `bash -lc` wrappers to reach the real command. */
 function coreCommand(cmd: string): string {
-	const source = cmd.trim();
-	const wrapped = /^(?:\/bin\/)?(?:ba|z)?sh\s+-l?c\s+(?:'([^']*)'|"([^"$`\\]*)")$/.exec(source);
-	return (wrapped?.[1] ?? wrapped?.[2] ?? source).trim();
+	let c = cmd.trim();
+	const wrapped = /^(?:\/bin\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1$/.exec(c);
+	if (wrapped?.[2]) c = wrapped[2].trim();
+	for (;;) {
+		const env = /^[A-Z_][A-Z0-9_]*=\S*\s+/.exec(c);
+		if (env) {
+			c = c.slice(env[0].length);
+			continue;
+		}
+		break;
+	}
+	return c;
 }
 
-/** A line filter reading stdin, with no file operand that could supply a stale summary. */
-const STDIN_LINE_FILTER = /^(?:head|tail)(?:[ \t]+(?:-\d+|-n[ \t]*[+-]?\d+|--lines(?:=|[ \t]+)[+-]?\d+))?(?:[ \t]+--)?(?:[ \t]+-)?$/;
-
-function soloTest(script: string): boolean {
-	const [first, filter, ...rest] = pipeline(script);
-	if (!first || rest.length || (filter !== undefined && !STDIN_LINE_FILTER.test(filter))) return false;
-	const runner = first.replace(/[ \t]+2>&1$/, "");
-	// Quoted literal arguments are data. Reject other shell syntax and expansions
-	// before stripping assignments: an assignment can itself run a command.
-	const literal = runner.replace(/'[^'\n]*'|"[^"$`\\\n]*"/g, "ARG");
-	if (/[\r\n;&|<>(){}$`\\'"#]/.test(literal)) return false;
-	const invocation = literal.replace(/^(?:[A-Za-z_]\w*=\S*[ \t]+)+/, "").replace(RUNNER_PREFIX, "");
+/** Return the original runner invocation only if the whole script is eligible. */
+function directTest(script: string): string | undefined {
+	const runner = script.replace(/^[ \t]+|[ \t]+$/g, "").replace(/[ \t]+2>&1$/, "");
+	// Preserve offsets so target classification gets the original arguments.
+	// A quoted word cannot supply the name of an environment assignment.
+	const literal = runner.replace(LITERAL_ARGUMENT, (arg) => "%".repeat(arg.length));
+	if (/[^\S \t]|[;&|<>(){}$`\\'"#]/.test(literal)) return undefined;
+	const envLength = LEADING_ASSIGNMENTS.exec(literal)?.[0].length ?? 0;
+	const invocation = literal.slice(envLength);
 	const test = TEST_RE.exec(invocation);
-	return !!test && /^([ \t]|$)/.test(invocation.slice(test[0].length));
+	if (!test || !/^(?:[ \t]|$)/.test(invocation.slice(test[0].length))) return undefined;
+	// The display matcher also finds "test" in xcodebuild flags and paths.
+	if (invocation.startsWith("xcodebuild")) {
+		const [executable, ...args] = invocation.split(/[ \t]+/);
+		if (executable !== "xcodebuild" || !args.includes("test")) return undefined;
+	}
+	return runner.slice(envLength);
+}
+
+/** Detect possible attempts missed by ordinary stage classification without
+ * assigning a target inside a group, substitution or case arm. */
+function mayHideTest(stage: string): boolean {
+	// Keep literal command words (cat | 'pytest') while hiding quoted operators.
+	const code = stage.replace(LITERAL_ARGUMENT, (word) => word.slice(1, -1).replace(/[\s|&(){}`]/g, "%"));
+	if (/[(){}`]/.test(code)) return POSSIBLE_TEST.test(stage);
+	return code.split(/[|&]/).slice(1).some((part) =>
+		TEST_RE.test(part.trim().replace(LEADING_ASSIGNMENTS, "").replace(RUNNER_PREFIX, "")),
+	);
 }
 
 /** Path-looking arguments of a read command (`sed -n 1,80p src/a.ts` -> [src/a.ts]). */
@@ -336,6 +364,7 @@ function fileArgs(ws: string[]): string[] {
 }
 
 interface Classified {
+	possibleTest?: boolean;
 	action: DiffAction;
 	target: string | null;
 	/** Shown in the label but not part of the alignment signature. */
@@ -356,12 +385,6 @@ function classifyStage(stage: string, where: Where, coverage?: NormalizationCove
 	const base = classifyFirst(stage, where, coverage).map((c) =>
 		cmds.length > 1 ? { ...c, piped: true } : c,
 	);
-	// A downstream runner is visible as a test attempt, even though it cannot
-	// own this pipeline's output or verdict.
-	for (const downstream of cmds.slice(1)) {
-		for (const c of classifyFirst(downstream, where))
-			if (c.action === "test") base.push({ ...c, piped: true });
-	}
 	// `… | tee f` also writes f, after the command that feeds it; tee owns the
 	// pipeline's status only when it is the last command.
 	const teeAt = cmds.findIndex((c, i) => i > 0 && words(c)[0] === "tee");
@@ -531,7 +554,7 @@ function chainOf(seps: string[]): Chain {
 interface CommandParts {
 	parts: Classified[];
 	chain: Chain;
-	/** The command is a standalone test, optionally with one stdin line filter. */
+	/** The original command directly invokes the runner. */
 	solo: boolean;
 }
 
@@ -545,21 +568,17 @@ function commandParts(
 	root: string | null | undefined,
 	workdir?: string | null,
 	coverage?: NormalizationCoverage,
+	allowDirectTest = true,
 ): CommandParts {
-	const core = coreCommand(cmd);
+	const direct = allowDirectTest ? directTest(cmd) : undefined;
+	const core = direct ?? coreCommand(cmd);
 	const where = whereFor(root, workdir);
 	const { stages: raw, seps } = splitWithSeps(core);
 	// Shell control flow (`if npm test; then …`) decides what ran by itself, so
 	// such scripts never hand their exit status to one stage.
 	const control = raw.some((x) => CONTROL_RE.test(x));
 	// Loop and case headers (`for f in a b`) are not commands themselves.
-	const inCase = raw.some((stage) => /^case\s/.test(stage));
-	const stages = raw.map((stage) => {
-		// Keep a runner in a group or case arm visible as an uncertain attempt.
-		const body = inCase ? stage.replace(/^(?:case\s+\S+\s+in\s+)?[\w*?|.-]+\)\s*/, "") : stage;
-		if (/^(?:for|case|select)\s/.test(body)) return "";
-		return body.replace(CONTROL_RE, "").replace(/^\(+\s*/, "").trim();
-	});
+	const stages = raw.map((x) => (/^(?:for|case|select)\s/.test(x) ? "" : x.replace(CONTROL_RE, "").trim()));
 	const parts: Classified[] = [];
 	stages.forEach((stage, i) => {
 		const last = i === stages.length - 1;
@@ -577,15 +596,20 @@ function commandParts(
 	});
 	if (coverage && parts.some((c, i) => i >= MAX_STAGES && c.action !== "test" && c.last === false))
 		coverage.truncated = true;
-	const solo = parts.length === 1 && parts[0]?.action === "test" && soloTest(core);
+	// An opaque stage can conceal the last test attempt. Keep its targets and
+	// flag uncertainty without interpreting a case arm or a subshell.
+	if (!parts.some((part) => part.action === "test") && raw.some(mayHideTest)) {
+		if (!parts.length) parts.push({ action: "run", target: null });
+		parts[parts.length - 1]!.possibleTest = true;
+	}
 	// Every separator counts, including those around dropped stages: the
 	// `|| true` in `false && npm test || true` decides what the exit status means.
 	return {
 		// Cap noisy scripts, but never drop a test run or the final stage: they
 		// decide the run's outcome and what the exit status means.
-		parts: parts.filter((c, i) => i < MAX_STAGES || c.action === "test" || c.last !== false),
+		parts: parts.filter((c, i) => i < MAX_STAGES || c.action === "test" || c.possibleTest || c.last !== false),
 		chain: control ? "mixed" : parts.length > 1 || stages.length > 1 ? chainOf(seps) : "single",
-		solo,
+		solo: direct !== undefined && parts.length === 1 && parts[0]?.action === "test",
 	};
 }
 
@@ -601,13 +625,25 @@ function commandOf(args: unknown): string | undefined {
 	const a = asObj(args);
 	const cmd = a["cmd"] ?? a["command"];
 	if (typeof cmd === "string") return cmd;
-	if (Array.isArray(cmd) && cmd.every((x): x is string => typeof x === "string")) {
+	if (Array.isArray(cmd)) {
+		const parts = cmd.filter((x): x is string => typeof x === "string");
 		// ["bash", "-lc", "<script>"] -> the script
-		if (/^(?:\/bin\/)?(?:sh|bash|zsh)$/.test(cmd[0] ?? "") && /^-l?c$/.test(cmd[1] ?? ""))
-			return cmd[2];
-		return cmd.map((word) => /^[\w./:=+-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`).join(" ");
+		if (parts.length >= 3 && /sh$/.test(parts[0] ?? "") && /^-l?c$/.test(parts[1] ?? ""))
+			return parts.slice(2).join(" ");
+		return parts.join(" ");
 	}
 	return undefined;
+}
+
+/** Display may join argv. For a verdict the join must preserve every word,
+ * or the single script argument of the harness's shell transport. */
+function attributableArgv(cmd: unknown): boolean {
+	if (!Array.isArray(cmd)) return true;
+	if (!cmd.every((word): word is string => typeof word === "string")) return false;
+	const [executable = "", flag = ""] = cmd;
+	if (/sh$/.test(executable))
+		return cmd.length === 3 && /^(?:\/bin\/)?(?:ba|z)?sh$/.test(executable) && /^-l?c$/.test(flag);
+	return cmd.every((word) => /^[\w./:+-]+$/.test(word));
 }
 
 /** Files a patch touches: Add is a write; Update and Delete are edits. */
@@ -844,14 +880,13 @@ interface Unit {
 	exitCode?: number;
 	testFailures: boolean;
 	testPasses: boolean;
-	completeSummary?: "pass" | "fail";
 	/** A yielded command waiting on this session's final result. */
 	sessionId?: string;
 	/** A `write_stdin` poll of this session; carries no steps of its own. */
 	pollOf?: string;
 }
 
-type UnitResult = Pick<Unit, "result" | "exitCode" | "testFailures" | "testPasses" | "completeSummary" | "sessionId">;
+type UnitResult = Pick<Unit, "result" | "exitCode" | "testFailures" | "testPasses" | "sessionId">;
 
 
 /** Calls in an exec cell that write one result chunk each. */
@@ -861,7 +896,7 @@ const UNKNOWN: UnitResult = { result: "unknown", testFailures: false, testPasses
 
 function chunkResult(r: ExecResult | undefined): UnitResult {
 	if (!r) return UNKNOWN;
-	const evidence = { testFailures: r.test_failures, testPasses: r.test_passes, completeSummary: r.test_summary };
+	const evidence = { testFailures: r.test_failures, testPasses: r.test_passes };
 	if (r.exit_code !== null) return { result: r.exit_code === 0 ? "ok" : "error", exitCode: r.exit_code, ...evidence };
 	if (r.session_id) return { result: "pending", ...evidence, sessionId: r.session_id };
 	return { result: "unknown", ...evidence };
@@ -1110,11 +1145,9 @@ function stepResult(step: Step): UnitResult & { result: DiffStatus } {
 	const awaited = step.kind === "tool_call" || step.kind === "agent";
 	const settled = Boolean(step.ended_at) || (step.status ?? "ok") !== "ok";
 	const exit = step.attributes[ATTR.SHELL_EXIT_CODE];
-	const summary = step.attributes[ATTR.TEST_SUMMARY];
 	return {
 		result: awaited && !settled ? "unknown" : (step.status ?? "ok"),
 		...(typeof exit === "number" ? { exitCode: exit } : {}),
-		...(summary === "pass" || summary === "fail" ? { completeSummary: summary } : {}),
 		testFailures: step.attributes[ATTR.TEST_FAILURES] === true,
 		testPasses: step.attributes[ATTR.TEST_PASSES] === true,
 	};
@@ -1186,7 +1219,8 @@ function toolUnits(step: Step, cwd: string | null | undefined, coverage?: Normal
 					(v) => v !== undefined && v !== null && v !== "",
 				);
 				const workdir = raw === undefined ? undefined : (str(raw) ?? null);
-				return [{ ...commandParts(cmd, cwd, workdir, coverage), ...yieldedOr(step) }];
+				const allowDirectTest = attributableArgv(args["cmd"] ?? args["command"]);
+				return [{ ...commandParts(cmd, cwd, workdir, coverage, allowDirectTest), ...yieldedOr(step) }];
 			}
 			return one([{ action: "other", target: name || null }]);
 		}
@@ -1232,6 +1266,7 @@ function make(
 		signature: `${c.action}:${target ?? ""}`,
 	};
 	if (c.note) out.note = c.note;
+	if (c.possibleTest) out.possibleTest = true;
 	return out;
 }
 
@@ -1282,19 +1317,15 @@ export function resolveStatuses(
 /** Apply the same evidence rules at command return and at the final poll. */
 function settle(unit: Unit, steps: DiffStep[], error: string | undefined): void {
 	const eligible = unit.solo && unit.exitCode !== undefined;
-	const filtered = unit.parts[0]?.piped;
-	const failed = filtered ? unit.completeSummary === "fail" : unit.testFailures;
-	const passed = filtered ? unit.completeSummary === "pass" && !unit.testFailures : unit.testPasses;
-	const statuses = resolveStatuses(unit.parts, unit.chain, unit.result, failed, unit.solo);
+	const statuses = resolveStatuses(unit.parts, unit.chain, unit.result, unit.testFailures, unit.solo);
 	steps.forEach((step, i) => {
 		step.status = statuses[i] ?? "unknown";
 		if (step.action === "test" && eligible) {
-			if (failed) step.summary = "fail";
-			else if (passed) step.summary = "pass";
+			if (unit.testFailures) step.summary = "fail";
+			else if (unit.testPasses) step.summary = "pass";
 			if (isFailure(step.status)) step.testOutcome = "failed";
 			else if (step.summary === "pass" && unit.exitCode === 0 && unit.result === "ok") {
 				step.testOutcome = "passed";
-				step.status = "ok";
 			}
 		}
 		if (isFailure(step.status)) {
@@ -1370,8 +1401,6 @@ export function normalizeTrace(trace: Trace): DiffStep[] {
 				// Test summaries can arrive in any poll; keep them all.
 				waiting.unit.testFailures ||= unit.testFailures;
 				waiting.unit.testPasses ||= unit.testPasses;
-				if (unit.completeSummary && waiting.unit.completeSummary !== "fail")
-					waiting.unit.completeSummary = unit.completeSummary;
 				if (unit.result === "pending") continue;
 				const { unit: orig, steps } = waiting;
 				settle({ ...orig, result: unit.result, exitCode: unit.exitCode }, steps, error);

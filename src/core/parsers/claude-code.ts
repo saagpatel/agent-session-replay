@@ -266,7 +266,6 @@ function mergeResult(
 		const signals = testSignals(output);
 		if (signals.test_failures) step.attributes[ATTR.TEST_FAILURES] = true;
 		if (signals.test_passes) step.attributes[ATTR.TEST_PASSES] = true;
-		if (signals.test_summary) step.attributes[ATTR.TEST_SUMMARY] = signals.test_summary;
 	}
 
 	if (step.kind === "agent") {

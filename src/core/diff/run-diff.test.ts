@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { ATTR } from "../types.ts";
 import { parseTranscript } from "../parse.ts";
 import { parseClaudeCodeEvents } from "../parsers/claude-code.ts";
 import { parseCodexEvents } from "../parsers/codex.ts";
@@ -169,17 +170,16 @@ test("Claude Code and Codex steps for the same work normalize identically", () =
 	);
 });
 
-test("a piped test run that exits 0 but reports failures counts as failed", () => {
-	const steps = normalizeTrace(
-		parseClaudeCodeEvents(
-			ccEvents(PROMPT, [
-				{ name: "Bash", command: "npm test 2>&1 | head -40", output: "ℹ tests 2\nℹ pass 1\nℹ fail 1" },
-			]),
-		),
-	);
-	assert.equal(steps[0]?.action, "test");
-	assert.equal(steps[0]?.status, "error");
-	assert.equal(steps[0]?.error, "output reports failing tests");
+test("a piped test run keeps its shell status but has no test verdict", () => {
+	const trace = parseClaudeCodeEvents(ccEvents(PROMPT, [
+		{ name: "Bash", command: "npm test 2>&1 | head -40", output: "ℹ tests 2\nℹ pass 1\nℹ fail 1" },
+	]));
+	assert.equal(trace.steps.find((step) => step.kind === "tool_call")?.attributes[ATTR.SHELL_EXIT_CODE], 0);
+	const [runner] = normalizeTrace(trace);
+	assert.equal(runner?.action, "test");
+	assert.equal(runner.status, "unknown");
+	assert.equal(runner.testOutcome, undefined);
+	assert.equal(diffRuns(trace, trace).left.verdict, "unclear");
 });
 
 test("a whole-file Write over a file the run already read counts as an edit", () => {
@@ -738,6 +738,19 @@ test("shell control flow never hands its exit status to one stage", () => {
 	assert.deepEqual(normalizeTrace(trace).map((s) => s.status), ["unknown"]);
 });
 
+test("a quoted case pattern cannot hide the final test attempt", () => {
+	const trace = parseClaudeCodeEvents(ccEvents(PROMPT, [
+		{ name: "Bash", command: "pytest -q", output: "3 passed in 0.12s" },
+		{ name: "Bash", command: "case x in 'x') npm test;; esac", output: "3 passed in 0.12s" },
+	]));
+	assert.equal(diffRuns(trace, trace).left.verdict, "unclear");
+});
+
+test("a subshell directory change does not move later outer targets", () => {
+	const commands = classifyCommand("(cd nested) && cat file.txt", WORKSPACE_CODEX);
+	assert.deepEqual(commands.filter((command) => command.action === "read").map((command) => command.target), ["file.txt"]);
+});
+
 test("JSON a cell prints as data is not a failed command", () => {
 	const trace = rawCell(
 		'const r = JSON.parse(await tools.exec_command({cmd:"cat report.json"})); text(JSON.stringify(r));',
@@ -746,17 +759,19 @@ test("JSON a cell prints as data is not a failed command", () => {
 	assert.equal(trace.steps[0]?.status, "ok");
 });
 
-test("test evidence from an intermediate poll survives the final one", () => {
-	const steps = normalizeTrace(
-		parseCodexEvents(
-			cellEvents([
-				{ input: execCall("npm test | tail -20"), chunks: [{ session_id: 7 }] },
-				{ input: pollCall(7), chunks: [{ session_id: 7, output: "ℹ tests 3\nℹ pass 2\nℹ fail 1" }] },
-				{ input: pollCall(7), chunks: [{ exit_code: 0 }] },
-			]),
-		),
-	);
-	assert.deepEqual(steps.map((s) => `${s.action}:${s.status}`), ["test:error"]);
+test("an intermediate poll's failure summary belongs only to a direct runner", () => {
+	for (const [command, status, verdict] of [
+		["npm test", "error", "failed"],
+		["npm test | tail -20", "unknown", "unclear"],
+	] as const) {
+		const trace = parseCodexEvents(cellEvents([
+			{ input: execCall(command), chunks: [{ session_id: 7 }] },
+			{ input: pollCall(7), chunks: [{ session_id: 7, output: "ℹ tests 3\nℹ pass 2\nℹ fail 1" }] },
+			{ input: pollCall(7), chunks: [{ exit_code: 0 }] },
+		]));
+		assert.deepEqual(statusesOf(trace), [`test:${status}`]);
+		assert.equal(diffRuns(trace, trace).left.verdict, verdict);
+	}
 });
 
 test("a one-sided call with no recorded result cannot headline the diff", () => {
@@ -786,11 +801,10 @@ test("passed needs both a clean exit and the runner's passing summary", () => {
 	const quiet = verdict("npm test", "done");
 	assert.equal(quiet.verdict, "unclear");
 	assert.match(quiet.verdictReason, /no passing summary/);
-	// A single line filter retained the passing summary.
+	// Neither summary can be attributed through a line filter.
 	const piped = verdict("npm test | tail -3", "ℹ tests 2\nℹ pass 2\nℹ fail 0");
-	assert.equal(piped.verdict, "passed");
-	// A failing summary or a failing exit is enough to fail.
-	assert.equal(verdict("npm test | tail -3", "ℹ tests 2\nℹ pass 1\nℹ fail 1").verdict, "failed");
+	assert.equal(piped.verdict, "unclear");
+	assert.equal(verdict("npm test | tail -3", "ℹ tests 2\nℹ pass 1\nℹ fail 1").verdict, "unclear");
 	assert.equal(verdict("npm test", undefined, "Exit code 1").verdict, "failed");
 });
 
@@ -815,14 +829,29 @@ function plainCalls(calls: Array<{ name: string; args: Record<string, unknown>; 
 
 const pytestPass = "3 passed in 0.12s";
 const pytestFail = "1 failed, 2 passed in 0.12s";
+const pytestTimedPass = "=== 3 passed in 0.12s (0:00:00) ===";
 
 for (const [command, exitCode, output, expected] of [
 	["false && pytest -q", 1, "", "unclear"],
 	["make build && pytest -q", 0, pytestPass, "unclear"],
 	["[ -f x ] && pytest -q", 0, pytestPass, "unclear"],
 	["pytest -q || true", 0, pytestFail, "unclear"],
-	["pytest -q 2>&1 | tail -n 20", 0, pytestPass, "passed"],
+	["pytest -q 2>&1 | tail -n 20", 0, pytestPass, "unclear"],
 	["pytest -q 2>&1", 0, pytestPass, "passed"],
+	["pytest -q", 0, pytestPass, "passed"],
+	["FOO=1 pytest -q 2>&1", 0, pytestPass, "passed"],
+	["pytest -q", 0, pytestTimedPass, "passed"],
+	["go test ./pkg", 0, "ok example/pkg 0.012s", "passed"],
+	["go test ./... | head -n 1", 0, "ok example/pkg-a 0.012s", "unclear"],
+	["pytest -q | grep '3 passed'", 0, "3 passed in 0.12s", "unclear"],
+	["pytest -q | head -n 1", 0, "Tests  3 passed (3)", "unclear"],
+	["pytest -q | tail -n 1", 0, "\\n3 passed in 0.12s", "unclear"],
+	["pytest -q", 0, "\\n3 passed in 0.12s", "unclear"],
+	["bash -lc 'pytest -q'", 0, pytestPass, "unclear"],
+	["pytest -q $(echo suite)", 0, pytestPass, "unclear"],
+	["pytest -q &", 0, pytestPass, "unclear"],
+	["{ pytest -q; }", 0, pytestPass, "unclear"],
+	["for i in 1; do pytest -q; done", 0, pytestPass, "unclear"],
 	["pytest -q | head -20", 0, "3 passed in", "unclear"],
 	["pytest -q", 1, pytestFail, "failed"],
 	["pytest -q | head -n 1", 0, ".", "unclear"],
@@ -837,8 +866,9 @@ for (const [command, exitCode, output, expected] of [
 	["(pytest -q)", 0, pytestPass, "unclear"],
 	["case x in x) pytest -q;; esac", 0, pytestPass, "unclear"],
 	["cat data | pytest -q", 0, pytestPass, "unclear"],
+	["cat data | 'pytest' -q", 0, pytestPass, "unclear"],
 	["pytest -q > output.log", 1, "", "unclear"],
-	["pytest -q | head -20", 0, pytestFail, "failed"],
+	["pytest -q | head -20", 0, pytestFail, "unclear"],
 	["npm test | head -1", 0, "not ok 1 - example", "unclear"],
 	["pytest -q", undefined, "===== 3 passed in 0.12s =====", "unclear"],
 	["pytest -q", undefined, "===== 1 failed in 0.12s =====", "unclear"],
@@ -856,6 +886,7 @@ for (const [command, exitCode, output, expected] of [
 			assert.equal(diffRuns(trace, trace).left.verdict, expected);
 			const shell = trace.steps.find((step) => step.kind === "tool_call");
 			assert.equal(shell?.status, exitCode === 1 ? "error" : "ok");
+			assert.equal(shell?.attributes[ATTR.SHELL_EXIT_CODE], exitCode);
 		});
 	}
 }

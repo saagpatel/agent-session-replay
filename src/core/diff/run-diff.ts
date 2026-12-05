@@ -30,6 +30,7 @@ export function runVerdict(
 ): { verdict: RunVerdict; reason: string } {
 	for (let i = steps.length - 1; i >= 0; i--) {
 		const s = steps[i] as DiffStep;
+		if (s.possibleTest) return { verdict: "unclear", reason: "a shell command may contain a test with no clear result" };
 		if (s.action !== "test") continue;
 		const name = `\`${clipForDisplay(s.target ?? "tests")}\``;
 		if (s.testOutcome === "failed")
