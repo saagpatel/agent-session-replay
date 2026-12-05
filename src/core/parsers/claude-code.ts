@@ -18,7 +18,7 @@
 
 import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
-import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
+import { testSignals } from "../test-signal.ts";
 import {
 	ATTR,
 	type Run,
@@ -225,6 +225,8 @@ function mergeResult(
 		step.attributes[ATTR.CLAUDE_RESULT_EVENT_UUIDS] = uuids;
 	}
 	const result = asObj(ev["toolUseResult"]);
+	if (soleResult && step.attributes[ATTR.TOOL_RESULT_KIND] === "bash" && Number.isInteger(result["exitCode"]))
+		step.attributes[ATTR.SHELL_EXIT_CODE] = result["exitCode"];
 	let status: StepStatus = "ok";
 	if (result["interrupted"]) status = "interrupted";
 	else if (block["is_error"] || (
@@ -260,10 +262,12 @@ function mergeResult(
 			: null;
 	if (commitMatch && !step.attributes[ATTR.GIT_COMMIT])
 		step.attributes[ATTR.GIT_COMMIT] = commitMatch;
-	if (output && hasTestFailures(output))
-		step.attributes[ATTR.TEST_FAILURES] = true;
-	else if (output && hasTestPasses(output))
-		step.attributes[ATTR.TEST_PASSES] = true;
+	if (output) {
+		const signals = testSignals(output);
+		if (signals.test_failures) step.attributes[ATTR.TEST_FAILURES] = true;
+		if (signals.test_passes) step.attributes[ATTR.TEST_PASSES] = true;
+		if (signals.test_summary) step.attributes[ATTR.TEST_SUMMARY] = signals.test_summary;
+	}
 
 	if (step.kind === "agent") {
 		// A single merged timestamp/kind cannot identify which of multiple result

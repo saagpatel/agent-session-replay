@@ -24,7 +24,7 @@
 import { literalExecCalls } from "../diff/normalize.ts";
 import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
-import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
+import { testSignals } from "../test-signal.ts";
 import {
 	ATTR,
 	type ExecPart,
@@ -59,14 +59,14 @@ const RESULT_KIND: Record<string, string> = {
  * non-zero code is a failed call. Only the header is searched, so a command
  * that prints an old log containing the phrase is never misread.
  */
-const EXIT_RE = /Process exited with code (\d+)/;
+const EXIT_RE = /^Process exited with code (\d+)[ \t]*$/m;
 const HEADER_MAX = 400;
 /** A plain-format command that yielded before exiting. */
 const RUNNING_RE = /Process running with session ID (\w+)/;
 
 function legacyExit(raw: unknown): RegExpExecArray | null {
 	if (typeof raw !== "string") return null;
-	const header = (raw.split(/\nOutput:/)[0] ?? "").slice(0, HEADER_MAX);
+	const header = raw.slice(0, HEADER_MAX).split(/^(?:Final )?Output:/im, 1)[0] ?? "";
 	return EXIT_RE.exec(header);
 }
 
@@ -144,8 +144,7 @@ function execResults(v: unknown): { results: ExecResult[]; aggregateExits: numbe
 				typeof session === "number" || typeof session === "string"
 					? String(session)
 					: null,
-			test_failures: hasTestFailures(body),
-			test_passes: hasTestPasses(body),
+			...testSignals(body),
 		});
 	}
 	return { results, aggregateExits };
@@ -303,6 +302,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		// A legacy string output carries its exit code in the header; current
 		// exec cells (a list of parts) carry one JSON chunk per inner command.
 		const m = legacyExit(rawOutput);
+		if (m && (step.attributes[ATTR.TOOL_RESULT_KIND] === "bash" || step.attributes[ATTR.TOOL_NAME] === "write_stdin"))
+			step.attributes[ATTR.SHELL_EXIT_CODE] = Number(m[1]);
 		const parsed = m ? { results: [], aggregateExits: [] } : execResults(rawOutput);
 		const { results } = parsed;
 		// JSON a cell prints is only a result aggregate when the cell itself fanned
@@ -320,8 +321,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 				{
 					exit_code: null,
 					session_id: running[1],
-					test_failures: hasTestFailures(output),
-					test_passes: hasTestPasses(output),
+					...testSignals(output),
 				},
 			];
 		if (!m && /^Script completed\b/.test(output.trimStart()))
@@ -358,8 +358,10 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 				if (cellCommit) step.attributes[ATTR.GIT_COMMIT_CALL] = cellCommit.call;
 			}
 		}
-		if (hasTestFailures(output)) step.attributes[ATTR.TEST_FAILURES] = true;
-		else if (hasTestPasses(output)) step.attributes[ATTR.TEST_PASSES] = true;
+		const signals = testSignals(output);
+		if (results.some((r) => r.test_failures) || signals.test_failures) step.attributes[ATTR.TEST_FAILURES] = true;
+		else if (results.some((r) => r.test_passes) || signals.test_passes) step.attributes[ATTR.TEST_PASSES] = true;
+		if (signals.test_summary) step.attributes[ATTR.TEST_SUMMARY] = signals.test_summary;
 	};
 
 	events.forEach((ev, idx) => {

@@ -119,10 +119,14 @@ export const ATTR = {
 	/** The source event lacked a timestamp; started_at uses the parser fallback. */
 	CLAUDE_TIMESTAMP_INFERRED: "claude.timestamp_inferred",
 	TOOL_ERROR: "tool.error.message",
+	/** A numeric exit reported for this individual shell call. */
+	SHELL_EXIT_CODE: "tool.shell.exit_code",
 	/** The tool output reports failing tests, whatever the exit code said. */
 	TEST_FAILURES: "tool.output.test_failures",
 	/** The tool output's test summary reports success and no failures. */
 	TEST_PASSES: "tool.output.test_passes",
+	/** A complete summary line retained in the output, including through a line filter. */
+	TEST_SUMMARY: "tool.output.test_summary",
 	/** Minimal identity reported by a successful `git commit` shell result. */
 	GIT_COMMIT: "tool.output.git_commit",
 	/** Zero-based exec-cell call ordinal that produced the commit evidence. */
@@ -172,6 +176,7 @@ export interface ExecResult {
 	session_id: string | null;
 	test_failures: boolean;
 	test_passes: boolean;
+	test_summary?: "pass" | "fail";
 }
 
 /**
