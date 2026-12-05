@@ -14,6 +14,7 @@
  *     custom_tool_call / *_output (call_id)           -> tool_call (e.g. apply_patch)
  *     web_search_call (status)                        -> standalone tool_call
  *   type "event_msg" payload.type:
+ *     item_completed / CommandExecution                -> result of one matching command
  *     token_count.info.total_token_usage              -> cumulative usage (per-turn delta)
  *     context_compacted / task_complete
  *   type "compacted"     -> compaction boundary
@@ -246,6 +247,26 @@ function parseArgs(raw: unknown): unknown {
 	}
 }
 
+/** Keep argv boundaries and literal command text intact for ID-less matching. */
+function commandIdentity(value: unknown): string | undefined {
+	if (typeof value === "string" && value.length > 0) return JSON.stringify(value);
+	if (Array.isArray(value) && value.length && value.every(arg => typeof arg === "string"))
+		return JSON.stringify(value);
+	return undefined;
+}
+
+function stepCommand(step: Step): string | undefined {
+	const args = asObj(step.attributes[ATTR.TOOL_ARGS]);
+	if (step.attributes[ATTR.TOOL_RESULT_KIND] === "bash")
+		return commandIdentity(args["cmd"] ?? args["command"]);
+	if (step.attributes[ATTR.TOOL_NAME] === "exec") {
+		const calls = literalExecCalls(str(args["input"]) ?? "");
+		if (calls?.length === 1 && calls[0]?.name === "exec_command")
+			return commandIdentity(calls[0].command);
+	}
+	return undefined;
+}
+
 function compactionStep(id: string, ts: string): Step {
 	return {
 		step_id: id,
@@ -261,7 +282,14 @@ function compactionStep(id: string, ts: string): Step {
 export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	const events = rawEvents.map(asObj);
 	const steps: Step[] = [];
-	const toolSteps = new Map<string, Step>();
+	const toolSteps = new Map<string, { step: Step; recordedId: boolean }>();
+	const pendingTools = new Set<Step>();
+
+	const registerTool = (step: Step, id: string | undefined) => {
+		steps.push(step);
+		pendingTools.add(step);
+		toolSteps.set(id ?? step.step_id, { step, recordedId: Boolean(id) });
+	};
 
 	let runId = "unknown";
 	let unsupportedRecords = 0;
@@ -295,8 +323,9 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		when: string,
 		status?: unknown,
 	): void => {
-		const step = toolSteps.get(callId);
+		const step = toolSteps.get(callId)?.step;
 		if (!step) return;
+		pendingTools.delete(step);
 		const output = outputText(rawOutput);
 		step.ended_at = when;
 		if (status === "incomplete" || status === "failed") step.status = "error";
@@ -360,6 +389,49 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		}
 		if (hasTestFailures(output)) step.attributes[ATTR.TEST_FAILURES] = true;
 		else if (hasTestPasses(output)) step.attributes[ATTR.TEST_PASSES] = true;
+	};
+
+	const mergeReceipt = (payload: Json, when: string): boolean => {
+		const item = asObj(payload["item"]);
+		const exit = item["exit_code"];
+		const output = str(item["aggregated_output"]);
+		if ((item["type"] !== "CommandExecution" && item["type"] !== "command_execution") ||
+			typeof exit !== "number" || output === undefined) return false;
+
+		const id = item["call_id"] ?? payload["call_id"];
+		let step: Step | undefined;
+		if (id != null) {
+			const match = typeof id === "string" ? toolSteps.get(id) : undefined;
+			if (!match?.recordedId || stepCommand(match.step) === undefined) return false;
+			step = match.step;
+		} else {
+			const command = commandIdentity(item["command"]);
+			if (command === undefined) return false;
+			for (const candidate of pendingTools) {
+				if (stepCommand(candidate) !== command) continue;
+				if (step) return false;
+				step = candidate;
+			}
+			if (!step) return false;
+		}
+
+		const result: ExecResult = {
+			exit_code: exit, session_id: null,
+			test_failures: hasTestFailures(output), test_passes: hasTestPasses(output),
+		};
+		const previous = step.attributes[ATTR.COMMAND_RECEIPT] as ExecResult | undefined;
+		if (previous) return previous.exit_code === exit &&
+			previous.test_failures === result.test_failures && previous.test_passes === result.test_passes;
+		pendingTools.delete(step);
+		step.attributes[ATTR.COMMAND_RECEIPT] = result;
+		step.ended_at = when;
+		if (exit !== 0) {
+			step.status = "error";
+			step.attributes[ATTR.TOOL_ERROR] = truncate(output.trim(), ERROR_MAX);
+		}
+		if (result.test_failures) step.attributes[ATTR.TEST_FAILURES] = true;
+		else if (result.test_passes) step.attributes[ATTR.TEST_PASSES] = true;
+		return true;
 	};
 
 	events.forEach((ev, idx) => {
@@ -459,8 +531,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 					ts,
 					idx,
 				);
-				steps.push(step);
-				toolSteps.set(callId, step);
+				registerTool(step, str(p["call_id"]));
 			} else if (ptype === "function_call_output") {
 				mergeOutput(str(p["call_id"]) ?? "", p["output"], ts);
 			} else if (ptype === "local_shell_call") {
@@ -476,9 +547,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 					idx,
 				);
 				if (p["status"] === "incomplete") step.status = "error";
-				steps.push(step);
-				toolSteps.set(callId, step);
-				if (itemId) toolSteps.set(itemId, step);
+				registerTool(step, str(p["call_id"]) ?? itemId);
+				if (itemId) toolSteps.set(itemId, { step, recordedId: true });
 			} else if (ptype === "local_shell_call_output") {
 				mergeOutput(
 					str(p["call_id"]) ?? str(p["id"]) ?? "",
@@ -497,8 +567,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 				);
 				if (str(p["status"]) && p["status"] !== "completed")
 					step.status = "error";
-				steps.push(step);
-				toolSteps.set(callId, step);
+				registerTool(step, str(p["call_id"]));
 			} else if (ptype === "custom_tool_call_output") {
 				mergeOutput(str(p["call_id"]) ?? "", p["output"], ts);
 			} else if (ptype === "web_search_call") {
@@ -519,7 +588,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		}
 
 		if (etype === "event_msg") {
-            if (!ptype || ptype === "item_completed") unsupportedRecords++;
+			if (!ptype || (ptype === "item_completed" && !mergeReceipt(p, ts))) unsupportedRecords++;
 			if (ptype === "token_count") {
 				const usage = asObj(asObj(p["info"])["total_token_usage"]);
 				if (Object.keys(usage).length === 0) return;

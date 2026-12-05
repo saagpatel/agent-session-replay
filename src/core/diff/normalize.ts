@@ -1040,6 +1040,8 @@ function codexExecCell(step: Step, input: string, cwd: string | null | undefined
 	const rawParts = step.attributes[ATTR.EXEC_PARTS];
 	const printed = Array.isArray(rawParts) ? (rawParts as ExecPart[]) : [];
 	const completed = step.attributes[ATTR.EXEC_COMPLETED] === true;
+	// The parser also accepts a command receipt for a cell containing one literal exec_command.
+	const receipt = calls.length === 1 && calls[0]?.[1] === "exec_command" && step.attributes[ATTR.COMMAND_RECEIPT];
 	const linear = straightLine(masked, calls) && printed.length === calls.length;
 	const patches = calls.filter((c) => c[1] === "apply_patch").length;
 	const patchFailed =
@@ -1059,10 +1061,11 @@ function codexExecCell(step: Step, input: string, cwd: string | null | undefined
 			// A workdir that is present but not one static literal is unknown.
 			const wd = exactLiteralArg(body, "workdir");
 			const workdir = wd.found ? (wd.value ?? null) : undefined;
+			const result = receipt ? commandResult(step, res) : res;
 			const unit = cmd.value !== undefined
-				? { ...commandParts(cmd.value, cwd, workdir, coverage), ...res }
+				? { ...commandParts(cmd.value, cwd, workdir, coverage), ...result }
 				: // A command we cannot read statically still happened: keep it, unresolved.
-					{ parts: [{ action: "run" as const, target: null, note: "unparsed command" }], chain: "single" as const, ...res };
+					{ parts: [{ action: "run" as const, target: null, note: "unparsed command" }], chain: "single" as const, ...result };
 			out.push(unit);
 		} else if (tool === "write_stdin") {
 			const session = /\bsession_id["']?\s*:\s*["']?([\w-]+)/.exec(body)?.[1];
@@ -1080,7 +1083,7 @@ function codexExecCell(step: Step, input: string, cwd: string | null | undefined
 		}
 	});
 	// Evidence only ever comes from a call's own part; never share it.
-	if (!linear)
+	if (!linear && !receipt)
 		for (const u of out) {
 			u.solo = false;
 			u.testFailures = false;
@@ -1101,11 +1104,22 @@ function stepResult(step: Step): { result: DiffStatus; testFailures: boolean; te
 	};
 }
 
+/** A receipt and the tool's own output can each carry evidence for the same command. */
+function commandResult(step: Step, own: UnitResult): UnitResult {
+	const receipt = step.attributes[ATTR.COMMAND_RECEIPT] as ExecResult | undefined;
+	if (!receipt) return own;
+	return {
+		result: step.status === "error" || receipt.exit_code !== 0 ? "error" : "ok",
+		testFailures: receipt.test_failures || own.testFailures,
+		testPasses: receipt.test_passes || own.testPasses,
+	};
+}
+
 /** A plain-format command's result: pending when it yielded, else the step's own. */
 function yieldedOr(step: Step): UnitResult {
 	const raw = step.attributes[ATTR.EXEC_RESULTS];
 	const only = Array.isArray(raw) && raw.length === 1 ? (raw[0] as ExecResult) : undefined;
-	return only ? chunkResult(only) : stepResult(step);
+	return commandResult(step, only ? chunkResult(only) : stepResult(step));
 }
 
 function toolUnits(step: Step, cwd: string | null | undefined, coverage?: NormalizationCoverage): Unit[] {

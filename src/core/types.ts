@@ -123,6 +123,8 @@ export const ATTR = {
 	TEST_FAILURES: "tool.output.test_failures",
 	/** The tool output's test summary reports success and no failures. */
 	TEST_PASSES: "tool.output.test_passes",
+	/** ExecResult from an item_completed receipt matched to exactly one command. */
+	COMMAND_RECEIPT: "codex.command.receipt",
 	/** Minimal identity reported by a successful `git commit` shell result. */
 	GIT_COMMIT: "tool.output.git_commit",
 	/** Zero-based exec-cell call ordinal that produced the commit evidence. */
