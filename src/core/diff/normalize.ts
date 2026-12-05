@@ -1109,6 +1109,7 @@ function commandResult(step: Step, own: UnitResult): UnitResult {
 	const receipt = step.attributes[ATTR.COMMAND_RECEIPT] as ExecResult | undefined;
 	if (!receipt) return own;
 	return {
+		...own,
 		result: step.status === "error" || receipt.exit_code !== 0 ? "error" : "ok",
 		testFailures: receipt.test_failures || own.testFailures,
 		testPasses: receipt.test_passes || own.testPasses,
@@ -1358,9 +1359,12 @@ export function normalizeTrace(trace: Trace): DiffStep[] {
 				// Test summaries can arrive in any poll; keep them all.
 				waiting.unit.testFailures ||= unit.testFailures;
 				waiting.unit.testPasses ||= unit.testPasses;
-				if (unit.result === "pending") continue;
 				const { unit: orig, steps } = waiting;
-				const statuses = resolveStatuses(orig.parts, orig.chain, unit.result, orig.testFailures, orig.solo);
+				const terminal = unit.result !== "pending" && unit.result !== "unknown";
+				// Keep the receipt's exit until a terminal poll adds its own evidence.
+				const result = !terminal || orig.result === "error" ? orig.result : unit.result;
+				if (result === "pending" && unit.result === "pending") continue;
+				const statuses = resolveStatuses(orig.parts, orig.chain, result, orig.testFailures, orig.solo);
 				const sums = summaries(orig.parts, orig.testFailures, orig.testPasses, orig.solo);
 				steps.forEach((d, i) => {
 					d.status = statuses[i] ?? "unknown";
@@ -1368,7 +1372,7 @@ export function normalizeTrace(trace: Trace): DiffStep[] {
 					if (sum) d.summary = sum;
 					if (isFailure(d.status) && error) d.error = clip(error.trim(), ERROR_MAX);
 				});
-				pending.delete(unit.pollOf);
+				if (terminal) pending.delete(unit.pollOf);
 				continue;
 			}
 			const parts = rewritesAsEdits(unit.parts, seen);
@@ -1391,7 +1395,7 @@ export function normalizeTrace(trace: Trace): DiffStep[] {
 				if (sum) d.summary = sum;
 			});
 			out.push(...made);
-			if (unit.result === "pending" && unit.sessionId)
+			if (unit.sessionId)
 				pending.set(unit.sessionId, { unit: { ...unit, parts }, steps: made });
 		}
 	}

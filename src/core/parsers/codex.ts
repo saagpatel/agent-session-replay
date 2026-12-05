@@ -247,24 +247,39 @@ function parseArgs(raw: unknown): unknown {
 	}
 }
 
-/** Keep argv boundaries and literal command text intact for ID-less matching. */
-function commandIdentity(value: unknown): string | undefined {
-	if (typeof value === "string" && value.length > 0) return JSON.stringify(value);
-	if (Array.isArray(value) && value.length && value.every(arg => typeof arg === "string"))
-		return JSON.stringify(value);
-	return undefined;
+/** A receipt can speak for a shell command or a cell with one literal command. */
+function isReceiptCommand(step: Step): boolean {
+	const args = asObj(step.attributes[ATTR.TOOL_ARGS]);
+	if (step.attributes[ATTR.TOOL_RESULT_KIND] === "bash") {
+		const cmd = args["cmd"] ?? args["command"];
+		if (typeof cmd === "string") return cmd.length > 0;
+		return Array.isArray(cmd) && cmd.length > 0 && cmd.every(arg => typeof arg === "string");
+	}
+	if (step.attributes[ATTR.TOOL_NAME] !== "exec") return false;
+	const calls = literalExecCalls(str(args["input"]) ?? "");
+	return calls?.length === 1 && calls[0]?.name === "exec_command" && Boolean(calls[0].command);
 }
 
-function stepCommand(step: Step): string | undefined {
-	const args = asObj(step.attributes[ATTR.TOOL_ARGS]);
-	if (step.attributes[ATTR.TOOL_RESULT_KIND] === "bash")
-		return commandIdentity(args["cmd"] ?? args["command"]);
-	if (step.attributes[ATTR.TOOL_NAME] === "exec") {
-		const calls = literalExecCalls(str(args["input"]) ?? "");
-		if (calls?.length === 1 && calls[0]?.name === "exec_command")
-			return commandIdentity(calls[0].command);
-	}
-	return undefined;
+/** A reused ID no longer identifies one step. */
+function recordReceiptId(index: Map<string, Step | null>, id: string | undefined, step: Step) {
+	if (id) index.set(id, index.has(id) ? null : step);
+}
+
+function atOrAfterStart(when: string, start: string): boolean {
+	const received = Date.parse(when);
+	const started = Date.parse(start);
+	if (received !== started) return received > started;
+	// Date.parse truncates ISO fractional seconds to milliseconds.
+	const fraction = (ts: string) => (/\d{2}:\d{2}:\d{2}\.(\d+)/.exec(ts)?.[1] ?? "").replace(/0+$/, "");
+	return fraction(when) >= fraction(start);
+}
+
+/** Compare receipt content independently of the identifier aliases and JSON key order. */
+function receiptContent({ id, call_id, ...content }: Json): string {
+	return JSON.stringify(content, (_key, value) => {
+		if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+		return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+	});
 }
 
 function compactionStep(id: string, ts: string): Step {
@@ -282,13 +297,18 @@ function compactionStep(id: string, ts: string): Step {
 export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	const events = rawEvents.map(asObj);
 	const steps: Step[] = [];
-	const toolSteps = new Map<string, { step: Step; recordedId: boolean }>();
-	const pendingTools = new Set<Step>();
+	const toolSteps = new Map<string, Step>();
+	const callIds = new Map<string, Step | null>();
+	const itemIds = new Map<string, Step | null>();
+	const firstReceipts = new Map<Step, Json>();
 
-	const registerTool = (step: Step, id: string | undefined) => {
+	const registerTool = (step: Step, callId: string | undefined, itemId?: string) => {
 		steps.push(step);
-		pendingTools.add(step);
-		toolSteps.set(id ?? step.step_id, { step, recordedId: Boolean(id) });
+		toolSteps.set(callId ?? itemId ?? step.step_id, step);
+		if (itemId) toolSteps.set(itemId, step);
+		// Output records use either alias. Receipt IDs must resolve in their own namespace.
+		recordReceiptId(callIds, callId, step);
+		recordReceiptId(itemIds, itemId, step);
 	};
 
 	let runId = "unknown";
@@ -323,9 +343,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		when: string,
 		status?: unknown,
 	): void => {
-		const step = toolSteps.get(callId)?.step;
+		const step = toolSteps.get(callId);
 		if (!step) return;
-		pendingTools.delete(step);
 		const output = outputText(rawOutput);
 		step.ended_at = when;
 		if (status === "incomplete" || status === "failed") step.status = "error";
@@ -398,31 +417,27 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		if ((item["type"] !== "CommandExecution" && item["type"] !== "command_execution") ||
 			typeof exit !== "number" || output === undefined) return false;
 
-		const id = item["call_id"] ?? payload["call_id"];
+		const identifiers = [
+			[item["call_id"], callIds], [payload["call_id"], callIds], [item["id"], itemIds],
+		] as const;
 		let step: Step | undefined;
-		if (id != null) {
-			const match = typeof id === "string" ? toolSteps.get(id) : undefined;
-			if (!match?.recordedId || stepCommand(match.step) === undefined) return false;
-			step = match.step;
-		} else {
-			const command = commandIdentity(item["command"]);
-			if (command === undefined) return false;
-			for (const candidate of pendingTools) {
-				if (stepCommand(candidate) !== command) continue;
-				if (step) return false;
-				step = candidate;
-			}
-			if (!step) return false;
+		for (const [id, index] of identifiers) {
+			if (id === undefined) continue;
+			const match = typeof id === "string" && index.get(id);
+			if (!match || (step && step !== match)) return false;
+			step = match;
 		}
+		if (!step || !atOrAfterStart(when, step.started_at)) return false;
+
+		const previous = firstReceipts.get(step);
+		if (previous) return receiptContent(previous) === receiptContent(item);
+		if (!isReceiptCommand(step)) return false;
+		firstReceipts.set(step, item);
 
 		const result: ExecResult = {
 			exit_code: exit, session_id: null,
 			test_failures: hasTestFailures(output), test_passes: hasTestPasses(output),
 		};
-		const previous = step.attributes[ATTR.COMMAND_RECEIPT] as ExecResult | undefined;
-		if (previous) return previous.exit_code === exit &&
-			previous.test_failures === result.test_failures && previous.test_passes === result.test_passes;
-		pendingTools.delete(step);
 		step.attributes[ATTR.COMMAND_RECEIPT] = result;
 		step.ended_at = when;
 		if (exit !== 0) {
@@ -547,8 +562,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 					idx,
 				);
 				if (p["status"] === "incomplete") step.status = "error";
-				registerTool(step, str(p["call_id"]) ?? itemId);
-				if (itemId) toolSteps.set(itemId, { step, recordedId: true });
+				registerTool(step, str(p["call_id"]), itemId);
 			} else if (ptype === "local_shell_call_output") {
 				mergeOutput(
 					str(p["call_id"]) ?? str(p["id"]) ?? "",

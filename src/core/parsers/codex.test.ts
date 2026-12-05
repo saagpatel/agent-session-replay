@@ -163,14 +163,14 @@ test("a duplicate CommandExecution receipt counts once and preserves the origina
 
 test("a later CommandExecution receipt settles the rerun after an earlier failure", () => {
 	const failed = branchEvent("response_item", { type: "function_call_output", call_id: "A", output: "Process exited with code 1\nOutput:\n# fail 2" });
-	const { trace, tests, verdict } = receiptRun([testCall("A"), failed, testCall("B"), receipt({})]);
+	const { trace, tests, verdict } = receiptRun([testCall("A"), failed, testCall("B"), receipt({ call_id: "B" })]);
 	assert.deepEqual(tests.map(s => [s.stepId, s.status, s.summary]), [["A", "error", "fail"], ["B", "ok", "pass"]]);
 	assert.equal(trace.unsupported_records ?? 0, 0);
 	assert.equal(verdict, "passed");
 });
 
-test("an ID-less CommandExecution receipt needs one exact command match", () => {
-	for (const calls of [[testCall("A", "pnpm test --quiet")], [testCall("A"), testCall("B")]]) {
+test("an ID-less CommandExecution receipt is unsupported even with one exact command match", () => {
+	for (const calls of [[testCall("A")], [testCall("A", "pnpm test --quiet")], [testCall("A"), testCall("B")]]) {
 		const { trace, tests, verdict } = receiptRun([...calls, receipt({})]);
 		assert.equal(trace.unsupported_records, 1);
 		assert.ok(tests.every(s => s.status === "unknown" && s.summary === undefined));
@@ -181,7 +181,7 @@ test("an ID-less CommandExecution receipt needs one exact command match", () => 
 test("a CommandExecution receipt can settle a single literal exec cell, but cannot settle two inner calls", () => {
 	const call = 'text(await tools.exec_command({cmd:"pnpm test"}))';
 	const cell = (input: string) => branchEvent("response_item", { type: "custom_tool_call", name: "exec", call_id: "A", input });
-	const single = receiptRun([cell(call), receipt({})]);
+	const single = receiptRun([cell(call), receipt({ call_id: "A" })]);
 	assert.deepEqual(single.tests.map(s => [s.stepId, s.status, s.summary]), [["A", "ok", "pass"]]);
 	assert.equal(single.verdict, "passed");
 	const multiple = receiptRun([cell(call + "; " + call), receipt({ call_id: "A" })]);
@@ -194,6 +194,97 @@ test("a passing CommandExecution summary requires a numeric zero exit to pass", 
 	for (const [exit_code, expected] of [[2, "failed"], [undefined, "unclear"]] as const) {
 		const { verdict } = receiptRun([testCall("A"), receipt({ call_id: "A", exit_code })]);
 		assert.equal(verdict, expected);
+	}
+});
+
+const shellOutput = (call_id: string, output: string) =>
+	branchEvent("response_item", { type: "function_call_output", call_id, output });
+const yielded = () => shellOutput("A", "Process running with session ID 7\nOutput:\n");
+const pass = "# pass 2\n# fail 0";
+
+for (const [label, pollExit, pollOutput, receiptExit, receiptOutput, expected] of [
+	["passing poll and empty receipt", 0, pass, 0, "", "passed"],
+	["failing poll and passing receipt", 1, "# fail 1", 0, pass, "failed"],
+	["nonzero poll with passing summaries", 1, pass, 0, pass, "failed"],
+	["zero-exit poll with failing summary", 0, "# fail 1", 0, pass, "failed"],
+	["passing poll and nonzero receipt", 0, pass, 1, pass, "failed"],
+	["passing poll and failing receipt summary", 0, pass, 0, "# fail 1", "failed"],
+] as const) {
+	test(`yielded command with ${label}`, () => {
+		const poll = branchEvent("response_item", {
+			type: "function_call", name: "write_stdin", call_id: "poll", arguments: '{"session_id":7,"chars":""}',
+		});
+		const terminal = shellOutput("poll", `Process exited with code ${pollExit}\nOutput:\n${pollOutput}`);
+		const completion = receipt({ call_id: "A", exit_code: receiptExit, aggregated_output: receiptOutput });
+		for (const end of [[completion, poll, terminal], [poll, terminal, completion]]) {
+			const { trace, verdict } = receiptRun([testCall("A"), yielded(), ...end]);
+			assert.equal(trace.unsupported_records ?? 0, 0);
+			assert.equal(verdict, expected);
+		}
+	});
+}
+
+test("an ID-less receipt cannot settle an identical command after the first yields", () => {
+	const { trace, tests, verdict } = receiptRun([testCall("A"), yielded(), testCall("B"), receipt({})]);
+	assert.equal(trace.unsupported_records, 1);
+	assert.ok(trace.steps.every(s => s.attributes[ATTR.COMMAND_RECEIPT] === undefined));
+	assert.deepEqual(tests.map(s => s.status), ["unknown", "unknown"]);
+	assert.equal(verdict, "unclear");
+});
+
+test("replaying A's receipt after an identical B starts leaves B unknown", () => {
+	const first = receipt({ call_id: "A" });
+	const later = { ...testCall("B"), timestamp: "2026-02-17T11:02:00.000Z" };
+	const { trace, tests, verdict } = receiptRun([testCall("A"), first, later, { ...first, timestamp: later.timestamp }]);
+	assert.equal(trace.unsupported_records ?? 0, 0);
+	assert.equal(trace.steps[0]?.ended_at, first.timestamp);
+	assert.deepEqual(tests.map(s => s.status), ["ok", "unknown"]);
+	assert.equal(verdict, "unclear");
+});
+
+test("changed receipt output is a conflict even when the exit and summary agree", () => {
+	const first = receipt({ call_id: "A" });
+	const changed = receipt({ call_id: "A", aggregated_output: "different output\n" + pass });
+	const original = receiptRun([testCall("A"), first]);
+	const { trace } = receiptRun([testCall("A"), first, changed]);
+	assert.equal(trace.unsupported_records, 1);
+	assert.deepEqual(trace.steps, original.trace.steps);
+});
+
+const localShell = (id: string) => branchEvent("response_item", {
+	type: "local_shell_call", id, call_id: "call-" + id, action: { type: "exec", command: ["pnpm", "test"] },
+});
+
+test("only a recorded local-shell item ID credits the matching invocation", () => {
+	const argv = ["pnpm", "test"];
+	const { trace, tests } = receiptRun([localShell("A"), localShell("B"),
+		receipt({ id: "B", command: argv }), receipt({ id: "C", command: argv })]);
+	assert.equal(trace.unsupported_records, 1);
+	assert.deepEqual(tests.map(s => [s.stepId, s.status]), [["call-A", "unknown"], ["call-B", "ok"]]);
+});
+
+test("all supplied receipt IDs must resolve to the same step", () => {
+	for (const [id, itemCall, payloadCall, supported] of [
+		["A", "call-A", "call-A", true], [undefined, undefined, "call-A", true],
+		["B", "call-A", undefined, false], ["missing", "call-A", undefined, false],
+		["A", "missing", undefined, false], ["A", "call-A", "call-B", false],
+		["A", "call-A", "missing", false], ["call-A", undefined, undefined, false],
+	] as const) {
+		const event = receipt({ id, call_id: itemCall });
+		const { trace, tests } = receiptRun([localShell("A"), localShell("B"),
+			{ ...event, payload: { ...event.payload, call_id: payloadCall } }]);
+		assert.equal(trace.unsupported_records ?? 0, supported ? 0 : 1);
+		assert.deepEqual(tests.map(s => s.status), [supported ? "ok" : "unknown", "unknown"]);
+	}
+});
+
+test("a receipt dated before its identified command is unsupported", () => {
+	const call = { ...testCall("A"), timestamp: "2026-02-17T11:01:00.000002Z" };
+	for (const timestamp of ["2026-02-17T12:00:59.999+01:00", "2026-02-17T11:01:00.000001Z"]) {
+		const { trace, tests, verdict } = receiptRun([call, { ...receipt({ call_id: "A" }), timestamp }]);
+		assert.equal(trace.unsupported_records, 1);
+		assert.equal(tests[0]?.status, "unknown");
+		assert.equal(verdict, "unclear");
 	}
 });
 
