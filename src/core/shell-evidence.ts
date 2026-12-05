@@ -56,6 +56,23 @@ export function shellCommand(args: Args): string | undefined {
 	return value.map((v: string) => `'${v.replaceAll("'", "'\\''")}'`).join(" ");
 }
 
+/** A whole, literal directory command. Compound commands have no single cwd receipt. */
+export function directoryCommand(command: string) {
+	const tokens = words(command);
+	if (tokens?.length === 1 && tokens[0]?.text === "pwd") return { kind: "pwd" } as const;
+	const path = tokens?.[1]?.text;
+	if (tokens?.length === 2 && tokens[0]?.text === "cd" && path && !path.startsWith("-"))
+		return { kind: "cd", path } as const;
+	return null;
+}
+
+/** Retain only a single absolute path, allowing pwd's final line ending. */
+export function directoryOutput(args: Args, output?: string): string | undefined {
+	if (output === undefined || !directoryCommand(shellCommand(args) ?? "")) return undefined;
+	const path = output.replace(/\r?\n$/, "");
+	return path.startsWith("/") && !/[\x00-\x1f\x7f]/.test(path) ? path : undefined;
+}
+
 const SEARCH_FLAGS = new Set(["-n", "-i", "-w", "-l", "-F", "-r", "--no-heading"]);
 const path = (s: string) => s.length > 0 && !s.startsWith("-");
 // Git interprets pathspec syntax even after the shell removes quotes.

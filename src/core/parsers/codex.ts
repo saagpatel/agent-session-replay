@@ -22,7 +22,7 @@
  */
 
 import { literalExecCalls } from "../diff/normalize.ts";
-import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
+import { commitHeader, isCommitCommand, directoryOutput } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import {
@@ -294,10 +294,12 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		rawOutput: unknown,
 		when: string,
 		status?: unknown,
+		receiptCwd?: string,
 	): void => {
 		const step = toolSteps.get(callId);
 		if (!step) return;
 		const output = outputText(rawOutput);
+		if (receiptCwd) step.attributes[ATTR.TOOL_RESULT_CWD] = receiptCwd;
 		step.ended_at = when;
 		if (status === "incomplete" || status === "failed") step.status = "error";
 		// A legacy string output carries its exit code in the header; current
@@ -344,6 +346,11 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 			? m[1] === "0"
 			: results.length > 0 && results.every((result) => result.exit_code === 0);
 		const toolName = str(step.attributes[ATTR.TOOL_NAME]);
+		if (step.status === "ok" && step.attributes[ATTR.TOOL_RESULT_KIND] === "bash") {
+			const body = m ? /^Output:\r?\n([\s\S]*)/m.exec(output)?.[1] : output;
+			const path = directoryOutput(asObj(step.attributes[ATTR.TOOL_ARGS]), body);
+			if (path) step.attributes[ATTR.DIRECTORY_OUTPUT] = path;
+		}
 		const cellCommit = toolName === "exec" ? execCellCommitOutput(input, rawOutput) : null;
 		const commitOutput =
 			toolName === "exec"
@@ -462,7 +469,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 				steps.push(step);
 				toolSteps.set(callId, step);
 			} else if (ptype === "function_call_output") {
-				mergeOutput(str(p["call_id"]) ?? "", p["output"], ts);
+				mergeOutput(str(p["call_id"]) ?? "", p["output"], ts, undefined, str(p["cwd"]));
 			} else if (ptype === "local_shell_call") {
 				// Current Codex rollouts use a nested action and persist the output
 				// with the item's `id` (the call_id is optional in older records).
@@ -485,6 +492,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 					p["output"],
 					ts,
 					p["status"],
+					str(p["working_directory"]) ?? str(p["cwd"]),
 				);
 			} else if (ptype === "custom_tool_call") {
 				const callId = str(p["call_id"]) ?? `call${idx}`;
