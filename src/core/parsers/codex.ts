@@ -541,6 +541,11 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 				prevUsage.cache = curCache;
 			} else if (ptype === "context_compacted") {
 				steps.push(compactionStep(`compact${idx}`, ts));
+			} else if (ptype === "task_started") {
+				// A new turn reopens the run: an earlier turn's completion or abort
+				// no longer describes it.
+				outStatus = undefined;
+				outSummary = undefined;
 			} else if (ptype === "task_complete") {
 				outStatus = "completed";
 				const last = str(p["last_agent_message"]);
