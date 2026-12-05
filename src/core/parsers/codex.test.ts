@@ -686,3 +686,24 @@ test("turn_aborted overrides an earlier completed turn", () => {
 	assert.equal(run.outcome?.status, "aborted");
 	assert.equal(run.outcome?.summary, null);
 });
+
+test("a turn started after a completion reopens the run", () => {
+	const trace = parseCodexEvents([
+		ev("session_meta", { id: "run-reopen", cwd: "/w/p" }),
+		ev("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "Hello!" }] }),
+		ev("event_msg", { type: "task_complete", last_agent_message: "Hello!" }),
+		ev("event_msg", { type: "task_started" }),
+	]);
+	assert.notEqual(trace.run.outcome?.status, "completed");
+});
+
+test("a completion after a reopened turn still completes the run", () => {
+	const trace = parseCodexEvents([
+		ev("session_meta", { id: "run-reopen-done", cwd: "/w/p" }),
+		ev("event_msg", { type: "task_complete", last_agent_message: "one" }),
+		ev("event_msg", { type: "task_started" }),
+		ev("event_msg", { type: "task_complete", last_agent_message: "two" }),
+	]);
+	assert.equal(trace.run.outcome?.status, "completed");
+	assert.equal(trace.run.outcome?.summary, "two");
+});
