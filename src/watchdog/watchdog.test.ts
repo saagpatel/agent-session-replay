@@ -1111,7 +1111,7 @@ test("activity appended during the read holds a quiescent stall alert", async ()
 	assert.ok(appended);
 	assert.equal(report.alertsPosted, 0);
 	assert.ok(report.alertsHeld >= 1, "the stall must stay pending for the next tick");
-||||||| 87b9120
+});
 
 test("a state read error fails the tick and keeps the retained ledger", async () => {
 	const { config, claudeRoot } = fixture({}, true);
