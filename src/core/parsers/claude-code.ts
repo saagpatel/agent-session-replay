@@ -538,7 +538,8 @@ export function parseClaudeCodeTranscript(
 	let malformed = main.malformed;
 	for (const sub of subagentTexts) {
 		const s = parseJsonlWithStats(sub);
-		events.push(...s.records);
+		// Not push(...records): a large sidechain would exceed the argument limit.
+		for (const record of s.records) events.push(record);
 		malformed += s.malformed;
 	}
 	return { ...parseClaudeCodeEvents(events), malformed_lines: malformed };
