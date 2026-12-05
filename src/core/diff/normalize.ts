@@ -417,7 +417,7 @@ type Chain = "single" | "seq" | "and" | "mixed";
  * separates like `;`. Heredoc bodies are skipped, line continuations joined,
  * and comment lines dropped.
  */
-function splitWithSeps(script: string): { stages: string[]; seps: string[] } {
+function splitWithSeps(script: string, splitBackground = false): { stages: string[]; seps: string[] } {
 	const text = script.replace(/\\\r?\n/g, " ");
 	const stages: string[] = [];
 	const seps: string[] = [];
@@ -481,7 +481,7 @@ function splitWithSeps(script: string): { stages: string[]; seps: string[] } {
 			}
 			continue;
 		}
-		if (ch === "#" && cur.trim() === "") {
+		if (ch === "#" && (cur.trim() === "" || (splitBackground && /\s$/.test(cur)))) {
 			// A comment runs to the end of the line.
 			const nl = text.indexOf("\n", i);
 			i = (nl < 0 ? text.length : nl) - 1;
@@ -493,6 +493,15 @@ function splitWithSeps(script: string): { stages: string[]; seps: string[] } {
 			continue;
 		}
 		const two = text.slice(i, i + 2);
+		if (splitBackground && (ch === "\\" || ["<&", ">&", "&>", "|&"].includes(two))) {
+			cur += two;
+			i++;
+			continue;
+		}
+		if (splitBackground && ch === "&" && two !== "&&") {
+			flush("&");
+			continue;
+		}
 		if (ch === ";" || two === "&&" || two === "||") {
 			flush(ch === ";" ? ";" : two);
 			if (ch !== ";") i++;
@@ -501,7 +510,8 @@ function splitWithSeps(script: string): { stages: string[]; seps: string[] } {
 		cur += ch;
 	}
 	flush(null);
-	return { stages, seps: seps.slice(0, Math.max(0, stages.length - 1)) };
+	// Keep a trailing & because even the last stage can be detached.
+	return { stages, seps: seps.at(-1) === "&" ? seps : seps.slice(0, Math.max(0, stages.length - 1)) };
 }
 
 export function splitStages(line: string): string[] {
@@ -510,7 +520,7 @@ export function splitStages(line: string): string[] {
 
 function chainOf(seps: string[]): Chain {
 	if (seps.length === 0) return "single";
-	if (seps.every((x) => x === ";")) return "seq";
+	if (seps.every((x) => x === ";" || x === "&")) return "seq";
 	if (seps.every((x) => x === "&&")) return "and";
 	return "mixed";
 }
@@ -535,10 +545,11 @@ function commandParts(
 	root: string | null | undefined,
 	workdir?: string | null,
 	coverage?: NormalizationCoverage,
+	splitBackground = false,
 ): CommandParts {
 	const core = coreCommand(cmd);
 	const where = whereFor(root, workdir);
-	const { stages: raw, seps } = splitWithSeps(core);
+	const { stages: raw, seps } = splitWithSeps(core, splitBackground);
 	// Shell control flow (`if npm test; then …`) decides what ran by itself, so
 	// such scripts never hand their exit status to one stage.
 	const control = raw.some((x) => CONTROL_RE.test(x));
@@ -547,7 +558,7 @@ function commandParts(
 	const parts: Classified[] = [];
 	let printing = 0;
 	stages.forEach((stage, i) => {
-		const last = i === stages.length - 1;
+		const last = i === stages.length - 1 && seps[i] !== "&";
 		// A `cd` moves where the following stages run; it stays a stage, so a
 		// failing `cd dir && npm test` never runs (or fails) the test.
 		const w = words(stage);
@@ -563,14 +574,14 @@ function commandParts(
 	});
 	if (coverage && parts.some((c, i) => i >= MAX_STAGES && c.action !== "test" && c.last === false))
 		coverage.truncated = true;
-	const solo = !control && printing === 1 && parts.length === 1 && parts[0]?.action === "test";
+	const solo = !control && !seps.includes("&") && printing === 1 && parts.length === 1 && parts[0]?.action === "test";
 	// Every separator counts, including those around dropped stages: the
 	// `|| true` in `false && npm test || true` decides what the exit status means.
 	return {
 		// Cap noisy scripts, but never drop a test run or the final stage: they
 		// decide the run's outcome and what the exit status means.
 		parts: parts.filter((c, i) => i < MAX_STAGES || c.action === "test" || c.last !== false),
-		chain: control ? "mixed" : parts.length > 1 || stages.length > 1 ? chainOf(seps) : "single",
+		chain: control ? "mixed" : chainOf(seps),
 		solo,
 	};
 }
@@ -1093,7 +1104,7 @@ function stepResult(step: Step): { result: DiffStatus; testFailures: boolean; te
 	// Parsers start a call as ok and settle it when its result arrives; a call
 	// whose result never arrived (a run cut off mid-command) proves nothing.
 	const awaited = step.kind === "tool_call" || step.kind === "agent";
-	const settled = Boolean(step.ended_at) || (step.status ?? "ok") !== "ok";
+	const settled = Boolean(step.ended_at || step.attributes[ATTR.CLAUDE_TASK_RESULT]) || (step.status ?? "ok") !== "ok";
 	return {
 		result: awaited && !settled ? "unknown" : (step.status ?? "ok"),
 		testFailures: step.attributes[ATTR.TEST_FAILURES] === true,
@@ -1167,7 +1178,7 @@ function toolUnits(step: Step, cwd: string | null | undefined, coverage?: Normal
 					(v) => v !== undefined && v !== null && v !== "",
 				);
 				const workdir = raw === undefined ? undefined : (str(raw) ?? null);
-				return [{ ...commandParts(cmd, cwd, workdir, coverage), ...yieldedOr(step) }];
+				return [{ ...commandParts(cmd, cwd, workdir, coverage, name === "Bash"), ...yieldedOr(step) }];
 			}
 			return one([{ action: "other", target: name || null }]);
 		}

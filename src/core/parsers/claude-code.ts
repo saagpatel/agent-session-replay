@@ -205,13 +205,73 @@ function toolStep(
 		};
 	}
 	const step = baseStep(blockId, kind, ev, subId, ts);
-	step.status = "ok";
+	if (!(name === "Bash" && input["run_in_background"] === true)) step.status = "ok";
 	step.attributes = attrs;
 	return step;
 }
 
+function recordTestSummary(step: Step, output: string | undefined): void {
+	if (output && hasTestFailures(output)) step.attributes[ATTR.TEST_FAILURES] = true;
+	else if (output && hasTestPasses(output)) step.attributes[ATTR.TEST_PASSES] = true;
+}
+
+// When structured metadata is absent, TaskOutput renders a tagged header before
+// the log. Match the envelope from the start so tags printed by the task are data.
+function taskOutputEnvelope(text: string | undefined): Json {
+	let rest = text?.trim() ?? "";
+	const fields: Json = {};
+	const header = /^<(retrieval_status|task_id|task_type|status|exit_code)>([^<]*)<\/\1>/;
+	for (let match; (match = header.exec(rest));) {
+		const [, key, value] = match;
+		if (!key || !value || key in fields) return {};
+		if (key === "exit_code" && !/^-?\d+$/.test(value)) return {};
+		fields[key] = key === "exit_code" ? Number(value) : value;
+		rest = rest.slice(match[0].length).trimStart();
+	}
+	if (rest) {
+		const body = /^<(output|stdout|stderr)>([\s\S]*?)<\/\1>(?:\s*<stderr>([\s\S]*)<\/stderr>)?$/.exec(rest);
+		if (!body) return {};
+		fields["output"] = [body[2], body[3]].filter(Boolean).join("\n");
+	}
+	return fields;
+}
+
+function settleBackgroundTask(
+	pending: Map<string, Step | null>, poll: Step, result: Json, output: string | undefined, endedAt: string | undefined,
+): void {
+	const args = asObj(poll.attributes[ATTR.TOOL_ARGS]);
+	if (result["retrieval_status"] && result["retrieval_status"] !== "success") return;
+	const task = result["task"] !== undefined ? asObj(result["task"]) : result;
+	const envelope = taskOutputEnvelope(output);
+	const receipt = task["status"] != null || task["exitCode"] != null || task["exit_code"] != null ? task : envelope;
+	if (envelope["retrieval_status"] && envelope["retrieval_status"] !== "success") return;
+	const ids = [args["task_id"], args["bash_id"], task["task_id"], task["bash_id"], task["taskId"],
+		task["shellId"], task["backgroundTaskId"], task["id"], envelope["task_id"]].filter(id => id !== undefined);
+	const id = str(ids[0]);
+	if (!id || !ids.every(value => value === id)) return;
+	const launch = pending.get(id);
+	if (!launch || launch.status || launch.subagent_id !== poll.subagent_id) return;
+
+	const code = receipt["exitCode"] ?? receipt["exit_code"];
+	if (code != null && !Number.isInteger(code)) return;
+	const status = receipt["status"];
+	let terminal: StepStatus;
+	if (status === "failed" || status === "error") terminal = "error";
+	else if (status === "killed" || status === "stopped" || status === "interrupted") terminal = "interrupted";
+	else {
+		if (status !== "completed" && status !== "success" && !(status == null && code != null)) return;
+		terminal = code != null && code !== 0 ? "error" : "ok";
+	}
+	launch.status = terminal;
+	launch.ended_at = endedAt ?? null;
+	launch.attributes[ATTR.CLAUDE_TASK_RESULT] = { task_id: id, ...(code != null ? { exit_code: code } : {}) };
+	const log = str(receipt["output"]) ?? [str(receipt["stdout"]), str(receipt["stderr"])].filter(Boolean).join("\n");
+	recordTestSummary(launch, log || output);
+}
+
 function mergeResult(
 	toolSteps: Map<string, Step>,
+	backgroundTasks: Map<string, Step | null>,
 	block: Json,
 	ev: Json,
 	soleResult: boolean,
@@ -225,8 +285,34 @@ function mergeResult(
 		step.attributes[ATTR.CLAUDE_RESULT_EVENT_UUIDS] = uuids;
 	}
 	const result = asObj(ev["toolUseResult"]);
+	const name = step.attributes[ATTR.TOOL_NAME];
+	if (name === "Bash" && step.attributes[ATTR.CLAUDE_TASK_RESULT]) return;
+	const text = resultText(block["content"]);
+	const structuredId = soleResult ? str(result["backgroundTaskId"]) : undefined;
+	const launchText = text ?? (soleResult ? str(result["stdout"]) : undefined);
+	const ackId = name === "Bash"
+		? /^Command running in background with ID:\s*(\S+)/.exec(launchText?.trim() ?? "")?.[1]?.replace(/\.$/, "")
+		: undefined;
+	// A Bash call starts without status when explicitly backgrounded, or loses
+	// its provisional status when the first result identifies a background task.
+	const background = name === "Bash" && (structuredId || ackId || step.status === undefined);
+	if (background && !block["is_error"]) {
+		if (step.status === "error") return;
+		delete step.status;
+		delete step.ended_at;
+		const id = structuredId ?? ackId;
+		if (id && (!ackId || ackId === id)) {
+			// An ID claimed by two launches does not identify either one.
+			const existing = backgroundTasks.get(id);
+			backgroundTasks.set(id, existing === undefined || existing === step ? step : null);
+		}
+		return;
+	}
+	if ((name === "TaskOutput" || name === "BashOutput") && !block["is_error"] && !(soleResult && result["interrupted"])) {
+		settleBackgroundTask(backgroundTasks, step, soleResult ? result : {}, text, str(ev["timestamp"]));
+	}
 	let status: StepStatus = "ok";
-	if (result["interrupted"]) status = "interrupted";
+	if (result["interrupted"] && !(background && block["is_error"])) status = "interrupted";
 	else if (block["is_error"] || (
 		soleResult && step.attributes[ATTR.TOOL_RESULT_KIND] === "bash" &&
 		Number.isInteger(result["exitCode"]) && result["exitCode"] !== 0
@@ -250,7 +336,7 @@ function mergeResult(
 		}
 	}
 	if (result["staleReadFileStateHint"]) step.attributes[ATTR.STALE_READ] = true;
-	const output = resultText(block["content"]) ?? str(result["stdout"]);
+	const output = text ?? str(result["stdout"]);
 	const successful =
 		step.status === "ok" &&
 		(typeof result["exitCode"] !== "number" || result["exitCode"] === 0);
@@ -260,10 +346,7 @@ function mergeResult(
 			: null;
 	if (commitMatch && !step.attributes[ATTR.GIT_COMMIT])
 		step.attributes[ATTR.GIT_COMMIT] = commitMatch;
-	if (output && hasTestFailures(output))
-		step.attributes[ATTR.TEST_FAILURES] = true;
-	else if (output && hasTestPasses(output))
-		step.attributes[ATTR.TEST_PASSES] = true;
+	recordTestSummary(step, output);
 
 	if (step.kind === "agent") {
 		// A single merged timestamp/kind cannot identify which of multiple result
@@ -497,6 +580,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	);
 	const stepIds = new Set(steps.map((step) => step.step_id));
 	const omittedEventKinds = new Map<string, "user" | "system" | "summary" | "unmatched-tool-result">();
+	const backgroundTasks = new Map<string, Step | null>();
 	// Resolve results only after every tool call is indexed, regardless of input
 	// order. Result events are causal evidence, never ordinary user context.
 	for (const event of events) {
@@ -505,7 +589,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 		const results = kind === "user"
 			? contentBlocks(event).filter((block) => block["type"] === "tool_result")
 			: [];
-		for (const block of results) mergeResult(toolSteps, block, event, results.length === 1);
+		for (const block of results) mergeResult(toolSteps, backgroundTasks, block, event, results.length === 1);
 		if (!id || stepIds.has(id)) continue;
 		if (results.length) {
 			if (results.some((block) => !toolSteps.has(str(block["tool_use_id"]) ?? ""))) {

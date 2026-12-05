@@ -114,6 +114,8 @@ export const ATTR = {
 	CLAUDE_RESULT_EVENT_UUIDS: "claude.result_event_uuids",
 	/** Whether an Agent result conveys completed output or only a launch receipt. */
 	CLAUDE_AGENT_RESULT_KIND: "claude.agent_result_kind",
+	/** Matched terminal background receipt: task_id and exit_code when reported. */
+	CLAUDE_TASK_RESULT: "claude.task_result",
 	/** Kind of a parser-observed parent event omitted from steps. */
 	CLAUDE_PARENT_EVENT_KIND: "claude.parent_event_kind",
 	/** The source event lacked a timestamp; started_at uses the parser fallback. */
