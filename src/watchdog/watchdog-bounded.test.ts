@@ -96,3 +96,33 @@ test("bounded reads accept only same-inode append growth", () => {
 		false,
 	);
 });
+
+test("a session whose components fit the ceiling together is parsed whole", async () => {
+	const { config, claudeRoot } = boundedFixture(1000);
+	const project = join(claudeRoot, "fixture-project");
+	const sidechains = join(project, "session", "subagents");
+	mkdirSync(sidechains, { recursive: true });
+	writeFileSync(join(project, "session.jsonl"), "{}\n".repeat(200));
+	for (const name of ["a", "b", "c"]) writeFileSync(join(sidechains, `agent-${name}.jsonl`), "{}\n");
+
+	const report = await tick(config, Date.now());
+
+	assert.equal(report.scannedSessions, 1);
+	assert.equal(report.windowedSessions, 0);
+	assert.equal(report.skippedOversize, 0);
+});
+
+test("a fitting session with a long last record never raises the budget alert", async () => {
+	const { config, claudeRoot } = boundedFixture(1000);
+	const project = join(claudeRoot, "fixture-project");
+	const sidechains = join(project, "session", "subagents");
+	mkdirSync(sidechains, { recursive: true });
+	writeFileSync(join(project, "session.jsonl"), `{}\n${JSON.stringify({ x: "a".repeat(400) })}\n`);
+	for (const name of ["a", "b", "c"]) writeFileSync(join(sidechains, `agent-${name}.jsonl`), "{}\n");
+
+	const report = await tick(config, Date.now());
+
+	assert.equal(report.skippedOversize, 0);
+	assert.equal(report.windowedSessions, 0);
+	assert.equal(report.alertsPosted, 0);
+});

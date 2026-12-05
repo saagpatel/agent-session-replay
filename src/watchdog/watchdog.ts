@@ -7,7 +7,7 @@
  * into a permanent coverage outage merely by growing past the ceiling.
  */
 
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
 import { detect } from "../core/detect/engine.ts";
@@ -165,10 +165,26 @@ function parseSession(
 	};
 	if (session.harness === "codex")
 		return { trace: parseCodexTranscript(read(session.path)), windowed };
-	const main = read(session.path);
-	const sidechains = session.subagentPaths.map(read);
+	// Read the smallest components first: each takes only what it needs from an
+	// even share, so the unused remainder flows to the larger ones and a session
+	// whose components fit the ceiling together is parsed whole.
+	const paths = [session.path, ...session.subagentPaths];
+	const sizeOf = (path: string): number => {
+		try {
+			return statSync(path).size;
+		} catch {
+			return Number.POSITIVE_INFINITY; // let readBounded report the failure
+		}
+	};
+	const sizes = new Map(paths.map(path => [path, sizeOf(path)]));
+	const texts = new Map<string, string>();
+	for (const path of [...paths].sort((a, b) => (sizes.get(a) ?? 0) - (sizes.get(b) ?? 0)))
+		texts.set(path, read(path));
 	return {
-		trace: parseClaudeCodeTranscript(main, sidechains),
+		trace: parseClaudeCodeTranscript(
+			texts.get(session.path) ?? "",
+			session.subagentPaths.map(path => texts.get(path) ?? ""),
+		),
 		windowed,
 	};
 }
