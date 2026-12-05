@@ -1064,6 +1064,55 @@ test("status-handled reconciliation survives final publication failure", async (
 	assert.equal(failedTerminal(failure, config).mutation_count, 1);
 });
 
+function codexToolThenStallTranscript(): { text: string; tail: string } {
+	const rec = (r: unknown): string => `${JSON.stringify(r)}\n`;
+	const tail = rec({ timestamp: ts(), type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "All done." }] } }) +
+		rec({ timestamp: ts(), type: "event_msg", payload: { type: "task_complete", last_agent_message: "done" } });
+	const head = rec({ timestamp: ts(), type: "session_meta", payload: { id: "run-tail", cwd: "/w/p", cli_version: "0.142.0" } }) +
+		rec({ timestamp: ts(), type: "response_item", payload: { type: "function_call", name: "exec_command", arguments: "{}", call_id: "c1" } }) +
+		rec({ timestamp: ts(), type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "x".repeat(200) }] } });
+	return { text: head + tail, tail };
+}
+
+test("a windowed codex tail never raises silent_stall", async () => {
+	const { text, tail } = codexToolThenStallTranscript();
+	for (const maxSessionBytes of [64 * 1024 * 1024, Buffer.byteLength(tail) + 8]) {
+		const { config, codexRoot } = fixture({ maxSessionBytes });
+		writeCodexSession(codexRoot, text);
+		const report = await tick(config, Date.now() + 11 * 60 * 1000);
+		assert.equal(report.windowedSessions, maxSessionBytes < 1024 ? 1 : 0);
+		assert.equal(postedEvents(config).filter((e) => e.context["detector"] === "silent_stall").length, 0);
+	}
+});
+
+test("activity appended during the read holds a quiescent stall alert", async () => {
+	const { config, codexRoot } = fixture();
+	const path = writeCodexSession(codexRoot, codexStallTranscript());
+	const quiet = (Date.now() - 11 * 60 * 1000) / 1000;
+	fs.utimesSync(path, quiet, quiet);
+	const original = fs.readSync;
+	let appended = false;
+	(fs as { readSync: unknown }).readSync = ((...args: unknown[]) => {
+		const n = (original as (...a: unknown[]) => number)(...args);
+		if (!appended) {
+			appended = true;
+			appendFileSync(path, `${JSON.stringify({ timestamp: ts(), type: "event_msg", payload: { type: "task_started" } })}\n`);
+		}
+		return n;
+	});
+	syncBuiltinESMExports();
+	let report: Awaited<ReturnType<typeof tick>>;
+	try {
+		report = await tick(config, Date.now());
+	} finally {
+		(fs as { readSync: unknown }).readSync = original;
+		syncBuiltinESMExports();
+	}
+	assert.ok(appended);
+	assert.equal(report.alertsPosted, 0);
+	assert.ok(report.alertsHeld >= 1, "the stall must stay pending for the next tick");
+});
+
 test("a state read error fails the tick and keeps the retained ledger", async () => {
 	const { config, claudeRoot } = fixture({}, true);
 	const grind = writeCcSession(claudeRoot, ccGrindTranscript(320));
