@@ -394,8 +394,8 @@ async function tickWithProgress(
 		report.scannedSessions += 1;
 
 		let trace: Trace;
-		let windowed = false;
-		let observedMtimeMs = session.mtimeMs;
+		let windowed: boolean;
+		let observedMtimeMs: number;
 		try {
 			const parsed = parseSession(session, config.maxSessionBytes);
 			trace = parsed.trace;
