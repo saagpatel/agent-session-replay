@@ -1063,3 +1063,35 @@ test("status-handled reconciliation survives final publication failure", async (
 	assert.deepEqual(failure.progress.accepted_event_ids, [eventIdFor(missing, "grind_loop@warning")]);
 	assert.equal(failedTerminal(failure, config).mutation_count, 1);
 });
+
+test("a state read error fails the tick and keeps the retained ledger", async () => {
+	const { config, claudeRoot } = fixture({}, true);
+	const grind = writeCcSession(claudeRoot, ccGrindTranscript(320));
+	const first = await tick(config, Date.now());
+	assert.equal(first.postFailures, 1);
+	assert.equal(retainedPayloadStats(loadState(config.statePath)).retainedPayloads, 1);
+
+	// The grinding session leaves the window; a new quiet session arrives.
+	const old = (Date.now() - 60 * 60 * 1000) / 1000;
+	fs.utimesSync(grind, old, old);
+	const proj = join(claudeRoot, "-Users-x-Projects-quiet");
+	mkdirSync(proj, { recursive: true });
+	writeFileSync(join(proj, "quiet.jsonl"), "{}\n");
+	const before = readFileSync(config.statePath, "utf8");
+
+	const original = fs.readFileSync;
+	(fs as { readFileSync: unknown }).readFileSync = ((path: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+		if (String(path) === config.statePath)
+			throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+		return (original as (...args: unknown[]) => unknown)(path, ...rest);
+	});
+	syncBuiltinESMExports();
+	try {
+		await assert.rejects(tick(config, Date.now()), /EIO/);
+	} finally {
+		(fs as { readFileSync: unknown }).readFileSync = original;
+		syncBuiltinESMExports();
+	}
+	assert.equal(readFileSync(config.statePath, "utf8"), before);
+	assert.equal(retainedPayloadStats(loadState(config.statePath)).retainedPayloads, 1);
+});
