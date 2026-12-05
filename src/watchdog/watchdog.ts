@@ -428,6 +428,12 @@ async function tickWithProgress(
 				continue;
 			}
 			observedKeys.set(session.path, undefined);
+			if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+				// Removed between discovery and parse: an expected absence, not a
+				// coverage failure. Nothing is cached, so a reappearance is re-read.
+				console.log(`watchdog: transcript removed before parse: ${session.path}`);
+				continue;
+			}
 			report.parseFailures += 1;
 			console.error(
 				`watchdog: parse failed for ${session.path}: ${String(err)}`,
@@ -495,7 +501,7 @@ async function tickWithProgress(
 				state,
 				session.path,
 				session.mtimeMs,
-				held > 0 || failed > 0,
+				held > 0 || failed > 0 || session.incomplete === true,
 				nowMs,
 			) || dirty;
 	}
