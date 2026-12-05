@@ -14,6 +14,7 @@ export interface BranchNode extends NodeRef {
 	action: DiffAction;
 	target: string | null;
 	status: DiffStatus;
+	note?: string;
 }
 export interface Branch {
 	id: string;
@@ -49,6 +50,7 @@ export interface ProvenanceFile {
 }
 export interface BranchGraph {
 	nodes: BranchNode[];
+	unsupportedRecords?: number;
 	branches: Branch[];
 	editEffects: EditEffect[];
 	endState: FileSnapshot;

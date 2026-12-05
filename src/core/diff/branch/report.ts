@@ -4,6 +4,7 @@ import type { Trace } from "../../types.ts";
 
 export interface ReportStep { id: string; nodes: BranchNode[]; source: "artifact" | "structure"; reason: string }
 export interface BranchReport {
+	unsupportedRecords?: number;
 	claim: ArtifactCheck["claim"];
 	retained: ReportStep[];
 	abandoned: Array<{ branchId: string; kind: string; fork: string | null; rejoin: string | null; reason: string; steps: ReportStep[] }>;
@@ -15,6 +16,7 @@ export interface BranchReport {
 
 export function branchReport(graph: BranchGraph, check: ArtifactCheck, trace: Trace): BranchReport {
 	const result: BranchReport = { claim: check.claim, retained: [], abandoned: [], unknown: [], control: [], afterClaim: [], claimedButUnchanged: check.claimedButUnchanged };
+	if (graph.unsupportedRecords) result.unsupportedRecords = graph.unsupportedRecords;
 	const controls = new Set(trace.steps.filter((step) => step.kind !== "tool_call").map((step) => step.step_id));
 	const ids = [...new Set(graph.nodes.map((node) => node.stepId))];
 	for (const id of ids) {
@@ -86,6 +88,7 @@ export function renderBranchReport(report: BranchReport, options: { width?: numb
 	const commit = report.claim.sha ? report.claim.sha.slice(0, 7) : report.claim.status;
 	add(`Retained ${report.retained.length} · Dropped ${droppedCount}${droppedKinds ? ` (${droppedKinds})` : ""} · Unknown ${report.unknown.length} · Control ${report.control.length} · Commit ${commit}${report.claim.sha ? ` ${report.claim.status}` : ""}`);
 	add(`Control steps: ${report.control.length} — not work, listed in the JSON report`);
+	if (report.unsupportedRecords) add(`Partial input: ${plural(report.unsupportedRecords, "unsupported record")}`);
 	for (const file of report.claimedButUnchanged) add(`Claimed unchanged ${shortTarget(file)}`);
 	add("Retained");
 	for (const step of report.retained) add(`  ${label(step)} · ${step.source}`);
