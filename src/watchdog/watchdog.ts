@@ -381,7 +381,9 @@ async function tickWithProgress(
 		// Idle sessions linger in the mtime window for many ticks; skip the
 		// re-parse when nothing changed AND the last pass left nothing pending
 		// (a held silent_stall waiting out quiescence, or a failed post).
-		if (canSkip(state, session.path, session.mtimeMs)) {
+		// An incomplete discovery cannot vouch for an unchanged session: its
+		// unlisted sidechains may be older than the cached mtime.
+		if (!session.incomplete && canSkip(state, session.path, session.mtimeMs)) {
 			report.skippedUnchanged += 1;
 			continue;
 		}
