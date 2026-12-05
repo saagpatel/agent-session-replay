@@ -605,3 +605,9 @@ test("does not crash on events with missing or non-object message", () => {
 	];
 	assert.doesNotThrow(() => parseClaudeCodeEvents(events));
 });
+
+test("a sidechain with very many records parses without overflowing the call stack", () => {
+	const record = JSON.stringify({ type: "progress", uuid: "p", timestamp: TS1 });
+	const trace = parseClaudeCodeTranscript("{}\n", [`${record}\n`.repeat(150_000)]);
+	assert.equal(trace.malformed_lines, 0);
+});

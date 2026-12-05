@@ -108,8 +108,18 @@ export function findingKey(finding: Finding): string {
 }
 
 export function loadState(path: string): WatchdogState {
+	let text: string;
 	try {
-		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+		text = readFileSync(path, "utf8");
+	} catch (error) {
+		// Only a missing file means "no state yet". Any other read failure must
+		// fail the tick: starting clean would let the next save replace a valid
+		// ledger and drop its retained, unacknowledged payloads.
+		if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return { sessions: {} };
+		throw error;
+	}
+	try {
+		const parsed: unknown = JSON.parse(text);
 		if (isRecord(parsed) && isRecord(parsed.sessions)) {
 			let retainedBytes = 0;
 			const sessions = Object.fromEntries(
@@ -125,7 +135,7 @@ export function loadState(path: string): WatchdogState {
 			return { sessions };
 		}
 	} catch {
-		// missing or corrupt -> start clean; worst case is one repeat alert
+		// corrupt -> start clean; worst case is one repeat alert
 	}
 	return { sessions: {} };
 }

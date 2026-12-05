@@ -69,6 +69,8 @@ interface BoundedRead {
 	text: string;
 	readBytes: number;
 	windowed: boolean;
+	/** mtime observed after the read; later than discovery if it grew meanwhile. */
+	mtimeMs: number;
 }
 
 function readBounded(path: string, byteBudget: number): BoundedRead {
@@ -138,6 +140,7 @@ function readBounded(path: string, byteBudget: number): BoundedRead {
 			text: bytes.toString("utf8"),
 			readBytes: snapshotSize,
 			windowed: startOffset > 0,
+			mtimeMs: after.mtimeMs,
 		};
 	} finally {
 		closeSync(fd);
@@ -147,10 +150,11 @@ function readBounded(path: string, byteBudget: number): BoundedRead {
 function parseSession(
 	session: SessionFile,
 	maxBytes: number,
-): { trace: Trace; windowed: boolean } {
+): { trace: Trace; windowed: boolean; mtimeMs: number } {
 	let remaining = maxBytes;
 	let pathsRemaining = 1 + session.subagentPaths.length;
 	let windowed = false;
+	let mtimeMs = session.mtimeMs;
 	const read = (path: string): string => {
 		const allocation = Math.floor(remaining / pathsRemaining);
 		if (allocation < 1)
@@ -161,10 +165,11 @@ function parseSession(
 		remaining -= result.readBytes;
 		pathsRemaining -= 1;
 		windowed ||= result.windowed;
+		mtimeMs = Math.max(mtimeMs, result.mtimeMs);
 		return result.text;
 	};
 	if (session.harness === "codex")
-		return { trace: parseCodexTranscript(read(session.path)), windowed };
+		return { trace: parseCodexTranscript(read(session.path)), windowed, mtimeMs };
 	// Read the smallest components first: each takes only what it needs from an
 	// even share, so the unused remainder flows to the larger ones and a session
 	// whose components fit the ceiling together is parsed whole.
@@ -186,6 +191,7 @@ function parseSession(
 			session.subagentPaths.map(path => texts.get(path) ?? ""),
 		),
 		windowed,
+		mtimeMs,
 	};
 }
 
@@ -390,9 +396,13 @@ async function tickWithProgress(
 		report.scannedSessions += 1;
 
 		let trace: Trace;
+		let windowed: boolean;
+		let observedMtimeMs: number;
 		try {
 			const parsed = parseSession(session, config.maxSessionBytes);
 			trace = parsed.trace;
+			windowed = parsed.windowed;
+			observedMtimeMs = parsed.mtimeMs;
 			if (parsed.windowed) report.windowedSessions += 1;
 		} catch (err) {
 			if (err instanceof TranscriptBudgetError) {
@@ -446,13 +456,17 @@ async function tickWithProgress(
 		const findings = detect(trace);
 		observedKeys.set(session.path, new Set(findings.map(findingKey)));
 		report.findings += findings.length;
-		const quietMs = nowMs - session.mtimeMs;
+		// A write seen during the read is new activity: quiescence counts from it.
+		const quietMs = nowMs - Math.max(session.mtimeMs, observedMtimeMs);
 		// Retain unresolved payloads until status proves safe eviction or a final
 		// disposition. A recurrence must otherwise replay the same exact bytes.
 		let held = 0;
 		let failed = 0;
 
 		for (const finding of findings) {
+			// silent_stall claims the whole run made no tool call; a bounded tail
+			// cannot show that, so a windowed trace never raises it.
+			if (windowed && finding.kind === "silent_stall") continue;
 			const verdict = liveVerdict(
 				finding,
 				quietMs,
