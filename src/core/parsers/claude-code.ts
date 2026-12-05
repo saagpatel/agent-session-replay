@@ -215,8 +215,8 @@ function recordTestSummary(step: Step, output: string | undefined): void {
 	else if (output && hasTestPasses(output)) step.attributes[ATTR.TEST_PASSES] = true;
 }
 
-// When structured metadata is absent, TaskOutput renders a tagged header before
-// the log. Match the envelope from the start so tags printed by the task are data.
+// TaskOutput can render a tagged header alongside the structured metadata.
+// Match from the start so tags printed by the task are data.
 function taskOutputEnvelope(text: string | undefined): Json {
 	let rest = text?.trim() ?? "";
 	const fields: Json = {};
@@ -236,42 +236,84 @@ function taskOutputEnvelope(text: string | undefined): Json {
 	return fields;
 }
 
-function settleBackgroundTask(
-	pending: Map<string, Step | null>, poll: Step, result: Json, output: string | undefined, endedAt: string | undefined,
+interface BackgroundReceipt {
+	subagentId: Step["subagent_id"];
+	status: StepStatus;
+	code?: number;
+	output?: string;
+	endedAt?: string;
+}
+
+interface BackgroundTasks {
+	launches: Map<string, Step | null>;
+	receipts: Map<string, BackgroundReceipt[]>;
+}
+
+function terminalStatus(status: unknown, code: unknown): StepStatus | undefined {
+	if (status === "failed" || status === "error") return "error";
+	if (status === "killed" || status === "stopped" || status === "interrupted") return "interrupted";
+	if (status === "completed" || status === "success" || (status == null && code != null))
+		return code != null && code !== 0 ? "error" : "ok";
+	return undefined;
+}
+
+function collectBackgroundReceipt(
+	receipts: BackgroundTasks["receipts"], poll: Step, result: Json, output: string | undefined, endedAt: string | undefined,
 ): void {
 	const args = asObj(poll.attributes[ATTR.TOOL_ARGS]);
 	if (result["retrieval_status"] && result["retrieval_status"] !== "success") return;
 	const task = result["task"] !== undefined ? asObj(result["task"]) : result;
 	const envelope = taskOutputEnvelope(output);
-	const receipt = task["status"] != null || task["exitCode"] != null || task["exit_code"] != null ? task : envelope;
 	if (envelope["retrieval_status"] && envelope["retrieval_status"] !== "success") return;
 	const ids = [args["task_id"], args["bash_id"], task["task_id"], task["bash_id"], task["taskId"],
 		task["shellId"], task["backgroundTaskId"], task["id"], envelope["task_id"]].filter(id => id !== undefined);
 	const id = str(ids[0]);
 	if (!id || !ids.every(value => value === id)) return;
-	const launch = pending.get(id);
-	if (!launch || launch.status || launch.subagent_id !== poll.subagent_id) return;
-
-	const code = receipt["exitCode"] ?? receipt["exit_code"];
-	if (code != null && !Number.isInteger(code)) return;
-	const status = receipt["status"];
-	let terminal: StepStatus;
-	if (status === "failed" || status === "error") terminal = "error";
-	else if (status === "killed" || status === "stopped" || status === "interrupted") terminal = "interrupted";
-	else {
-		if (status !== "completed" && status !== "success" && !(status == null && code != null)) return;
-		terminal = code != null && code !== 0 ? "error" : "ok";
+	let status: StepStatus | undefined;
+	let code: number | undefined;
+	for (const source of [task, envelope]) {
+		const exit = source["exitCode"] ?? source["exit_code"];
+		if (source["status"] == null && exit == null) continue;
+		const terminal = terminalStatus(source["status"], exit);
+		if (!terminal || (status && terminal !== status)) return;
+		if (exit != null) {
+			if (typeof exit !== "number" || !Number.isInteger(exit) || (code !== undefined && exit !== code)) return;
+			code = exit;
+		}
+		status = terminal;
 	}
-	launch.status = terminal;
-	launch.ended_at = endedAt ?? null;
-	launch.attributes[ATTR.CLAUDE_TASK_RESULT] = { task_id: id, ...(code != null ? { exit_code: code } : {}) };
-	const log = str(receipt["output"]) ?? [str(receipt["stdout"]), str(receipt["stderr"])].filter(Boolean).join("\n");
-	recordTestSummary(launch, log || output);
+	if (!status) return;
+	const logSource = task["status"] != null || task["exitCode"] != null || task["exit_code"] != null ? task : envelope;
+	const log = str(logSource["output"]) ?? [str(logSource["stdout"]), str(logSource["stderr"])].filter(Boolean).join("\n");
+	const matches = receipts.get(id) ?? [];
+	matches.push({ subagentId: poll.subagent_id, status, code, output: log || str(envelope["output"]) || output, endedAt });
+	receipts.set(id, matches);
+}
+
+function settleBackgroundTasks({ launches, receipts }: BackgroundTasks): void {
+	for (const [id, launch] of launches) {
+		if (!launch || launch.status) continue;
+		let latest: BackgroundReceipt | undefined;
+		let latestTime = -Infinity;
+		for (const receipt of receipts.get(id) ?? []) {
+			if (receipt.subagentId !== launch.subagent_id) continue;
+			const parsed = Date.parse(receipt.endedAt ?? "");
+			const time = Number.isNaN(parsed) ? -Infinity : parsed;
+			if (time < latestTime) continue;
+			latest = receipt;
+			latestTime = time;
+		}
+		if (!latest) continue;
+		launch.status = latest.status;
+		launch.ended_at = latest.endedAt ?? null;
+		launch.attributes[ATTR.CLAUDE_TASK_RESULT] = { task_id: id, ...(latest.code !== undefined ? { exit_code: latest.code } : {}) };
+		recordTestSummary(launch, latest.output);
+	}
 }
 
 function mergeResult(
 	toolSteps: Map<string, Step>,
-	backgroundTasks: Map<string, Step | null>,
+	backgroundTasks: BackgroundTasks,
 	block: Json,
 	ev: Json,
 	soleResult: boolean,
@@ -286,7 +328,6 @@ function mergeResult(
 	}
 	const result = asObj(ev["toolUseResult"]);
 	const name = step.attributes[ATTR.TOOL_NAME];
-	if (name === "Bash" && step.attributes[ATTR.CLAUDE_TASK_RESULT]) return;
 	const text = resultText(block["content"]);
 	const structuredId = soleResult ? str(result["backgroundTaskId"]) : undefined;
 	const launchText = text ?? (soleResult ? str(result["stdout"]) : undefined);
@@ -295,21 +336,24 @@ function mergeResult(
 		: undefined;
 	// A Bash call starts without status when explicitly backgrounded, or loses
 	// its provisional status when the first result identifies a background task.
-	const background = name === "Bash" && (structuredId || ackId || step.status === undefined);
-	if (background && !block["is_error"]) {
-		if (step.status === "error") return;
+	const background = name === "Bash" && (
+		structuredId || ackId || step.status === undefined || asObj(step.attributes[ATTR.TOOL_ARGS])["run_in_background"] === true
+	);
+	const interrupted = soleResult && result["interrupted"];
+	if (background && !block["is_error"] && !interrupted) {
+		if (step.status === "error" || step.status === "interrupted") return;
 		delete step.status;
 		delete step.ended_at;
 		const id = structuredId ?? ackId;
 		if (id && (!ackId || ackId === id)) {
 			// An ID claimed by two launches does not identify either one.
-			const existing = backgroundTasks.get(id);
-			backgroundTasks.set(id, existing === undefined || existing === step ? step : null);
+			const existing = backgroundTasks.launches.get(id);
+			backgroundTasks.launches.set(id, existing === undefined || existing === step ? step : null);
 		}
 		return;
 	}
-	if ((name === "TaskOutput" || name === "BashOutput") && !block["is_error"] && !(soleResult && result["interrupted"])) {
-		settleBackgroundTask(backgroundTasks, step, soleResult ? result : {}, text, str(ev["timestamp"]));
+	if ((name === "TaskOutput" || name === "BashOutput") && !block["is_error"] && !interrupted) {
+		collectBackgroundReceipt(backgroundTasks.receipts, step, soleResult ? result : {}, text, str(ev["timestamp"]));
 	}
 	let status: StepStatus = "ok";
 	if (result["interrupted"] && !(background && block["is_error"])) status = "interrupted";
@@ -580,7 +624,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	);
 	const stepIds = new Set(steps.map((step) => step.step_id));
 	const omittedEventKinds = new Map<string, "user" | "system" | "summary" | "unmatched-tool-result">();
-	const backgroundTasks = new Map<string, Step | null>();
+	const backgroundTasks: BackgroundTasks = { launches: new Map(), receipts: new Map() };
 	// Resolve results only after every tool call is indexed, regardless of input
 	// order. Result events are causal evidence, never ordinary user context.
 	for (const event of events) {
@@ -599,6 +643,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 			omittedEventKinds.set(id, kind);
 		}
 	}
+	settleBackgroundTasks(backgroundTasks);
 	for (const step of steps) {
 		const kind = step.parent_step_id ? omittedEventKinds.get(step.parent_step_id) : undefined;
 		if (kind) step.attributes[ATTR.CLAUDE_PARENT_EVENT_KIND] = kind;

@@ -92,8 +92,49 @@ test("background polls can settle from a final status or an exit code alone", ()
 	}
 });
 
+test("a running poll stays pending despite an exit code and a passing summary", () => {
+	const poll = call("poll", "TaskOutput", { task_id: "A" });
+	const running = result("poll", 2, `<status>running</status><output>${pass}</output>`, { exitCode: 0 });
+	assertPending([launch, ack, poll, running]);
+	const failed = result("poll", 3, fail, { status: "failed", exitCode: 1 });
+	const trace = parseClaudeCodeEvents([launch, ack, poll, running, failed]);
+	assert.equal(runVerdict(trace, normalizeTrace(trace)).verdict, "failed");
+});
+
+test("conflicting structured and tagged terminal results leave the launch pending", () => {
+	const poll = call("poll", "TaskOutput", { task_id: "A" });
+	assertPending([launch, ack, poll, result("poll", 2, `<status>failed</status><output>${fail}</output>`,
+		{ status: "success", exitCode: 0 })]);
+});
+
+test("the latest terminal poll supplies the verdict, summary and end time together", () => {
+	const poll = call("poll", "TaskOutput", { task_id: "A" });
+	for (const [first, last, verdict] of [
+		[result("poll", 2, fail, { exitCode: 1 }), result("poll", 3, pass, { exitCode: 0 }), "passed"],
+		[result("poll", 2, pass, { exitCode: 0 }), result("poll", 3, fail, { exitCode: 1 }), "failed"],
+	] as const) {
+		for (const receipts of [[first, last], [last, first]]) {
+			const trace = parseClaudeCodeEvents([launch, ack, poll, ...receipts]);
+			const raw = trace.steps.find(s => s.step_id === "launch-a")!;
+			assert.equal(raw.ended_at, last.timestamp);
+			assert.equal(raw.attributes[verdict === "passed" ? ATTR.TEST_FAILURES : ATTR.TEST_PASSES], undefined);
+			assert.equal(runVerdict(trace, normalizeTrace(trace)).verdict, verdict);
+		}
+	}
+});
+
+test("a terminal receipt settles the launch even when read before the acknowledgement", () => {
+	const poll = call("poll", "TaskOutput", { task_id: "A" });
+	const failed = result("poll", 3, fail, { exitCode: 1 });
+	for (const receipts of [[ack, failed], [failed, ack]]) {
+		const trace = parseClaudeCodeEvents([launch, poll, ...receipts]);
+		assert.equal(trace.steps.find(s => s.step_id === "launch-a")?.ended_at, failed.timestamp);
+		assert.equal(runVerdict(trace, normalizeTrace(trace)).verdict, "failed");
+	}
+});
+
 test("shell background tests cannot inherit a shell exit or summary", () => {
-	for (const command of ["pytest -q &", "pytest -q& echo launched"]) {
+	for (const command of ["pytest -q &", "pytest -q& echo launched", "pytest -n $((3 & 1)) &"]) {
 		const trace = parseClaudeCodeEvents([call("shell", "Bash", { command }), result("shell", 1, pass, { exitCode: 0 })]);
 		const steps = normalizeTrace(trace);
 		assert.deepEqual([steps[0]?.status, steps[0]?.summary], ["unknown", undefined], command);
@@ -102,10 +143,19 @@ test("shell background tests cannot inherit a shell exit or summary", () => {
 });
 
 test("foreground tests keep their results across literal ampersands and redirects", () => {
-	for (const command of ["pytest -k 'a&b'", "pytest -k a\\&b", "pytest 2>&1", "pytest &>test.log", "cd src && pytest"]) {
+	for (const command of ["pytest -k 'a&b'", "pytest -k a\\&b", "pytest 2>&1", "pytest &>test.log", "cd src && pytest",
+		"pytest -n $((3 & 1))", "pytest -n $(((2 + 1) & 1))"]) {
 		const trace = parseClaudeCodeEvents([call("shell", "Bash", { command }), result("shell", 1, pass, { exitCode: 0 })]);
 		assert.equal(runVerdict(trace, normalizeTrace(trace)).verdict, "passed", command);
 	}
+});
+
+test("an interrupted background launch keeps its own status and receipt time", () => {
+	const interrupted = result("launch-a", 1, "interrupted", { interrupted: true });
+	const trace = parseClaudeCodeEvents([launch, interrupted]);
+	const raw = trace.steps.find(s => s.step_id === "launch-a")!;
+	assert.deepEqual([raw.status, raw.ended_at], ["interrupted", interrupted.timestamp]);
+	assert.equal(normalizeTrace(trace).find(s => s.stepId === "launch-a")?.status, "interrupted");
 });
 
 test("an errored background launch ends at its own error", () => {

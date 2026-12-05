@@ -422,6 +422,7 @@ function splitWithSeps(script: string, splitBackground = false): { stages: strin
 	const stages: string[] = [];
 	const seps: string[] = [];
 	let quote: string | null = null;
+	let arithmeticDepth = 0;
 	let cur = "";
 	// Delimiter of a heredoc opened on the current line, outside quotes.
 	let heredoc: string | null = null;
@@ -445,6 +446,30 @@ function splitWithSeps(script: string, splitBackground = false): { stages: strin
 				continue;
 			}
 			if (ch === quote) quote = null;
+			cur += ch;
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			quote = ch;
+			cur += ch;
+			continue;
+		}
+		if (splitBackground && ch === "\\") {
+			cur += text.slice(i, i + 2);
+			i++;
+			continue;
+		}
+		// Operators in $((...)) belong to the expression, including inside
+		// parenthesized operands. Resume splitting after both closing parens.
+		if (splitBackground && text.startsWith("$((", i)) {
+			arithmeticDepth += 2;
+			cur += "$((";
+			i += 2;
+			continue;
+		}
+		if (arithmeticDepth > 0) {
+			if (ch === "(") arithmeticDepth++;
+			if (ch === ")") arithmeticDepth--;
 			cur += ch;
 			continue;
 		}
@@ -487,13 +512,8 @@ function splitWithSeps(script: string, splitBackground = false): { stages: strin
 			i = (nl < 0 ? text.length : nl) - 1;
 			continue;
 		}
-		if (ch === '"' || ch === "'") {
-			quote = ch;
-			cur += ch;
-			continue;
-		}
 		const two = text.slice(i, i + 2);
-		if (splitBackground && (ch === "\\" || ["<&", ">&", "&>", "|&"].includes(two))) {
+		if (splitBackground && ["<&", ">&", "&>", "|&"].includes(two)) {
 			cur += two;
 			i++;
 			continue;
