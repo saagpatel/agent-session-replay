@@ -15,7 +15,7 @@ test("commands that are known to leave the files alone", () => {
 });
 
 test("a program, verb or option that is not on a list is unknown", () => {
-	for (const command of ["FIX=1 pnpm build", "export FIX=1 && pnpm build", "FIX=1; pnpm build", "X=1 git commit -m x", "GIT_PAGER=./x git add a", "pnpm lint", "npm run lint", "gh issue develop 1 --checkout", "gh pr list --exec x", "find -- . -delete", "find . -- -delete", "curl -w '%output{a.ts}' https://example.test", "rm -rf /tmp/../work/app/src", "mv /tmp/a src/a.ts", "rm $X",
+	for (const command of ["FIX=1 pnpm build", "export FIX=1 && pnpm build", "FIX=1; pnpm build", "X=1 git commit -m x", "GIT_PAGER=./x git add a", "pnpm lint", "npm run lint", "gh issue develop 1", "gh issue develop 1 --checkout", "gh pr list --exec x", "find -- . -delete", "find . -- -delete", "curl -w '%output{a.ts}' https://example.test", "rm -rf /tmp/../work/app/src", "mv /tmp/a src/a.ts", "rm $X",
 		"echo \"it's $(python3 fix.py) isn't it\"", "echo \"it's `x`\"", "env X=1 ls", "unset X", "source .env", "git co main", "git sync", "git subtree pull", "git lfs pull", "git pf", "git checkout main", "git pull", "git stash", "git diff --output=a.ts", "git -c alias.x=y status", "git push --mirror", "git log $FLAGS",
 		"sed -i '' s/a/b/ a", "sed -Ei s/a/b/ a", "sed -ri s/a/b/ a", "sed --in-place s/a/b/ a", "sed -n 'w out.ts' a", "sed 's/a/b/w out.ts' a", "sed -e p -e 'w x' a", "sed -f x.sed a", "awk -i inplace '{print}' a", "awk '{print > \"a.ts\"}' a", "awk 'BEGIN{system(\"x\")}'",
 		"curl -sSLo a.ts https://example.test", "curl -O https://example.test/a", "sort -o a a", "sort -uo a a", "uniq a b", "find . -delete", "find . -exec rm {} ;", "rg --pre x y",
