@@ -115,7 +115,7 @@ export function heartbeatWriter(
 	bootId: () => string = readBootId,
 	pid: number = process.pid,
 ): (now: Date) => void {
-	const state = resolve(statePath); // the same reading of the path as everywhere else
+	const state = resolve(statePath); // read as the lock and the save read it
 	const path = heartbeatPath(state);
 	let boot: string | undefined;
 	let warned = false;

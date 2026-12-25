@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
-	closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync,
-	rmSync, statSync, symlinkSync, truncateSync, writeFileSync, writeSync,
+	closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync,
+	renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync, writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -166,19 +166,22 @@ test("no heartbeat when the state file is a link, wherever it leads", () => {
 
 test("a write in pieces is finished, and one that cannot be finished leaves an empty file", () => {
 	const { root, clean } = folder();
-	const path = join(root, "beat");
-	const file = openSync(path, "w+");
+	const file = openSync(join(root, "beat"), "w+");
+	const content = () => {
+		const bytes = Buffer.alloc(100);
+		return bytes.toString("utf8", 0, readSync(file, bytes, 0, bytes.length, 0));
+	};
 	try {
 		const inPieces = ((to: number, bytes: Buffer, from: number, length: number, at: number) =>
 			writeSync(to, bytes, from, Math.min(length, 5), at)) as typeof writeSync;
 		writeWhole(file, "a whole beat\n", inPieces);
-		assert.equal(readFileSync(path, "utf8"), "a whole beat\n");
+		assert.equal(content(), "a whole beat\n");
 		for (const last of [() => 0, () => { throw new Error("no space"); }]) {
 			let calls = 0;
 			const stops = ((to: number, bytes: Buffer, from: number, length: number, at: number) =>
 				(calls += 1) > 1 ? last() : inPieces(to, bytes, from, length, at)) as typeof writeSync;
 			assert.throws(() => writeWhole(file, "another beat\n", stops), /no more|no space/);
-			assert.equal(readFileSync(path, "utf8"), "");
+			assert.equal(content(), "");
 		}
 	} finally {
 		closeSync(file);
