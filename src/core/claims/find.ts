@@ -72,7 +72,7 @@ const reserves = (report: string): boolean => RESERVATION.test(report.replace(/`
 
 /** Branch-like names: main and the like, a slash that is no path or address, and what stands next to "branch". */
 function namesIn(text: string): string[] {
-	const names = new Set<string>(), plain = text.replace(/\u2060|\b\w{1,10}:\/\/\S+|\b(?:[\w-]{1,60}\.){1,6}[a-z]{2,}\/\S*/g, " ");
+	const names = new Set<string>(), plain = text.replace(/\u2060|\b(?:[\w-]{1,60}\.){1,6}[a-z]{2,}\/\S*/g, " ");
 	for (const raw of plain.split(/[\s\u00a0,;:()]+/)) {
 		const word = raw.replace(/^[^\w/.~]+|[^\w]+$/g, "").replace(/^(?:origin|upstream)\//, "");
 		if (/^(?:main|master|develop|dev|trunk)$/.test(word) || (/^\w[\w.-]*(?:\/[\w.-]+)+$/.test(word) && !/^[\d/]+$/.test(word) && !/^(?:src|tests?|lib|docs?|scripts?|packages|apps?|node_modules|dist|bin)\/|\.[a-z]{1,5}$/i.test(word))) names.add(word);
