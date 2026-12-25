@@ -675,7 +675,7 @@ function playwrightBrowser(): string {
 const chrome = process.env.CHROME_PATH ?? playwrightBrowser();
 const ffmpeg = process.env.FFMPEG_PATH ?? "/opt/homebrew/bin/ffmpeg";
 const ffprobe = process.env.FFPROBE_PATH ?? "/opt/homebrew/bin/ffprobe";
-const skip = process.env.ASR_SKIP_VIDEO ? "Chrome cannot run in this sandbox" :
+const skip = process.env.ASR_SKIP_VIDEO ? "real film render, ASR_SKIP_VIDEO is set" :
 	![chrome, ffmpeg, ffprobe].every(existsSync) ? "Playwright's Chromium (or CHROME_PATH), ffmpeg or ffprobe unavailable" : false;
 test("a caption of long words keeps every letter on a real card", { skip }, () => {
 	const dir = mkdtempSync(resolve(tmpdir(), "asr-words-test-"));
