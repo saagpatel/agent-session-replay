@@ -106,10 +106,11 @@ function openOwn(path: string): number {
 
 /**
  * Writes one beat per finished round into the watchdog's own file. The file is
- * opened, checked and closed again each round, so what another process has put
- * at this path since the last round is seen and left alone. Nothing is renamed,
- * replaced or removed. A failure is reported once, then retried quietly every
- * round: the watchdog keeps watching, and the old beat ages.
+ * opened, checked and closed again each round. Anything found there but an
+ * empty file or a valid heartbeat is left alone, and nothing is renamed,
+ * replaced or removed. A process that writes after the check is not guarded
+ * against. A failure is reported once, then retried quietly every round: the
+ * watchdog keeps watching, and the old beat ages.
  */
 export function heartbeatWriter(
 	statePath: string,
