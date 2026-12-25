@@ -458,6 +458,71 @@ body {
 	}
 }
 
+/* ---- restarts ---- */
+.lamps {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	max-height: 34vh;
+	overflow-y: auto;
+}
+.lamps li {
+	flex: 0 1 112px;
+}
+.lamp {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	width: 100%;
+	padding: 6px 4px;
+	border: 1px solid transparent;
+	border-radius: var(--radius);
+	background: none;
+	color: var(--muted);
+	font: inherit;
+	text-align: center;
+}
+button.lamp {
+	border-color: var(--line-bright);
+	cursor: pointer;
+}
+button.lamp:hover,
+button.lamp[aria-current] {
+	background: var(--panel-2);
+	border-color: var(--accent);
+}
+button.lamp:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.lamp strong {
+	color: var(--text);
+}
+.lamp__light {
+	display: grid;
+	place-items: center;
+	width: 30px;
+	height: 30px;
+	margin-bottom: 4px;
+	border: 2px solid currentColor;
+	border-radius: 50%;
+	font-size: 15px;
+}
+.lamp__light--green {
+	background: var(--kind-tool);
+	border-color: var(--kind-tool);
+	color: var(--ink);
+}
+.lamp__light--red {
+	color: var(--sev-critical);
+}
+.lamp__light--mixed {
+	color: var(--sev-warning);
+}
+
 /* ---- main split ---- */
 .main {
 	flex: 1;

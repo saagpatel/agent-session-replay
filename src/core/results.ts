@@ -1,6 +1,6 @@
-/** Result files of this project's tools that open beside a session. Each one says in `format` what it is: "<kind>/<version>". */
-export type ResultKind = "agent-session-replay-landed";
-const KINDS: readonly string[] = ["agent-session-replay-landed"] satisfies ResultKind[];
+/** Result files that open beside a session. Each one says in `format` what it is: "<kind>/<version>". */
+export type ResultKind = "agent-session-replay-landed" | "sank";
+const KINDS: readonly string[] = ["agent-session-replay-landed", "sank"] satisfies ResultKind[];
 
 export interface ResultFile { kind: ResultKind; text: string }
 
