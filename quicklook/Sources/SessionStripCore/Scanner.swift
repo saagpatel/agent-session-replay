@@ -125,7 +125,8 @@ public final class SessionScanner {
             }
         }
         scan.calls = states
-        if !sawMainThread, let helperMessage {
+        // A line that was too long to read may have been the main thread speaking.
+        if !sawMainThread, scan.skippedOversizedLines == 0, let helperMessage {
             scan.lastMessage = helperMessage.text
             scan.lastMessageIsAPIError = helperMessage.isAPIError
         }

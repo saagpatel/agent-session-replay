@@ -88,6 +88,21 @@ final class ScannerTests: XCTestCase {
         }
     }
 
+    func testHelperTextIsNotShownWhenALineWasTooLongToRead() throws {
+        let words = String(repeating: "m", count: 500)
+        let main = Synth.assistantCalls([], at: 1, text: words)
+        let helper = Synth.assistantCalls([], at: 2, text: "Helper chatter", sidechain: true)
+        for lines in [[main, helper], [helper, main]] {
+            for tooLong in [true, false] {
+                let scanner = SessionScanner(maxLine: main.utf8.count - (tooLong ? 1 : 0))
+                Data(lines.joined(separator: "\n").utf8).withUnsafeBytes { scanner.consume($0) }
+                let scan = scanner.finish()
+                XCTAssertEqual(scan.skippedOversizedLines, tooLong ? 1 : 0)
+                XCTAssertEqual(scan.lastMessage, tooLong ? nil : words)
+            }
+        }
+    }
+
     func testEscapesInLastMessage() throws {
         let url = try Synth.write([Synth.assistantCalls([], at: 1, text: "Line one\nsay \"hi\" \u{1F600} \\ done")])
         XCTAssertEqual(try SessionStrip.scan(fileAt: url).lastMessage, "Line one\nsay \"hi\" \u{1F600} \\ done")
