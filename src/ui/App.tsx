@@ -95,7 +95,7 @@ export function App() {
 				setError("No steps parsed. Is this a Claude Code or Codex transcript?");
 				return;
 			}
-			const findings = rankFindings([...detect(trace), ...claimFindings(trace, payload.text)]);
+			const findings = rankFindings([...detect(trace), ...claimFindings(trace, payload.session.text)]);
 			const timeline = buildTimeline(trace, findings);
 			const edits = new Map(sessionEdits(trace).map((edit) => [edit.stepId, edit.file]));
 			setLoaded({

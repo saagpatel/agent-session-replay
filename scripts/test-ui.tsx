@@ -559,5 +559,5 @@ console.log("UI SSR replay checks passed");
 	const html = renderToStaticMarkup(<FindingsPanel findings={claimFindings(parseTranscript(text).trace, text)} activeId={null} onSelect={() => {}} />);
 	assert.match(html, /warning<\/span><span class="finding__title">The session contradicts the report: “tests pass”<[\s\S]*1 step cited/);
 	// App ranks this finding with those of the detectors.
-	assert.match(readFileSync("src/ui/App.tsx", "utf8"), /rankFindings\(\[\.\.\.detect\(trace\), \.\.\.claimFindings\(trace, payload\.text\)\]\)/);
+	assert.match(readFileSync("src/ui/App.tsx", "utf8"), /rankFindings\(\[\.\.\.detect\(trace\), \.\.\.claimFindings\(trace, payload\.session\.text\)\]\)/);
 }
