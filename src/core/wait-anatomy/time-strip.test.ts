@@ -123,13 +123,15 @@ const SESSIONS: Session[] = [
 	["of two copies of a line the one with a time counts", [say(0), bad(once), once, say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
 	["a person's message behind reminders ends the wait", [say(0), reply(10, END), say(70, [{ type: "text", text: REMINDER }, { type: "text", text: `${REMINDER}go on` }], human), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
 	["a shell line behind a reminder is still a local command", [say(0), reply(10, END), say(30, `${REMINDER}<bash-input>ls</bash-input>`, human), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
+	["a shell line behind a reminder starts no work", [say(0), reply(10, END), say(1000, `${REMINDER}<bash-input>ls</bash-input>`, human), reply(3600, END)], { working: 10_000, unexplained: 3_590_000 }],
+	["a meta line behind a reminder is context", [say(0), reply(10, END), say(30, `${REMINDER}go`, { ...human, isMeta: true }), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
 	["a local command behind a reminder does not end the wait", [say(0), reply(10, END), say(30, `${REMINDER}<command-name>/model</command-name>`, human), say(30, "<local-command-stdout>ok</local-command-stdout>"), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
 	["after a failed request work starts when the delay is over", [say(0), retry(10, 20_000), reply(35, END)], { working: 5_000, unexplained: 30_000 }],
 	["a delay ends with the next event at the latest, and a mode line is none", [say(0), reply(10, END), retry(20, 60_000), line(22, "permission-mode", { permissionMode: "plan" }), say(40), reply(45, END)], { working: 15_000, unexplained: 30_000 }],
 	["an output within the delay makes no working time", [say(0), retry(10, 60_000), reply(20, "tool_use"), back(20, "none"), reply(25, END)], { working: 5_000, unexplained: 20_000 }],
 	["a wait after a failed request starts when the delay is over", [say(0), reply(10, END), retry(20, 5_000), say(70), reply(75, END)], { working: 15_000, waiting_you: 45_000, unexplained: 15_000 }],
 	...[-5_000, "20000", null].map((delay): Session => [`a delay of ${JSON.stringify(delay)} counts as none`, [say(0), retry(10, delay), reply(35, END)], { working: 25_000, unexplained: 10_000 }]),
-	["an older caveat line and its local command leave the wait alone", [say(0), reply(10, END), say(20, "<command-name>/model</command-name>"), oldCaveat(20), say(20, "<local-command-stdout>ok</local-command-stdout>"), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
+	...[oldCaveat(20), say(20, "<local-command-caveat>x</local-command-caveat>", { isMeta: true })].map((caveat, tagged): Session => [`${tagged ? "a" : "an older"} caveat line and its local command leave the wait alone`, [say(0), reply(10, END), say(20, "<command-name>/model</command-name>"), caveat, say(20, "<local-command-stdout>ok</local-command-stdout>"), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }]),
 	["an older caveat line starts no work", [say(0), reply(10, END), oldCaveat(1000), reply(3600, END)], { working: 10_000, unexplained: 3_590_000 }],
 	["a person may open with the same words", [say(0), reply(10, END), oldCaveat(70, {}), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
 	...["timed first", "timed last"].map((order): Session => {
@@ -141,6 +143,11 @@ const SESSIONS: Session[] = [
 	...["tool_use", "pause_turn", null].map((reason): Session => [`stop reason ${reason} does not end the turn`, [say(0), reply(10, reason), say(70), reply(75, END)], { working: 15_000, unexplained: 60_000 }]),
 ];
 for (const [name, events, want] of SESSIONS) test(name, () => expectBlocks(strip(...events), want, name));
+
+test("a call that only appears without a time still gets its result", () => {
+	const { trace } = parseTranscript([say(0), { ...call(2, "b"), timestamp: undefined }, back(12, "b")].map((e) => JSON.stringify(e)).join("\n"));
+	assert.equal(trace.steps.find((step) => step.step_id === "b")?.ended_at, T(12));
+});
 
 test("a reply without a time is named in the note, and a tie names both blocks", () => {
 	assert.deepEqual(strip(say(0), line(null, "permission-mode", { permissionMode: "plan" }), reply(10, END)).caveats, [], "a mode line never has a time and is not counted");
