@@ -25,7 +25,7 @@ const { trace } = parseTranscript(main!.text, helpers.map((file) => file.text));
 const { strip, analysis, path } = measureSession(trace);
 console.log(strip.sentence);
 if (!strip.measurable || !analysis) {
-	for (const note of strip.notes) console.log(`Note: ${note}`);
+	for (const note of strip.notes) if (!strip.sentence.includes(note)) console.log(`Note: ${note}`);
 	process.exit(0);
 }
 for (const block of strip.blocks) console.log(`${block.label.padEnd(20)} ${block.text.padStart(10)}  ${(block.share * 100).toFixed(1).padStart(5)}%`);
