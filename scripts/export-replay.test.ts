@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { generateReplayFixtures } from "../src/core/export/fixtures/generate.ts";
 import { validateExport } from "../src/core/export/index.ts";
-import { MAX_CARD_MS, letterCount, readingMs } from "../src/core/export/reading-time.ts";
+import { MAX_CAPTION_LETTERS, MAX_CARD_MS, letterCount, readingMs } from "../src/core/export/reading-time.ts";
 import { buildSidecar } from "../src/core/export/sidecar.ts";
 import { clip, main, planScenePages, promoteBundle, promotionFs } from "./export-replay.ts";
 
@@ -25,7 +25,6 @@ function crowdedScene() {
 const LONG_CAPTION = "Long caption. ".repeat(10).trim();
 const FADE_MS = 400;
 
-/** Counted apart from the planner: every letter a viewer sees on the page, step lines included. */
 test("a very long lane name does not stall pagination", () => {
 	const scene = crowdedScene();
 	const pages = planScenePages({ ...scene, steps: scene.steps.map((step) => ({ ...step, lane: "x".repeat(300) })) });
@@ -33,8 +32,17 @@ test("a very long lane name does not stall pagination", () => {
 	assert.equal(pages.flatMap((page) => page.steps).length, scene.steps.length);
 });
 
+/** Counted apart from the planner: every letter a viewer reads on the page. */
 function lettersOn(page: ReturnType<typeof planScenePages>[number], heading: string): number {
-	return letterCount([page.page === 1 ? heading : "", ...page.steps.map((step) => clip(step.label, 60) + step.status + (step.lane ?? "")), ...page.captions.map((caption) => caption.text)].join(""));
+	return letterCount([page.heading ? clip(heading, 64) : "", ...page.steps.map((step) => clip(step.label, 60) + step.status + (step.lane ?? "").replaceAll("-", " ")), ...page.captions.map((caption) => `✓${caption.text}`)].join(""));
+}
+
+/** The words on a rendered card that a viewer has to read, taken from the HTML itself. Whatever is only there to look up is removed. */
+function readableText(html: string): string {
+	const body = /<main>([\s\S]*)<\/main>/.exec(html)![1]!;
+	return body
+		.replace(/<footer>[\s\S]*?<\/footer>|<span class="num">[^<]*<\/span>|<div class="caption-ref">[^<]*<\/div>|<div class="eyebrow">Scene [^<]*<\/div>/g, "")
+		.replace(/<[^>]+>/g, " ").replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
 }
 
 test("crowded scenes keep every row and caption, and every page lasts as long as its text needs", () => {
@@ -50,7 +58,7 @@ test("crowded scenes keep every row and caption, and every page lasts as long as
 		assert.ok(page.durationMs >= page.neededMs + FADE_MS);
 	});
 	const slow = planScenePages({ ...scene, durationMs: 200_000 });
-	assert.ok(slow.every((page) => page.durationMs === 200_000 / slow.length), "a longer hold in the manifest still wins");
+	assert.ok(slow.every((page) => page.durationMs >= 200_000 / slow.length && page.durationMs < 200_000 / slow.length + 40), "a longer hold in the manifest still wins");
 	const short = planScenePages({ ...scene, durationMs: 1, steps: scene.steps.slice(0, 1), captions: [] });
 	assert.deepEqual(short.map((page) => page.durationMs >= 2000), [true]);
 });
@@ -70,13 +78,56 @@ test("a long label is cut on the card and says so", () => {
 	assert.equal(clip("👍".repeat(70), 60), `${"👍".repeat(59)}…`);
 });
 
-test("a caption that needs a card of its own gets one, and never an empty page before it", () => {
-	const scene = { ...crowdedScene(), id: "a heading that takes some reading too" };
-	const caption = { ...scene.captions[0]!, text: "x".repeat(290) };
+const shape = (pages: ReturnType<typeof planScenePages>) => pages.map((page) => [page.heading, page.steps.length, page.captions.length]);
+const withinLimits = (pages: ReturnType<typeof planScenePages>, heading: string) => {
+	for (const page of pages) {
+		assert.equal(page.neededMs, readingMs(lettersOn(page, heading)));
+		assert.ok(page.neededMs <= MAX_CARD_MS, `page ${page.page} needs ${page.neededMs} ms`);
+		assert.ok(page.durationMs >= page.neededMs + FADE_MS);
+	}
+};
+
+test("the longest caption beside the longest heading stays inside the card limit", () => {
+	const scene = { ...crowdedScene(), id: "h".repeat(60) };
+	const caption = { ...scene.captions[0]!, text: "x".repeat(MAX_CAPTION_LETTERS) };
 	const alone = planScenePages({ ...scene, steps: [], captions: [caption] });
-	assert.deepEqual(alone.map((page) => page.captions.length), [1]);
+	assert.deepEqual(shape(alone), [[true, 0, 0], [false, 0, 1]]);
 	const mixed = planScenePages({ ...scene, steps: scene.steps.slice(0, 2), captions: [caption] });
-	assert.deepEqual(mixed.map((page) => [page.steps.length, page.captions.length]), [[2, 0], [0, 1]]);
+	assert.deepEqual(shape(mixed), [[true, 2, 0], [false, 0, 1]]);
+	const several = planScenePages({ ...scene, steps: scene.steps.slice(0, 9), captions: [caption, { ...caption, id: "second" }] });
+	assert.deepEqual(several.flatMap((page) => page.captions.map(({ id }) => id)), [caption.id, "second"]);
+	for (const pages of [alone, mixed, several]) withinLimits(pages, scene.id);
+});
+
+test("a heading counts on every page that shows it", () => {
+	const scene = { ...crowdedScene(), id: "h".repeat(60) };
+	const pages = planScenePages({ ...scene, captions: [] });
+	assert.ok(pages.length > 1 && pages.every((page) => page.heading));
+	withinLimits(pages, scene.id);
+});
+
+test("a valid scene without steps or captions still gets its heading card", () => {
+	const scene = crowdedScene();
+	const pages = planScenePages({ ...scene, durationMs: 1, steps: [], captions: [] });
+	assert.deepEqual(shape(pages), [[true, 0, 0]]);
+	assert.equal(pages[0]!.durationMs, 2000);
+});
+
+test("no mix of headings, steps and captions breaks the limit, loses an item or stalls", () => {
+	const scene = crowdedScene();
+	let seed = 7;
+	const random = (below: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % below; };
+	for (let round = 0; round < 400; round++) {
+		const id = "h".repeat(1 + random(90));
+		const steps = Array.from({ length: random(14) }, (_, i) => ({ ...scene.steps[0]!, id: `s${i}`, label: "l".repeat(1 + random(99)), lane: random(2) ? "n".repeat(1 + random(24)) : "" }));
+		const captions = Array.from({ length: random(6) }, (_, i) => ({ ...scene.captions[0]!, id: `c${i}`, text: "x".repeat(1 + random(MAX_CAPTION_LETTERS)) }));
+		const pages = planScenePages({ ...scene, id, steps, captions });
+		withinLimits(pages, id);
+		assert.deepEqual(pages.flatMap((page) => page.steps), steps);
+		assert.deepEqual(pages.flatMap((page) => page.captions), captions);
+		assert.ok(pages[0]!.heading && pages.every((page) => Number.isInteger(page.durationMs / 40)));
+		assert.ok(pages.slice(1).every((page) => page.steps.length + page.captions.length > 0), "only the first card may hold a heading alone");
+	}
 });
 
 test("a card with three 400-letter captions is refused by name", () => {
@@ -84,8 +135,8 @@ test("a card with three 400-letter captions is refused by name", () => {
 	const captions = scene.captions.slice(0, 3).map((caption) => ({ ...caption, text: "x".repeat(400) }));
 	assert.throws(() => planScenePages({ ...scene, captions }), (error: unknown) => {
 		assert.ok(error instanceof Error);
-		for (const { id } of captions) assert.ok(error.message.includes(`Caption ${id} needs 20.5 s to read`), error.message);
-		assert.match(error.message, /15\.0 s at most\. Shorten it to 290 letters/);
+		for (const { id } of captions) assert.ok(error.message.includes(`Caption ${id} needs 20.6 s to read`), error.message);
+		assert.match(error.message, /15\.0 s at most\. Shorten it to 289 letters/);
 		return true;
 	});
 });
@@ -340,7 +391,7 @@ for (const failure of ["invalid manifest", "malformed manifest", "missing Chrome
 				"invalid manifest": /Invalid manifest; refusing to render/, "malformed manifest": /invalid structure/,
 				"missing Chrome": /Chrome not found/, "missing ffmpeg": /ffmpeg not found/,
 				"layout failure": /Chrome layout check failed/, "long caption": /exceeds 400 characters/,
-				"slow captions": /Caption one needs 20\.5 s[\s\S]*Caption two[\s\S]*Caption three/,
+				"slow captions": /Caption one needs 20\.6 s[\s\S]*Caption two[\s\S]*Caption three/,
 			}[failure];
 			assert.match(error, expected);
 			if (failure === "long caption") assert.equal(evidence.scenes[0].captions[0].text, "x".repeat(401));
@@ -372,6 +423,7 @@ if (args.includes("--dump-dom")) {
 	fs.writeFileSync(screenshot.slice("--screenshot=".length), Buffer.concat([Buffer.alloc(20), Buffer.from("IEND"), Buffer.alloc(8)]));
 } else {
 	const output = args.at(-1);
+	fs.writeFileSync(path.join(process.env.ASR_MOCK_OUT, "ffmpeg-args.json"), JSON.stringify(args));
 	assert.match(path.basename(path.dirname(output)), /^\\.staging-/);
 	assert.ok(!args.includes("-y"));
 	for (const name of ["evidence.json", "evidence.md", "replay.mp4"]) {
@@ -432,7 +484,7 @@ if (args.includes("--dump-dom")) {
 				if (missing) {
 					const detail = scenario === "missing cause" ? "cause: unknown (id missing-cause) → effect: #2" :
 						scenario === "missing effect" ? "cause: #1 → effect: unknown (id missing-effect)" : "unknown (id missing-shown), #1";
-					assert.ok(firstPages[0]!.includes(`<div class="caption-ref">${detail}</div>`));
+					assert.equal(firstPages.filter((html) => html.includes(`<div class="caption-ref">${detail}</div>`)).length, 1);
 					assert.ok(markdown.includes(detail));
 					assert.ok(readFileSync(resolve(dir, "captured-0.html"), "utf8").includes('class="badge invalid">INVALID'));
 					const refs = evidence.scenes[0].captions[1].refs;
@@ -446,6 +498,16 @@ if (args.includes("--dump-dom")) {
 				const cards: Array<{ card: string; neededMs: number; givenMs: number }> = evidence.cards;
 				assert.equal(cards.length, entries.filter((name) => name.startsWith("captured-")).length);
 				assert.deepEqual([cards[0]!.card, cards[1]!.card, cards.at(-1)!.card], ["title", `scene crowded, page 1 of ${plan.length}`, "evidence summary"]);
+				cards.forEach((card, i) => {
+					const words = readableText(readFileSync(resolve(dir, `captured-${i}.html`), "utf8"));
+					assert.equal(card.neededMs, readingMs(letterCount(words)), `${card.card}: ${words}`);
+				});
+				const film = JSON.parse(readFileSync(resolve(dir, "ffmpeg-args.json"), "utf8")) as string[];
+				const inputs = film.flatMap((arg, i) => arg === "-t" ? [Math.round(Number(film[i + 1]) * 1000)] : []);
+				const starts = [...film[film.indexOf("-filter_complex") + 1]!.matchAll(/duration=([\d.]+):offset=([\d.]+)/g)].map((match) => [Number(match[1]) * 1000, Math.round(Number(match[2]) * 1000)]);
+				assert.ok(inputs.every((ms) => ms % 40 === 0) && starts.every(([fade, at]) => fade === FADE_MS && at! % 40 === 0), "every hold is a whole number of frames");
+				const ends = [...starts.map(([, at]) => at!), starts.at(-1)![1]! + inputs.at(-1)!];
+				cards.forEach((card, i) => assert.equal(card.givenMs, ends[i]! - (i === 0 ? 0 : ends[i - 1]! + FADE_MS), `${card.card} is fully visible as long as the evidence says`));
 				for (const card of cards) {
 					assert.ok(card.givenMs >= card.neededMs, card.card);
 					assert.ok(markdown.includes(`- ${card.card}: needs ${(card.neededMs / 1000).toFixed(1)} s, gets ${(card.givenMs / 1000).toFixed(1)} s`));
@@ -483,7 +545,7 @@ test("replay export produces an H.264 video with the expected duration", { skip 
 		const { cards } = JSON.parse(readFileSync(resolve(dir, "evidence.json"), "utf8")) as { cards: Array<{ neededMs: number; givenMs: number }> };
 		assert.ok(cards.every((card) => card.givenMs >= card.neededMs));
 		const expected = (cards.reduce((sum, card) => sum + card.givenMs, 0) + (cards.length - 1) * FADE_MS) / 1000;
-		assert.ok(Math.abs(Number(info.format.duration) - expected) <= 0.2, `${info.format.duration} s, expected ${expected} s`);
+		assert.equal(Number(stream.nb_frames), Math.round(expected * 25), "the film has exactly the frames the evidence promises");
 		// Sample the middle of the title, first scene, and end holds. Distinct
 		// frames confirm that both bookend cards survived the assembled video.
 		const frames = [1, 5, expected - 1].map((at) => {

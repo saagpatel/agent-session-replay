@@ -20,5 +20,5 @@ export function readingMs(letters: number): number {
 	return Math.max(MIN_READ_MS, BASE_READ_MS + letters * MS_PER_LETTER);
 }
 
-/** The most letters one caption may hold and still fit a card of its own. */
-export const MAX_CAPTION_LETTERS = Math.floor((MAX_CARD_MS - BASE_READ_MS) / MS_PER_LETTER);
+/** The most letters one caption may hold and still fit a card of its own, beside the tick or cross before it. */
+export const MAX_CAPTION_LETTERS = Math.floor((MAX_CARD_MS - BASE_READ_MS) / MS_PER_LETTER) - 1;

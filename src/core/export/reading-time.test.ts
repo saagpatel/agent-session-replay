@@ -12,6 +12,6 @@ test("reading time matches Frame Lint's caption rule", () => {
 	assert.equal(readingMs(0), 1000);
 	assert.equal(readingMs(10), 1000);
 	assert.equal(readingMs(100), 5500);
-	assert.equal(readingMs(MAX_CAPTION_LETTERS), MAX_CARD_MS);
-	assert.ok(readingMs(MAX_CAPTION_LETTERS + 1) > MAX_CARD_MS);
+	assert.equal(readingMs(MAX_CAPTION_LETTERS + 1), MAX_CARD_MS);
+	assert.ok(readingMs(MAX_CAPTION_LETTERS + 2) > MAX_CARD_MS);
 });
