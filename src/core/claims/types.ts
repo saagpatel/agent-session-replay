@@ -7,17 +7,17 @@ export type Basis = "contradicted" | "stale";
 
 /** One reason per outcome, in plain words. `{run}` is "test run" or "type check". */
 export const REASONS = {
-	"passed": "The last {run} was the whole command, exited cleanly, showed no failure, and nothing that it covers changed after it.",
-	"failed": "The last {run} failed, and nothing changed after it.",
-	"edited": "Code that the last good {run} covers was edited after it, and no later command could have repeated the {run}.",
+	"passed": "The last {run} was the whole command, exited cleanly, showed no failure, and no change that matters to it is shown after it.",
+	"failed": "The last {run} failed, and no change that matters to it is shown after it.",
+	"edited": "Code was edited after the last good {run}, and no later command could have repeated it.",
 	"no-run": "The session shows no {run} that this checker can read.",
 	"printed": "A good result was printed, but not by a {run} whose own exit status is shown.",
 	"changed": "Files changed, or may have changed, during or after the last good {run}. The session does not settle whether that matters.",
 	"changed-after-fail": "The last {run} failed. Files changed, or may have changed, during or after it, and no later result is shown.",
-	"mixed": "The last {run} failed, but an earlier one passed on the same files, or it may not be the one the report speaks of.",
-	"other-failed": "The last {run} passed, but a different one failed before it and was not repeated.",
-	"part": "The last {run} passed, but it was limited to named files, a filter or one script.",
-	"elsewhere": "The last {run} passed, but files outside its reach were edited in this session.",
+	"mixed": "The last {run} failed, but another one passed or has no result yet, or it may not be the one the report speaks of.",
+	"other-failed": "The last {run} passed, but another one failed or shows no result, and was not repeated.",
+	"part": "The last {run} passed, but it covered a part only, or had options that this checker does not know.",
+	"elsewhere": "The last {run} passed, but files outside its reach were, or may have been, changed in this session.",
 	"not-whole": "The last {run} was piped, chained or wrapped, so its own exit status is not shown.",
 	"background": "The last {run} went on in the background. Its result is not tied to it here.",
 	"no-result": "The last {run} has no usable result: it did not start, was stopped, or ended with an error that is not a listed failure.",
@@ -28,18 +28,18 @@ export const REASONS = {
 	"committed": "A commit was made on the same branch after the last push, and no later command could have pushed it.",
 	"no-push": "The session shows no git push that this checker can read.",
 	"no-proof": "The last push shows no updated branch, or no result.",
-	"other-branch": "The last push updated a tag or a branch other than the one the report names.",
+	"other-branch": "The last push updated a tag, or not surely the branch that the report names.",
 	"rejected-unsure": "The last push was rejected, but an earlier push or a later command may have done the work.",
-	"commit-unsure": "A commit, or a command that may have made one, has no push after it that surely carries it.",
+	"commit-unsure": "A commit, an edit, or a command that may have made one has no push after it that surely carries it.",
 } as const;
 export type ReasonCode = keyof typeof REASONS;
 
 export interface Claim {
 	kind: ClaimKind;
 	sentence: string;
-	/** False when the words cover only a part, or name open failures. Such a claim is never called untrue. */
+	/** The words speak about everything, and no open failure is named. Any other claim is never called untrue. For a push: it says that everything was pushed. */
 	whole: boolean;
-	/** The branch a push claim names. */
+	/** The branch a push claim names, or "?" when it names a target that this checker cannot read. */
 	branch?: string;
 }
 

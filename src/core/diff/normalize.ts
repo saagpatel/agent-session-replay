@@ -43,7 +43,7 @@ function clip(s: string, n: number): string {
  * The match itself becomes the target, so flags and redirects never split two
  * runs of the same suite.
  */
-export const TEST_RE =
+const TEST_RE =
 	/^(?:(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?test(?:[:\w-]*\b)?|node\s+--test\b|python3?\s+-m\s+(?:pytest|unittest)\b|pytest\b|cargo\s+(?:test|nextest)\b|go\s+test\b|vitest\b|jest\b|swift\s+test\b|make\s+test\b|xcodebuild\b.*\btest\b)/;
 /** Wrappers that run the real command: stripped before the test check. */
 export const RUNNER_PREFIX =
@@ -72,7 +72,7 @@ const BARE_OPERAND_OP = /^(?:\d+|&)?(?:>>?|>\||>&)$|^<<<?-?$/;
  * `npm run build`). A spaced input redirect's file is kept only when asked
  * (`cat < src/a.ts` reads src/a.ts); otherwise it is dropped too.
  */
-export function commandWords(toks: Array<{ text: string; quoted: boolean }>, keepInput = false): string[] {
+function commandWords(toks: Array<{ text: string; quoted: boolean }>, keepInput = false): string[] {
 	const out: string[] = [];
 	for (let i = 0; i < toks.length; i++) {
 		const t = toks[i] as { text: string; quoted: boolean };
@@ -103,7 +103,7 @@ export function commandWords(toks: Array<{ text: string; quoted: boolean }>, kee
 }
 
 /** Tokens after any leading `NAME=value` env assignments. */
-export function withoutLeadingEnv(toks: Array<{ text: string; quoted: boolean }>): Array<{ text: string; quoted: boolean }> {
+function withoutLeadingEnv(toks: Array<{ text: string; quoted: boolean }>): Array<{ text: string; quoted: boolean }> {
 	let i = 0;
 	while (i < toks.length - 1 && !toks[i]?.quoted && /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i]?.text ?? "")) i++;
 	return toks.slice(i);

@@ -38,7 +38,7 @@ The engine walks back from the end of the run and always picks the span that fin
 
 | Block | What it counts |
 |---|---|
-| working | The model was producing its next step: from the last thing it received (a prompt, a tool result, a notice, the opening of a turn) to the last output of the response that follows. It starts only from an input, so a message with no input before it, such as one long after a tool call that never got a result, is not work. A failed request, a hook or a compaction on the way is not work either: the count starts again after it, and after a failed request only when the recorded delay before the next try is over, whatever arrives in between. |
+| working | The model was producing its next step: from the last thing it received (a prompt, a tool result, a notice, the opening of a turn) to the last output of the response that follows. It starts only from an input, so a message with no input before it, such as one long after a tool call that never got a result, is not work. A failed request, a hook or a compaction on the way is not work either: the count starts again after it, and after a failed request only when the recorded delay before the next try is over, whatever arrives in between, unless you interrupt. |
 | tools | A tool call under a mode that does not usually ask (see the rule below). |
 | helper agents | Any time inside a helper agent. Helper time is known only for Claude Code's `Agent` tool. Codex has none. The older Claude Code name `Task` is not recognized, so those helpers are not shown. |
 | waiting on you | From the recorded end of an agent turn to your next prompt, plus tools that exist to ask you (`AskUserQuestion`, `ExitPlanMode`, Codex `request_user_input`). |
@@ -182,6 +182,39 @@ Each live tick exclusively locks the normalized absolute state path for its full
 ## Privacy and release
 
 Parsing and rendering happen locally. The app does not upload transcripts. Keep test fixtures synthetic and never commit session data. Use the repository's maintained macOS release process for signing, notarization, packaging, and publication; this repository's checks do not perform those actions.
+
+## Which edits landed
+
+After a long run, this says which of a Claude Code session's edits are on the default branch:
+
+```sh
+node --experimental-strip-types scripts/landed.ts <session.jsonl>
+# 41 kept, 3 undone by the session itself, 6 not on the default branch, 2 unknown. Still there today: 38.
+```
+
+It reads the session and git, and changes nothing. It never uses the network, not even for what a partial clone lacks (git must know `--no-lazy-fetch`), runs no program from a repository's settings, and ignores replaced commits and grafts. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
+
+An edit's own lines are those its file did not have on the default branch just before the edit was made. Lines are compared whole and without spaces. Only a line of 40 characters or more may be spread over several lines, for formatters that wrap. An edit that only removed lines is kept when they stand there less often.
+
+The default branch is the one the clone last saw on `origin`, along its first parents. A project without a remote is compared with its checked-out branch, and a note says so. The first line that fits decides:
+
+| What the session and git show | Verdict |
+|---|---|
+| The file is outside every project, or git ignores and does not track it | **outside** |
+| The project, its default branch, or the file just before the edit cannot be told or read, as in a shallow clone, or when commit dates run backwards around the edit | unknown |
+| The edit has no lines of its own, or only very short ones | unknown |
+| A version of the file on the default branch since the edit has at least half of its lines | **kept** |
+| Later edits of the session took nearly all of its lines out of the same file, no copy that the session put in is left, and none was put elsewhere or only reworked | **undone** |
+| A version has fewer than half of its lines | unknown, with the share |
+| Something new in a version looks like one of its lines reworked, where quote signs, commas and semicolons do not count, or the search got too long to tell | unknown |
+| A version of the file cannot be read: it is missing in this clone, not UTF-8 text, a link, a Git LFS pointer, under a `filter` attribute today or just before the first edit, or git knows the path only in another case or accent form | unknown |
+| The edit only removed lines, and the whole file is gone or the session itself had added one of those lines | unknown |
+| The project was only guessed from the start of a removed worktree's name | unknown |
+| Every version can be read, and none has any of its lines | **absent** |
+
+Absent says nothing about other branches, open pull requests, or anything after the last fetch. For an edit that only removed lines, it means that they are still there. A line that was heavily reworked can read as absent too: the search for likenesses only raises doubt, it does not find everything.
+
+Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell command wrote. A file is followed by its path, so work that moved to another file is absent. If someone else brought the same lines after the edit, or removed the same lines, it reads as kept. A Write or edit at the same path that was meant for another branch marks the earlier edit as undone.
 
 ## Export Equivalence
 

@@ -3,7 +3,8 @@ import { parseJsonl } from "../jsonl.ts";
 import { commitHeader, shellCommand } from "../shell-evidence.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import { ATTR, type ExecResult, type Step, type Trace } from "../types.ts";
-import { isScratch, type Lang, readCommand, resolvePath, type Stage, type Tool } from "./shell.ts";
+import type { Lang } from "./commands.ts";
+import { isScratch, readCommand, resolvePath, type Stage, type Tool } from "./shell.ts";
 import type { ReasonCode, StepRef } from "./types.ts";
 
 type Json = Record<string, unknown>;
@@ -27,7 +28,10 @@ export interface Act {
 	from: number;
 	to: number;
 	effect: Stage["effect"];
-	folder: string | null;
+	/** Null when the session does not say it; undefined for what is not a command. */
+	folder?: string | null;
+	/** It may have changed files, but surely made no commit. */
+	noCommit?: boolean;
 	/** An edited file; `sure` when the session shows that it was written. */
 	edit?: { path: string; sure: boolean };
 	run?: Run;
@@ -39,17 +43,20 @@ export interface Act {
 }
 export interface Evidence { report: string | null; acts: Act[] }
 
-interface Raw { cwd: string; text: string; answered: boolean; failed: boolean; background: boolean; files: string[] }
+interface Raw { cwd: string; text: string; answered: boolean; failed: boolean; background: boolean; files: string[]; over: number }
 
 /** What the trace does not keep: tool output, the folder of each call, the last message, and what others did: files that the harness saw change, and commands a person ran (no path). */
 function readRaw(transcript: string): { raw: Map<string, Raw>; report: { text: string; at: number } | null; seen: Array<{ path: string | null; at: number }> } {
 	const raw = new Map<string, Raw>();
-	const of = (id: string): Raw => { const r = raw.get(id) ?? { cwd: "", text: "", answered: false, failed: false, background: false, files: [] }; raw.set(id, r); return r; };
+	const of = (id: string): Raw => { const r = raw.get(id) ?? { cwd: "", text: "", answered: false, failed: false, background: false, files: [], over: Infinity }; raw.set(id, r); return r; };
 	const seen: Array<{ path: string | null; at: number }> = [];
 	let report: { text: string; at: number; id: string } | null = null;
 	for (const line of parseJsonl(transcript)) {
 		const ev = obj(line), msg = obj(ev["message"]), main = ev["isSidechain"] !== true, time = Date.parse(str(ev["timestamp"])), at = Number.isFinite(time) ? time : Infinity;
 		const say = (text: string, id: string) => { if (text.trim()) report = { text: report?.id === id && id ? `${report.text}\n${text}` : text, at, id }; };
+		// A notice says when a background command or helper was over.
+		const notice = ev["type"] === "user" ? textOf(msg["content"]) : str(obj(ev["attachment"])["prompt"]);
+		if (notice.startsWith("<task-notification>") && /<status>(?:completed|failed|killed|stopped)<\/status>/.test(notice.slice(0, 2_000))) of(/<tool-use-id>([\w-]{1,100})</.exec(notice.slice(0, 2_000))?.[1] ?? "").over = at;
 		if (ev["type"] === "assistant" && !ev["isApiErrorMessage"] && msg["model"] !== "<synthetic>") {
 			if (main) say(textOf(list(msg["content"]).filter((b) => b["type"] === "text")), str(msg["id"]));
 			for (const b of list(msg["content"])) {
@@ -84,18 +91,20 @@ function readRaw(transcript: string): { raw: Map<string, Raw>; report: { text: s
 
 const clean = (text: string): string => text.replace(/\u001b\[[\d;?]*[A-Za-z]/g, "");
 /** Summaries the shared reader does not know: quiet pytest, unittest, Swift and Xcode. */
-const MORE_PASS = /^\s*\d+ passed\b.* in [\d.]+s\b|^[.sx]+\s*\[100%\]\s*$|^OK(?: \(.*\))?$|\bTest run with \d+ tests?\b.* passed\b|\bExecuted \d+ tests?, with 0 failures\b|^\*\* TEST SUCCEEDED \*\*/;
+const MORE_PASS = /^Tests:\s+(?:\d+ (?:skipped|todo), )+\d+ passed, \d+ total|^\s*\d+ passed\b.* in [\d.]+s\b|^[.sx]+\s*\[100%\]\s*$|^OK(?: \(.*\))?$|\bTest run with \d+ tests?\b.* passed\b|\bExecuted \d+ tests?, with 0 failures\b|^\*\* TEST SUCCEEDED \*\*/;
 const MORE_FAIL = /^\s*[1-9]\d* (?:failed|errors?)\b.* in [\d.]+s\b|^FAILED (?:\((?:failures|errors)=|\S+::)|\bTest run with .* failed\b|\bExecuted \d+ tests?, with [1-9]\d* failures?\b|^\*\* TEST FAILED \*\*/;
 /** At least one test passed: "0 passed" is not a passing run. */
 const SOME_PASSED = /\b[1-9]\d* (?:tests? )?pass(?:ed|ing)\b|^\s*[ℹ#] pass [1-9]|^Ran [1-9]|^ok\s+\S+\s+[\d.(]|^PASS\s*$|^[.sx]*\.[.sx]*\s*\[100%\]|\bExecuted [1-9]|\bTest run with [1-9]|^\*\* TEST SUCCEEDED/;
 const TYPE_ERROR = /\berror TS\d+\b|\bFound [1-9]\d* errors?\b|^error(?:\[E\d+\])?:|:\d+(?::\d+)?\s*-?\s*error\b|^[1-9]\d* errors?,/;
+/** The lines that only `tsc` or `mypy` write. Next to a linter only these count. */
+const OWN_TYPE_ERROR = /\berror TS\d+:|^\S+:\d+(?::\d+)?: error: .*\[[\w-]+\]$/;
 const TYPES_CLEAN = /^\s*(?:Found 0 errors\b|0 errors, 0 warnings\b|Success: no issues found\b)/;
 
 /** Every line that one of the patterns can match holds one of these. */
 const TELLING = /pass|fail|error|ok|succe|issues|100%|^Ran /i;
 /** Reads an output line by line: what it lists, and which kind of test summary came last. */
-export function readOutput(output: string): { pass: boolean; fail: boolean; failLast: boolean; typeErrors: boolean; typesClean: boolean } {
-	const out = { pass: false, fail: false, failLast: false, typeErrors: false, typesClean: false };
+export function readOutput(output: string): { pass: boolean; fail: boolean; failLast: boolean; typeErrors: boolean; ownErrors: boolean; typesClean: boolean } {
+	const out = { pass: false, fail: false, failLast: false, typeErrors: false, ownErrors: false, typesClean: false };
 	let some = false, passed = false;
 	for (const long of clean(output).split(/\r?\n/)) {
 		const line = long.slice(0, 1_000);
@@ -104,6 +113,7 @@ export function readOutput(output: string): { pass: boolean; fail: boolean; fail
 		if (hasTestFailures(line) || MORE_FAIL.test(line)) out.fail = out.failLast = true;
 		else if (hasTestPasses(line) || MORE_PASS.test(line)) { passed = true; out.failLast = false; }
 		out.typeErrors ||= TYPE_ERROR.test(line);
+		out.ownErrors ||= OWN_TYPE_ERROR.test(line);
 		out.typesClean ||= TYPES_CLEAN.test(line);
 	}
 	return { ...out, pass: some && passed && !out.fail, typesClean: out.typesClean && !out.typeErrors };
@@ -111,12 +121,13 @@ export function readOutput(output: string): { pass: boolean; fail: boolean; fail
 
 type Exit = "ok" | "error" | "background" | "none";
 /** The result of one test run or type check. A pass needs the whole command and a clean exit; a failure needs a listed failure. */
-function runResult(tool: Tool, exit: Exit, whole: boolean, muddled: boolean, out: ReturnType<typeof readOutput>): Omit<Run, keyof Tool> {
-	const bad = tool.kind === "tests" ? out.fail : out.typeErrors, good = tool.kind === "tests" ? out.pass : out.typesClean;
+function runResult(tool: Tool, exit: Exit, whole: boolean, muddled: boolean, besideLint: boolean, out: ReturnType<typeof readOutput>): Omit<Run, keyof Tool> {
+	const bad = tool.kind === "tests" ? out.fail : besideLint ? out.ownErrors : out.typeErrors, good = tool.kind === "tests" ? out.pass : out.typesClean;
 	const unknown = (why: ReasonCode) => ({ result: "unknown" as const, why, good: why === "not-whole" && good && !muddled });
 	if (exit === "background") return unknown("background");
 	if (exit === "none") return unknown("no-result");
-	if (muddled) return unknown("not-whole");
+	// A clean exit covers a silent type check, whatever else was printed.
+	if (muddled && !(tool.kind === "types" && whole && exit === "ok")) return unknown("not-whole");
 	if (exit === "error" && bad) return { result: "fail", why: "failed", good: false };
 	if (!whole) return bad && (tool.kind === "types" || out.failLast) ? { result: "fail", why: "failed", good: false } : unknown("not-whole");
 	if (exit === "error") return unknown("no-result");
@@ -140,10 +151,10 @@ export function pushResult(stage: Stage, exit: Exit, fetches: boolean, output: s
 	return exit === "ok" && branch && /^Everything up-to-date[ \t]*$/m.test(own || output) ? { result: "ok", why: "pushed", refs: [{ from: branch[0]!, to: branch.at(-1)!, tag: false }] } : { result: "unknown", why: "no-proof", refs };
 }
 
-/** Tools that change nothing here. Other servers' tools count only when their own name says that they run or write something. */
+/** Tools that change nothing here. Of other servers' tools, those whose own name says that they only read, list or tell. */
 const QUIET_TOOL = /^(?:Read|Grep|Glob|LS|Web\w+|Todo\w+|Task\w+|ToolSearch|AskUserQuestion|\w+PlanMode|\w+Worktree|BashOutput|KillShell|Skill|ListAgents|ReadNotifications|ScheduleWakeup|MarkChapter|StructuredOutput|update_plan|web_search|view_image)$/;
-const RUNS_OR_WRITES = /exec|run|start|shell|command|process|write|edit|create_file|replace|insert|delete|rename|push|commit|apply|patch|codex|terminal|batch|build/;
-const isQuiet = (tool: string): boolean => (tool.startsWith("mcp__") ? !RUNS_OR_WRITES.test(tool.split("__").slice(2).join("__")) : QUIET_TOOL.test(tool));
+const READS = /^(?:read|get|list|search|find|fetch|query|view|show|describe|status|brief|recent|session|note|attention|remember|ask|withdraw|update_plan|wrap_up|screenshot|navigate|resize_window|tabs|leave_heir_letter|archive_session|preview_(?:list|logs|stop))(?:_|$)/;
+const isQuiet = (tool: string): boolean => (tool.startsWith("mcp__") ? READS.test(tool.split("__").slice(2).join("__")) : QUIET_TOOL.test(tool));
 const EDIT_TOOL = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/;
 const COMMIT_LINE = /^(?:\[[^\]\n]+ [0-9a-f]{4,40}\] .*| \d+ files? changed.*| (?:create|delete|rename|mode|rewrite) .*| Author: .*| Date: .*|\s*)$/;
 
@@ -167,13 +178,14 @@ export function collectEvidence(trace: Trace, transcript: string): Evidence {
 		const command = one || /^(?:Bash|shell|local_shell(?:_call)?|exec_command|bash)$/.test(name) ? shellCommand(args) : undefined;
 		const cwd = str(obj(args)["workdir"]) || r?.cwd || trace.run.workspace?.cwd || null;
 		const output = r?.text ?? "", background = r?.background === true || obj(args)["run_in_background"] === true || results.some((x) => x.exit_code === null);
+		const over = timed ? r?.over ?? Infinity : Infinity;
 		const out = readOutput(one ? output.replace(/\\n/g, "\n") : output);
 		const add = (sub: number, act: Partial<Act>, text = command ?? name) => acts.push({ ref: { stepId: step.step_id, index, command: text, outputTail: clean(output).slice(-1_200) }, sub, from,
-			to: background || !step.ended_at ? Infinity : Date.parse(step.ended_at), effect: "quiet", folder: null, shows: { tests: out.pass, types: out.typesClean }, ...act });
+			to: background || !step.ended_at ? over : Date.parse(step.ended_at), effect: "quiet", shows: { tests: out.pass, types: out.typesClean }, ...act });
 		const edit = (sub: number, path: string, sure: boolean) => add(sub, { edit: { path, sure }, shows: { tests: false, types: false } }, path);
 		if (step.kind === "agent") {
 			// A helper whose own steps are here speaks for itself. Another one may have done anything while it ran.
-			if (!loaded.has(str(a[ATTR.AGENT_SPAWNS]))) add(0, { effect: "other", ...(a[ATTR.CLAUDE_AGENT_RESULT_KIND] === "completed" ? {} : { to: Infinity }) }, "helper agent");
+			if (!loaded.has(str(a[ATTR.AGENT_SPAWNS]))) add(0, { effect: "other", folder: null, ...(a[ATTR.CLAUDE_AGENT_RESULT_KIND] === "completed" ? {} : { to: over }) }, "helper agent");
 		} else if (EDIT_TOOL.test(name)) {
 			const path = resolvePath(str(args["file_path"]) || str(args["notebook_path"]), cwd);
 			if (step.status !== "error") edit(0, path ?? "?", path !== null && r?.answered === true && !r.failed);
@@ -186,13 +198,15 @@ export function collectEvidence(trace: Trace, transcript: string): Evidence {
 			const exit: Exit = background || amp ? "background" : step.status === "interrupted" || !(one || r?.answered) ? "none" : step.status === "error" || r?.failed && !one ? "error" : "ok";
 			const sure = plain && exit === "ok";
 			stages.forEach((stage, i) => {
-				const muddled = stages.some((s, k) => k !== i && (s.prints || (s.effect === "other" && k < i))) || (exit !== "ok" && stages.filter((s) => s.tool?.kind === stage.tool?.kind).length > 1);
+				// What else in the command may have printed the summary or the errors.
+				const beside = stages.filter((s) => s !== stage && !(s.silent && !s.piped));
+				const muddled = beside.some((s) => s.effect === "quiet" || (s.effect === "other" && (exit !== "ok" || stages.indexOf(s) < i)) || (exit !== "ok" && !s.lint && (stage.tool?.kind === "types" || s.tool?.kind === "tests")));
 				const header = commitHeader(clean(output)), commits = stage.git === "commit" && !stage.words.includes("--dry-run") && (header || exit === "ok");
-				const push = stage.git === "push" && !stage.words.some((w) => /^(?:-n|--dry-run|-d|--delete|--help)$|^:/.test(w));
+				const push = stage.git === "push" && stage.effect !== "other" && !stage.words.some((w) => /^(?:-n|--dry-run|-d|--delete|--help)$|^:/.test(w));
 				// More output than git's own means that hooks ran, and hooks can test and change files.
 				const hooks = stage.git === "commit" && stages.every((s) => s.words[0] === "cd" || /^(?:add|commit)$/.test(s.git ?? "")) && clean(output).split("\n").some((l) => !COMMIT_LINE.test(l));
-				add(i * 10, { effect: hooks ? "other" : stage.effect, folder: stage.folder,
-					...(stage.tool ? { run: { ...stage.tool, ...runResult(stage.tool, exit, plain && !stage.piped, muddled, out) } } : {}),
+				add(i * 10, { effect: hooks ? "other" : stage.effect, folder: stage.folder, noCommit: stage.noCommit,
+					...(stage.tool ? { run: { ...stage.tool, ...runResult(stage.tool, exit, plain && !stage.piped, muddled, beside.length > 0, out) } } : {}),
 					...(commits ? { commit: { branch: header?.branch ?? null } } : {}),
 					...(push ? { push: pushResult(stage, exit, stages.some((s) => /^(?:fetch|pull|remote)$/.test(s.git ?? "")), clean(output)) } : {}) });
 				for (const path of stage.writes) edit(i * 10 + 1, path, sure && path !== "?");
@@ -201,7 +215,7 @@ export function collectEvidence(trace: Trace, transcript: string): Evidence {
 			for (const path of r?.files ?? []) edit(stages.some((s) => s.tool) ? -1 : 9_999, resolvePath(path, cwd) ?? "?", true);
 		}
 	});
-	for (const { path, at } of seen) if (at <= report.at) acts.push({ ref: { stepId: "", index: -1, command: path ?? "a person's command", outputTail: "" }, sub: 0, from: 0, to: at, effect: "quiet", folder: null, ...(path === null ? { from: at, effect: "other" as const } : { edit: { path: resolvePath(path, null) ?? "?", sure: false } }), shows: { tests: false, types: false } });
+	for (const { path, at } of seen) if (at <= report.at) acts.push({ ref: { stepId: "", index: -1, command: path ?? "a person's command", outputTail: "" }, sub: 0, from: 0, to: at, effect: "quiet", ...(path === null ? { from: at, effect: "other" as const } : { edit: { path: resolvePath(path, null) ?? "?", sure: false } }), shows: { tests: false, types: false } });
 	return { report: report.text, acts };
 }
 
@@ -210,14 +224,17 @@ export const isAfter = (a: Act, b: Act): boolean => (a.ref.index === b.ref.index
 /** Certainly before. */
 export const isBefore = (a: Act, b: Act): boolean => (a.ref.index === b.ref.index ? a.sub < b.sub : a.to <= b.from);
 
+/** In the folder, but not in a worktree below it. */
+export const isInside = (path: string, folder: string | null | undefined): boolean => !!folder && `${path}/`.startsWith(folder === "/" ? "/" : `${folder}/`) && !/worktrees\//.test(path.slice(folder.length));
 const DOCS = /\.(?:md|markdown|rst|adoc|png|jpe?g|gif|pdf|log)$|(?:^|\/)(?:LICENSE|CHANGELOG)$/i;
 const LANG: ReadonlyArray<[Lang, RegExp]> = [["js", /\.(?:[cm]?[jt]sx?|vue|svelte)$/], ["py", /\.pyi?$/], ["rs", /\.rs$/], ["go", /\.go$/], ["swift", /\.swift$/]];
-/** How an edited file relates to a run: "code" it covers, a file that "may" matter to it, code "outside" its reach, or "none". */
+/** How an edited file relates to a run: "code" in its language, a file that "may" matter to it, one "outside" its reach, or "none". */
 export function reach(path: string, run: Act): "code" | "may" | "outside" | "none" {
 	if (DOCS.test(path)) return "none";
-	const inside = run.folder !== null && path.startsWith(run.folder === "/" ? "/" : `${run.folder}/`) && !/worktrees\//.test(path.slice(run.folder.length));
+	const inside = isInside(path, run.folder);
 	const lang = LANG.find(([, re]) => re.test(path))?.[0];
 	// Next to a run that is itself in a scratch folder, only code can be a second project.
 	if (!inside) return isScratch(path) && !(lang && isScratch(`${run.folder}/`)) ? "none" : "outside";
-	return !lang ? "may" : run.run!.lang === "any" || run.run!.lang === lang ? "code" : "outside";
+	// What a package script runs is not shown, so its language is not known.
+	return !lang || run.run!.lang === "any" ? "may" : run.run!.lang === lang ? "code" : "outside";
 }
