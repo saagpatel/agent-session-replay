@@ -38,16 +38,22 @@ The engine walks back from the end of the run and always picks the span that fin
 
 | Block | What it counts |
 |---|---|
-| working | The model was producing its next step: from the last thing it received (a prompt, a tool result, a notice) to its next message. |
-| tools | A tool call that cannot have waited for a person (see the rule below). |
-| helper agents | Any time inside a helper agent. |
-| waiting on you | From the end of an agent turn to your next prompt, plus tools that exist to ask you (`AskUserQuestion`, `ExitPlanMode`). |
+| working | The model was producing its next step: from the last thing it received (a prompt, a tool result, a notice) to its next message or tool call. It starts only from an input, so a message with no input before it, such as a wakeup hours after a turn ended, is not work. |
+| tools | A tool call under a mode that does not usually ask (see the rule below). |
+| helper agents | Any time inside a helper agent. Helper time is known only for Claude Code's `Agent` tool. Codex has none. The older Claude Code name `Task` is not recognized, so those helpers are not shown. |
+| waiting on you | From the recorded end of an agent turn to your next prompt, plus tools that exist to ask you (`AskUserQuestion`, `ExitPlanMode`, Codex `request_user_input`). |
 | tool or permission | A tool call that may include a permission prompt. |
-| unexplained | Time no event in the file accounts for, such as quiet time before a background notice or a scheduled wakeup. |
+| unexplained | Time no event in the file accounts for, such as quiet time before a background notice or a scheduled wakeup, or time after a turn with no recorded end. |
 
-**Human prompts.** Only your own main-thread messages count: typed text, pasted images, and slash commands you ran. Tool results, injected reminders, slash command output, hook text, background task notices, interrupt markers and helper (sidechain) messages do not. For Codex, the `user_message` event is the prompt. Waiting on you needs an agent turn to have ended since the last prompt, so the start of a file and two prompts in a row are not counted. A tool still running when you type keeps its own time.
+The strip never claims more than the file shows. When the file does not say, the time is unexplained.
 
-**Tool or permission.** A permission prompt sits inside a tool call's own time and the file cannot separate the two. A tool call is shown as "tool or permission" when the permission mode in force at its start could have asked a person, or when the file does not say which mode was in force. It is shown as "tools" only when the mode never asks (`bypassPermissions`, `plan`, `dontAsk`, or Codex approval policy `never`), when the tool never asks in any mode (for example `ToolSearch`), or when the mode is `acceptEdits` and the tool edits files. There is no duration cutoff, because nothing in the file tells a short prompt from a short run. Allow rules in your settings are not in the transcript, so a default-mode session over-reports this block rather than guessing. Time inside a helper agent stays "helper agents" even if a permission prompt happened there.
+**Human prompts.** Only your own main-thread messages count: typed text, pasted images, and slash commands that run a prompt. Tool results, injected reminders, hook text, background task notices, interrupt markers and helper (sidechain) messages do not. Local commands such as `/model`, `/clear` and `!` shell lines never reach the model, so they neither end nor split a wait. For Codex, the `user_message` event is the prompt. Current Codex files may not carry that event, and then waiting on you stays at zero for them.
+
+**Waiting on you.** It starts only where the file records the end of the agent's turn: for Claude Code a final stop reason (`end_turn`, `stop_sequence`, `max_tokens`, `refusal`) or the interrupt marker, for Codex `task_complete` or `turn_aborted`. It ends at your next prompt. A message typed in the middle of a turn is no wait, two prompts in a row are no wait, and a tool call without a result never becomes one. Without a recorded end the time is unexplained.
+
+**Tool or permission.** A permission prompt sits inside a tool call's own time and the file cannot separate the two. A tool call is shown as "tool or permission" when the permission mode in force at its start may have asked a person, or when the file does not say which mode was in force (a Codex approval policy that is not a word counts as not said). It is shown as "tools" only when the mode usually does not ask (`bypassPermissions`, `dontAsk`, or Codex approval policy `never`), when the tool never asks in any mode (for example `ToolSearch`), or when the mode is `acceptEdits` and the tool edits files. Those modes can still ask in rare cases. `bypassPermissions` still asks for a few risky commands, and `acceptEdits` asks for protected paths. Such a prompt cannot be told apart from the tool run and counts as tools. `plan` is not in the list, because it can ask. There is no duration cutoff, because nothing in the file tells a short prompt from a short run. Allow rules in your settings are not in the transcript, so a default-mode session over-reports this block rather than guessing. Time inside a helper agent stays "helper agents" even if a permission prompt happened there.
+
+**Limits.** A step with no time of its own, or one repeated line, is left out and counted in a note. A session whose first and last events are more than 104 days apart cannot be measured exactly and says so. When the app and the script read the same files, they put the main transcript first.
 
 A session with no measurable time says so instead of drawing a strip. Blocks too thin to see in the bar still appear in the legend with their time.
 
