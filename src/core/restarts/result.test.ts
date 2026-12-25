@@ -55,7 +55,7 @@ test("a file of another kind, version or size is refused, and says which", () =>
 test("a file with anything off in it is refused as a whole", () => {
 	const wrong: Array<[string, (raw: any) => void]> = [
 		["no session", (r) => { r.session = ""; }], ["no project", (r) => { r.project = null; }], ["a model that is none", (r) => { r.model = 5; }], ["no verdict", (r) => { delete r.verdict; }],
-		["a time in other words", (r) => { r.made_at = "June 20, 2026"; }], ["a day that is none", (r) => { r.made_at = "2026-02-30T00:00:00Z"; }], ["another way to write time", (r) => { r.made_at = "2026-06-20T12:00:00.000Z"; }],
+		["a time in other words", (r) => { r.made_at = "June 20, 2026"; }], ["an impossible time", (r) => { r.made_at = "2026-13-45T00:00:00Z"; }], ["a day that is none", (r) => { r.made_at = "2026-02-30T00:00:00Z"; }], ["another way to write time", (r) => { r.made_at = "2026-06-20T12:00:00.000Z"; }],
 		["lamps no list", (r) => { r.lamps = { length: 1 }; }], ["no lamps", (r) => { r.lamps = []; }], ["a lamp that is none", (r) => { r.lamps[1] = null; }],
 		["half a step", (r) => { r.lamps[0].step = 0.5; }], ["a step below zero", (r) => { r.lamps[0].step = -1; }], ["one step twice", (r) => { r.lamps[1].step = 1; }], ["steps out of order", (r) => { r.lamps.reverse(); }],
 		["an unknown tool", (r) => { r.lamps[0].tool = "<b>"; }], ["tries no list", (r) => { r.lamps[0].tries = "GG"; }], ["a try that is none", (r) => { r.lamps[0].tries[0] = null; }],
