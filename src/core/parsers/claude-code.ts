@@ -18,7 +18,7 @@
 
 import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
-import { byTime, modeChanges } from "./times.ts";
+import { ownTime } from "./times.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import {
 	ATTR,
@@ -233,7 +233,7 @@ function mergeResult(
 		Number.isInteger(result["exitCode"]) && result["exitCode"] !== 0
 	)) status = "error";
 	step.status = status;
-	step.ended_at = str(ev["timestamp"]) ?? step.ended_at ?? null;
+	step.ended_at = ownTime(ev) ?? step.ended_at ?? null;
 
 	if (block["is_error"]) {
 		const msg = resultText(block["content"]);
@@ -488,14 +488,18 @@ function localCommands(events: Json[]): Set<Json> {
 	return local;
 }
 
-/** What a user event is to the conversation: a typed prompt, another input that starts model work, the end of an interrupted turn, or nothing. */
-function userTurnKind(ev: Json, local: boolean): "prompt" | "input" | "end" | undefined {
+/** What a user event is to the conversation: a typed prompt, another input, added context, the end of an interrupted turn, or nothing. */
+function userTurnKind(ev: Json, local: boolean): "prompt" | "input" | "context" | "end" | undefined {
 	const text = contentText(ev)?.trimStart() ?? "";
 	if (local || LOCAL_TEXT.test(text)) return undefined;
 	if (text.startsWith("[Request interrupted")) return "end";
 	if (isHumanPrompt(ev)) return "prompt";
-	return ev["isCompactSummary"] || (ev["isMeta"] && asObj(ev["origin"])["kind"] === undefined) ? undefined : "input";
+	if (ev["isCompactSummary"] || (ev["isMeta"] && asObj(ev["origin"])["kind"] === undefined)) return undefined;
+	return /^<(?:system-reminder|user-prompt-submit-hook)\b/.test(text) ? "context" : "input";
 }
+
+/** A helper's line that does not say which helper. It never belongs to the main thread. */
+const UNKNOWN_HELPER = "unknown-helper";
 
 /** Normalize a list of raw Claude Code events (main + merged subagents) into a Trace. */
 export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
@@ -507,40 +511,41 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	let lastMode: string | null = null;
 	let modeSeq = 0;
 	const turns: NonNullable<Trace["turn_events"]> = [];
-	// A message arrives as several lines; its turn ends with the last of them.
-	const turnEnds = new Map<string, { at: string; agent?: string }>();
+	let untimedLines = 0;
 	const local = localCommands(events);
-	const permissionMarks: Array<{ at: string; mode: string }> = [];
 
 	events.forEach((ev, idx) => {
 		const firstStep = steps.length;
-		const ts = str(ev["timestamp"]) ?? lastTs;
-		if (str(ev["timestamp"])) lastTs = ev["timestamp"] as string;
-		const subId = ev["isSidechain"] ? (str(ev["agentId"]) ?? null) : null;
+		const own = ownTime(ev);
+		const ts = own ?? lastTs;
+		lastTs = ts;
+		const subId = ev["isSidechain"] ? (str(ev["agentId"]) ?? UNKNOWN_HELPER) : null;
 		const etype = str(ev["type"]);
-		const agent = subId ? { agent: subId } : {};
-		if (str(ev["timestamp"])) {
-			const kind = etype !== "user" ? undefined : ev["isSidechain"] ? "input" : userTurnKind(ev, local.has(ev));
-			if (kind) turns.push({ at: ts, kind, ...(kind === "end" ? {} : agent) });
-			const msg = asObj(ev["message"]);
-			if (etype === "assistant" && END_REASONS.has(str(msg["stop_reason"]) ?? "")) {
-				const key = `${subId}/${str(msg["id"]) ?? str(ev["uuid"]) ?? idx}`;
-				if (!(Date.parse(turnEnds.get(key)?.at ?? "") > Date.parse(ts))) turnEnds.set(key, { at: ts, ...agent });
-			}
-		}
+		const thread = subId ? { agent: subId } : {};
+		// A mode line often has no time: it applies from its place in the file.
 		const mode = etype === "permission-mode" || etype === "user" ? str(ev["permissionMode"]) : undefined;
-		if (!ev["isSidechain"] && mode) permissionMarks.push({ at: ts, mode });
+		if (!subId && mode) turns.push({ at: ts, kind: "mode", mode });
+		const kind = etype === "user" ? userTurnKind(ev, local.has(ev)) : undefined;
+		if (kind && own) turns.push({ at: ts, kind, ...thread });
+		else if (kind) untimedLines++;
 
 		if (etype === "assistant") {
 			steps.push(llmStep(ev, subId, ts, idx));
+			// A message arrives as several lines with one id: one response.
+			const msg = asObj(ev["message"]);
+			const response = str(msg["id"]) ?? str(ev["uuid"]) ?? `ev${idx}`;
+			if (own) turns.push({ at: ts, kind: "output", ...thread, response });
+			else untimedLines++;
 			contentBlocks(ev).forEach((block, j) => {
 				if (block["type"] === "tool_use") {
 					const blockId = str(block["id"]) ?? `ev${idx}_tu${j}`;
 					const step = toolStep(ev, block, subId, ts, blockId);
 					steps.push(step);
 					if (str(block["id"])) toolSteps.set(block["id"] as string, step);
+					if (own) turns.push({ at: ts, kind: "output", ...thread, response, step: blockId });
 				}
 			});
+			if (own && END_REASONS.has(str(msg["stop_reason"]) ?? "")) turns.push({ at: ts, kind: "end", ...thread, response });
 		} else if (etype === "system") {
 			const step = systemStep(ev, subId, ts, idx);
 			if (step) steps.push(step);
@@ -550,7 +555,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 			lastMode = to;
 			steps.push(step);
 		}
-		if (str(ev["timestamp"]) === undefined) {
+		if (own === undefined) {
 			for (let index = firstStep; index < steps.length; index++) {
 				steps[index]!.attributes[ATTR.CLAUDE_TIMESTAMP_INFERRED] = true;
 			}
@@ -589,12 +594,10 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 		const id = str(event["uuid"]);
 		return id && !stepIds.has(id) ? [id] : [];
 	}))];
-	turns.push(...[...turnEnds.values()].map((end) => ({ ...end, kind: "end" as const })));
-	turns.sort((a, b) => byTime(a.at, b.at));
 	return { plumbline_version: PLUMBLINE_VERSION, run, steps,
 		...(externalParents.length ? { external_parent_ids: externalParents } : {}),
 		...(turns.length ? { turn_events: turns } : {}),
-		...(permissionMarks.length ? { permission_marks: modeChanges(permissionMarks) } : {}),
+		...(untimedLines ? { untimed_lines: untimedLines } : {}),
 	};
 }
 

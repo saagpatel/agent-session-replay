@@ -9,10 +9,14 @@ export interface WaitTrace {
 	format: "traceglass-wait/0.1"; origin: "agent-session-replay"; trace_id: string;
 	window_ns: [number, number]; spans: WaitSpan[]; declared_gaps: []; notes: string[];
 }
-/** Steps that can be placed in time: the last sighting of each id (the one a result was merged into), a readable start, and a time the file really gave (not one filled in from the line before). */
+/** Steps that can be placed in time: a readable start that the file really gave, and one sighting of each id, the last that has an end (a repeated line may follow the result). */
 export function timedSteps(trace: Trace): Step[] {
-	const last = new Map(trace.steps.map((step, index) => [step.step_id, index]));
-	return trace.steps.filter((step, index) => last.get(step.step_id) === index && Number.isFinite(Date.parse(step.started_at)) && !step.attributes[ATTR.CLAUDE_TIMESTAMP_INFERRED]);
+	const chosen = new Map<string, Step>();
+	for (const step of trace.steps) {
+		if (!Number.isFinite(Date.parse(step.started_at)) || step.attributes[ATTR.CLAUDE_TIMESTAMP_INFERRED]) continue;
+		if (step.ended_at || !chosen.get(step.step_id)?.ended_at) chosen.set(step.step_id, step);
+	}
+	return trace.steps.filter((step) => chosen.get(step.step_id) === step);
 }
 export function toWaitTrace(trace: Trace): { waitTrace: WaitTrace; notes: string[]; earliestMs: number } {
 	const notes: string[] = [];

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -39,4 +39,19 @@ test("the script reads the helper files next to a session, even when they are la
 		const blocks = (JSON.parse(readFileSync(join(dir, "out", "time-strip.json"), "utf8")) as { strip: { blocks: Array<{ kind: string; ms: number }> } }).strip.blocks;
 		assert.deepEqual(blocks.filter((b) => b.ms > 0).map((b) => [b.kind, b.ms]), [["working", 3_000], ["helpers", 8_000]]);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a run that cannot write both files leaves neither, and keeps the earlier one", () => {
+	const out = realpathSync(mkdtempSync(join(tmpdir(), "wait-pair-")));
+	try {
+		for (const [there, missing] of [["time-strip.json", "wait-trace.json"], ["wait-trace.json", "time-strip.json"]] as const) {
+			writeFileSync(join(out, there), "earlier");
+			const run = spawnSync(process.execPath, ["--experimental-strip-types", "scripts/wait-anatomy.ts", "fixtures/time-strip-session.jsonl", "--out", out], { encoding: "utf8" });
+			assert.equal(run.status, 1, run.stdout);
+			assert.match(run.stderr, /^Nothing was written/);
+			assert.equal(existsSync(join(out, missing)), false, missing);
+			assert.equal(readFileSync(join(out, there), "utf8"), "earlier");
+			rmSync(join(out, there));
+		}
+	} finally { rmSync(out, { recursive: true, force: true }); }
 });

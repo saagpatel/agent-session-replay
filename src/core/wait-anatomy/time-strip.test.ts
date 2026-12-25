@@ -4,8 +4,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseTranscript } from "../parse.ts";
 import { isHumanPrompt } from "../parsers/claude-code.ts";
-import { modeChanges } from "../parsers/times.ts";
-import { ATTR, type Step, type Trace } from "../types.ts";
+import { ATTR, type Step, type Trace, type TurnEvent } from "../types.ts";
 import { BLOCKS, buildTimeStrip, fmtShare, fmtSpan, measureSession } from "./time-strip.ts";
 
 const sessionText = readFileSync("fixtures/time-strip-session.jsonl", "utf8");
@@ -82,6 +81,23 @@ const SESSIONS: Array<[string, object[], Partial<typeof ZERO>]> = [
 	["a helper's mode does not leak into the main thread", [say(0, "go", { permissionMode: "default" }), say(1, "x", { ...side, permissionMode: "bypassPermissions" }), call(2, "b"), back(12, "b"), reply(13, END)], { working: 3_000, tool_or_permission: 10_000 }],
 	["a helper continued later is not running in between", [say(0, "go", { permissionMode: "bypassPermissions" }), call(2, "ag", "Agent"), say(3, "do it", side), reply(8, END, undefined, side), back(10, "ag", { toolUseResult: { agentId: "a1", status: "completed" } }), reply(11, END), say(510, "more", side), reply(520, END, undefined, side)], { working: 3_000, helpers: 18_000, unexplained: 499_000 }],
 ];
+const chunk = (at: number | null, id: string, stop: string | null, type = "text") => line(at, "assistant", { message: { role: "assistant", id, stop_reason: stop, content: [type === "text" ? { type, text: "x" } : { type: "tool_use", id: `${id}-call`, name: "Bash", input: {} }] } });
+const bad = (event: Record<string, unknown>) => ({ ...event, timestamp: "not a time" });
+SESSIONS.push(
+	["an unanswered call and a later message: nothing in between is work", [say(0), call(1, "b"), reply(3601, END)], { working: 1_000, unexplained: 3_600_000 }],
+	["two outputs with no input at all are no work", [reply(0, null), reply(3600, END)], { unexplained: 3_600_000 }],
+	["the lines of one message are one response, also around a call and a result", [say(0, "go", { permissionMode: "dontAsk" }), chunk(2, "M", null), chunk(5, "M", "tool_use", "call"), back(8, "M-call"), chunk(9, "M", "tool_use")], { working: 6_000, tools: 3_000 }],
+	["a prompt, reply and end in one millisecond still start a wait", [say(0), reply(1, null), say(2), reply(2, END), say(3602), reply(3603, END)], { working: 2_000, waiting_you: 3_600_000, unexplained: 1_000 }],
+	["a prompt in the millisecond of the end before it still starts work", [say(0), reply(10, END), say(10), reply(20, END)], { working: 20_000 }],
+	["a sidechain end without an id is not the main thread's end", [say(0), reply(1, "tool_use"), reply(2, END, undefined, { isSidechain: true }), say(3602), reply(3603, END)], { working: 2_000, unexplained: 3_601_000 }],
+	["a sidechain call without an id is a helper's", [say(0), say(1, "x", { isSidechain: true }), call(2, "h", "Bash", { isSidechain: true }), back(12, "h", { isSidechain: true })], { helpers: 11_000, unexplained: 1_000 }],
+	["a line with an unreadable time does not replace the end of its message", [say(0), chunk(1, "M", END), bad(chunk(1, "M", END)), say(3601), reply(3602, END)], { working: 2_000, waiting_you: 3_600_000 }],
+	["a result with an unreadable time does not replace a readable one", [say(0, "go", { permissionMode: "dontAsk" }), call(1, "b"), back(11, "b"), bad(back(11, "b")), reply(12, END)], { working: 2_000, tools: 10_000 }],
+	["a mode line after a call does not reach back to it", [say(0, "go", { permissionMode: "default" }), call(1, "b"), line(null, "permission-mode", { permissionMode: "bypassPermissions" }), back(11, "b"), call(12, "c"), back(22, "c")], { working: 2_000, tool_or_permission: 10_000, tools: 10_000 }],
+	["a reminder between the end and the prompt is context, not an input", [say(0), reply(10, END), say(11, "<system-reminder>x</system-reminder>"), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
+	["a notice between the end and the prompt is another input", [say(0), reply(10, END), say(20, "<task-notification>x</task-notification>"), say(70), reply(75, END)], { working: 15_000, unexplained: 60_000 }],
+	["a late line of the last message moves the end, a late line after an interrupt is no work", [say(0), chunk(1, "M", END), chunk(3, "M", null), say(10), chunk(11, "N", null), say(12, "[Request interrupted by user]"), chunk(20, "N", null)], { working: 4_000, waiting_you: 7_000, unexplained: 9_000 }],
+);
 for (const reason of ["end_turn", "stop_sequence", "max_tokens", "refusal", "tool_use", "pause_turn", null]) {
 	const ends = ["end_turn", "stop_sequence", "max_tokens", "refusal"].includes(reason ?? "");
 	SESSIONS.push([`stop reason ${reason} ${ends ? "ends" : "does not end"} the turn`, [say(0), reply(10, reason), say(70), reply(75, END)], ends ? { working: 15_000, waiting_you: 60_000 } : { working: 15_000, unexplained: 60_000 }]);
@@ -89,9 +105,9 @@ for (const reason of ["end_turn", "stop_sequence", "max_tokens", "refusal", "too
 for (const [name, events, want] of SESSIONS) test(name, () => expectBlocks(strip(...events), want, name));
 
 test("a reply without a time is named in the note, and a tie names both blocks", () => {
-	assert.deepEqual(strip(say(0), line(null, "permission-mode", { permissionMode: "plan" }), reply(10, END)).caveats, [], "only model, tool and agent steps are counted");
-	assert.match(strip(say(0), reply(10, END), say(70), reply(null, END)).caveats.join(" "), /1 step without a time of its own is left out/);
-	assert.match(strip(say(0), reply(10, "tool_use"), call(null as unknown as number, "b"), back(20, "b"), reply(21, END)).caveats.join(" "), /2 steps without a time of their own are left out/);
+	assert.deepEqual(strip(say(0), line(null, "permission-mode", { permissionMode: "plan" }), reply(10, END)).caveats, [], "a mode line never has a time and is not counted");
+	assert.match(strip(say(0), reply(10, END), say(70), reply(null, END)).caveats.join(" "), /1 line without a time of its own is left out/);
+	assert.match(strip(say(0), reply(10, "tool_use"), call(null as unknown as number, "b"), back(20, "b"), reply(null, END)).caveats.join(" "), /2 lines without a time of their own are left out/);
 	assert.equal(strip(say(0), reply(10, END), say(20), reply(20, END)).sentence, "Longest blocks, tied: working and waiting on you, 10 s each");
 });
 
@@ -152,6 +168,31 @@ test("Codex: a last line before the final prompt, or with no readable time, keep
 	}
 });
 
+const untimed = (text: string) => JSON.stringify({ ...JSON.parse(text), timestamp: undefined });
+const typed = (at: number, text: string) => cx(at, "response_item", { type: "message", role: "user", content: [{ type: "input_text", text }] });
+const begin = (at: number, turn_attribution?: object) => cx(at, "event_msg", { type: "task_started", turn_attribution });
+const first = [typed(0, "go"), said(1), msg(1, "task_complete")];
+const CODEX: Array<[string, string[], Partial<typeof ZERO>]> = [
+	["a background turn ends the wait before the person types", [...first, begin(3600), typed(3600, "<subagent_notification>x"), typed(3620, "stop"), said(3621)], { working: 2_000, unexplained: 3_619_000 }],
+	["a message from another agent is an input", [...first, begin(3600), cx(3600, "response_item", { type: "agent_message" }), typed(3620, "stop"), said(3621)], { working: 2_000, unexplained: 3_619_000 }],
+	["a turn that names its parent was not started by a person", [...first, begin(3600, { parent_turn_id: "p" }), typed(3620, "stop"), said(3621)], { working: 2_000, unexplained: 3_619_000 }],
+	["a turn that an automation started was not started by a person", [...first, begin(3600, { turn_trigger: "automation_scheduled" }), typed(3620, "stop"), said(3621)], { working: 2_000, unexplained: 3_619_000 }],
+	["a second turn opening before the prompt: the first was not the prompt's", [...first, begin(3600), begin(3610), typed(3620, "stop"), said(3621)], { working: 2_000, unexplained: 3_619_000 }],
+	["the prompt's own turn opening, with added context, keeps the wait", [...first, begin(3600, { turn_trigger: "composer", parent_turn_id: null }), typed(3600, "<environment_context>x"), typed(3601, "on"), said(3602)], { working: 2_000, waiting_you: 3_600_000 }],
+	["a person may start with a tag of their own", [...first, begin(61), typed(61, "<my_component> renders twice. Fix it."), said(62)], { working: 2_000, waiting_you: 60_000 }],
+	["a user_message event is a person's, and then a plain message proves nothing", [msg(0, "user_message"), said(1), msg(1, "task_complete"), typed(30, "<some_new_context>"), typed(61, "on"), msg(61, "user_message"), said(62)], { working: 2_000, waiting_you: 60_000 }],
+	["an end without a time starts no wait", [typed(0, "go"), said(2), untimed(msg(2, "task_complete")), typed(3602, "on"), said(3603)], { working: 3_000, unexplained: 3_600_000 }],
+	["a call without a time is no tool time", [typed(0, "go"), said(1), untimed(shell(1, "k")), output(100, "k"), said(101)], { working: 2_000, unexplained: 99_000 }],
+	["a result without a time ends no call", [typed(0, "go"), shell(1, "k"), untimed(output(1, "k")), said(100)], { working: 1_000, unexplained: 99_000 }],
+	["a call repeated after its result keeps its time", [policy(0, "never"), typed(0, "go"), shell(2, "k"), output(62, "k"), shell(2, "k"), said(63)], { working: 3_000, tools: 60_000 }],
+	["a message and its call are one response; a message after a call, a message or a usage record is another", [typed(0, "go"), said(1), shell(3, "k"), said(50), typed(60, "on"), said(61), said(100), typed(110, "on"), said(111), msg(111, "token_count"), shell(150, "l")], { working: 5_000, unexplained: 145_000 }],
+	["an unreadable time does not erase a change of policy", [policy(0, "never"), typed(0, "go"), cx("not a time", "turn_context", { approval_policy: "on-request" }), policy(1, "on-request"), shell(2, "k"), output(12, "k")], { working: 2_000, tool_or_permission: 10_000 }],
+];
+for (const [name, lines, want] of CODEX) test(`Codex: ${name}`, () => expectBlocks(codex(...lines), want, name));
+test("Codex: a line without a time is counted in the note", () => {
+	assert.match(codex(typed(0, "go"), said(2), untimed(msg(2, "task_complete"))).caveats.join(" "), /1 line without a time of its own is left out/);
+});
+
 test("a session resumed after more than 104 days says what the limit is", () => {
 	const day = 86_400;
 	const s = strip(say(0), reply(10, END), say(105 * day), reply(105 * day + 5, END));
@@ -160,12 +201,14 @@ test("a session resumed after more than 104 days says what the limit is", () => 
 	assert.doesNotMatch(s.sentence, /integer|precision/);
 });
 
-const call10 = (marks: Trace["permission_marks"]): Trace => ({
-	plumbline_version: "1", run: { run_id: "r", harness: { name: "h" }, started_at: T(0), ended_at: T(20) }, permission_marks: marks,
-	steps: [{ step_id: "t", kind: "tool_call", started_at: T(5), ended_at: T(15), attributes: { [ATTR.TOOL_NAME]: "Bash" } } as Step],
+type Mark = { at: string; mode: string | null };
+const call10 = (marks: Mark[], second = 5): Trace => ({
+	plumbline_version: "1", run: { run_id: "r", harness: { name: "h" }, started_at: T(0), ended_at: T(60) },
+	turn_events: [...marks.map((mark): TurnEvent => ({ ...mark, kind: "mode" })), { at: T(second), kind: "output", step: "t" }],
+	steps: [{ step_id: "t", kind: "tool_call", started_at: T(second), ended_at: T(second + 10), attributes: { [ATTR.TOOL_NAME]: "Bash" } } as Step],
 });
 test("a mode mark with an impossible time is ignored and the rest still count", () => {
-	const marks = [{ at: T(0), mode: "default" }, { at: "garbage", mode: "plan" }, { at: T(1), mode: "bypassPermissions" }];
+	const marks: Mark[] = [{ at: T(0), mode: "default" }, { at: "garbage", mode: "plan" }, { at: T(1), mode: "bypassPermissions" }];
 	assert.equal(ms(buildTimeStrip(call10(marks))).tools, 10_000);
 	assert.equal(ms(buildTimeStrip(call10([marks[2]!, marks[0]!]))).tools, 10_000, "marks given out of order");
 	assert.equal(ms(buildTimeStrip(call10([...marks.slice(0, 2), { at: T(1), mode: null }]))).tool_or_permission, 10_000, "mode unknown");
@@ -179,14 +222,9 @@ test("moments with an impossible time are ignored; shares round the same way eve
 });
 
 test("mode changes count by their time, also when the file is out of order", () => {
-	assert.deepEqual(modeChanges([
-		{ at: "2026-01-01T10:00:05.000Z", mode: "plan" }, { at: "2026-01-01T10:00:01.000Z", mode: "default" },
-		{ at: "2026-01-01T10:00:02.000Z", mode: "default" }, { at: "2026-01-01T10:00:07.000Z", mode: "plan" },
-	]), [{ at: "2026-01-01T10:00:01.000Z", mode: "default" }, { at: "2026-01-01T10:00:05.000Z", mode: "plan" }]);
-	const marks = ["default", "bypassPermissions", "default", "bypassPermissions"].map((mode, at) => ({ at: T(at * 10), mode }));
+	const marks = [10, 0, 30, 20].map((s) => ({ at: T(s), mode: s % 20 ? "bypassPermissions" : "default" }));
 	for (const [second, tools] of [[5, 0], [15, 10_000], [25, 0], [35, 10_000]] as const) {
-		const trace = { ...call10(marks), steps: [{ ...call10(marks).steps[0]!, started_at: T(second), ended_at: T(second + 5) }] };
-		assert.equal(ms(buildTimeStrip({ ...trace, run: { ...trace.run, ended_at: T(60) } })).tools, tools === 0 ? 0 : 5_000, `second ${second}`);
+		assert.equal(ms(buildTimeStrip(call10(marks, second))).tools, tools, `second ${second}`);
 	}
 });
 
@@ -204,14 +242,14 @@ test("only a person's own main-thread messages are human prompts", () => {
 test("the synthetic session keeps exactly its two prompt times and mode changes", () => {
 	const { trace } = parseTranscript(sessionText);
 	assert.deepEqual(trace.turn_events?.filter((e) => e.kind === "prompt").map((e) => e.at), ["2026-01-01T10:00:00.000Z", "2026-01-01T10:06:40.000Z"]);
-	assert.deepEqual(trace.permission_marks?.map((m) => m.mode), ["default", "bypassPermissions"]);
+	assert.deepEqual(trace.turn_events?.flatMap((e) => (e.kind === "mode" ? [e.mode] : [])), ["default", "bypassPermissions"]);
 });
 
 test("a long session adds up and stays fast: 150,000 events, no run id", () => {
 	const turns = 50_000;
 	const at = (n: number) => new Date(Date.UTC(2026, 0, 1) + n).toISOString();
 	const steps: Step[] = Array.from({ length: turns }, (_, i) => ({ step_id: `s${i}`, kind: "llm", started_at: at(i * 3000 + 1000), ended_at: at(i * 3000 + 1000), attributes: {} }));
-	const events = steps.flatMap((_, i) => [{ at: at(i * 3000), kind: "prompt" as const }, { at: at(i * 3000 + 1000), kind: "end" as const }]);
+	const events = steps.flatMap((_, i) => [{ at: at(i * 3000), kind: "prompt" as const }, { at: at(i * 3000 + 1000), kind: "output" as const }, { at: at(i * 3000 + 1000), kind: "end" as const }]);
 	const trace: Trace = { plumbline_version: "1", run: { run_id: " ", harness: { name: "h" }, started_at: at(0), ended_at: at(turns * 3000) }, steps, turn_events: events };
 	const began = performance.now();
 	const s = buildTimeStrip(trace);
