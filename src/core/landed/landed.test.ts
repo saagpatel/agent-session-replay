@@ -6,7 +6,8 @@ import { judgeEdits, summarize, summaryLine, type PlacedEdit, type Project } fro
 
 const edit = (number: number, after: string, before = "", file = "/work/app/src/a.ts"): SessionEdit => {
 	const lines = (from: string, not: string) => from.split("\n").map((l) => l.replace(/\s+/g, "")).filter((l) => l.length >= 8 && !not.replace(/\s+/g, "").split("\n").includes(l));
-	return { stepId: `s${number}`, number, at: `2026-06-20T10:0${number}:00.000Z`, file, added: lines(after, before), removed: lines(before, after), whole: null };
+	const copies = [...lines(after, before).map((l) => [l, 1] as [string, number]), ...lines(before, after).map((l) => [l, -1] as [string, number])];
+	return { stepId: `s${number}`, number, at: `2026-06-20T10:0${number}:00.000Z`, file, added: lines(after, before), removed: lines(before, after), copies, whole: null };
 };
 const write = (number: number, content: string): SessionEdit => ({ ...edit(number, content), whole: content.replace(/\s+/g, "") });
 type Content = string | null | undefined;
@@ -67,6 +68,18 @@ test("only later edits that take nearly all lines out of the same file undo an e
 	assert.equal(judge([edit(2, all), { ...out(20), number: 1 }], project(OLD))[0]!.mark, "absent", "an earlier edit undoes nothing");
 });
 
+test("a line that the session put in twice is undone only when no copy is left", () => {
+	const twice = (number: number, change: number): SessionEdit => ({ ...edit(number, LINE), added: [], copies: [[LINE.replace(/\s/g, ""), change]] });
+	const marks = (...edits: SessionEdit[]) => judge(edits, project(OLD)).map((v) => v.mark);
+	assert.deepEqual(marks(edit(1, LINE), edit(2, LINE), edit(3, "", LINE)).slice(0, 2), ["absent", "absent"]);
+	assert.deepEqual(marks(edit(1, LINE), edit(2, LINE), edit(3, "", LINE), edit(4, "", LINE)).slice(0, 2), ["undone", "undone"]);
+	assert.equal(marks({ ...edit(1, LINE), copies: twice(1, 2).copies }, edit(2, "", LINE))[0], "absent", "two copies in one edit");
+	assert.equal(marks({ ...edit(1, LINE), copies: twice(1, 2).copies }, twice(2, -2))[0], "undone");
+	assert.equal(marks(edit(1, LINE), edit(2, LINE), write(3, OLD))[0], "undone", "a rewrite leaves only its own copies");
+	assert.equal(marks(edit(1, LINE), edit(2, "", LINE), edit(3, "", LINE), edit(4, LINE))[0], "absent", "put back after it was gone");
+	assert.equal(marks(edit(1, LINE), edit(2, LINE, "", "/work/app/src/b.ts"), edit(3, "", LINE))[0], "absent", "moved to another file first");
+});
+
 test("a line that a later edit only reworked is not undone", () => {
 	for (const [line, next] of [["saveDocument(x);", "await saveDocument(x);"], ["const total = sum(a);", "const total = sum(a, b);"]] as const) {
 		assert.equal(reason([edit(1, line), edit(2, next, line)], project(OLD, `${OLD}${next}`)), "reworked");
@@ -83,6 +96,10 @@ test("a reworked line is never proof, only doubt", () => {
 	assert.equal(reason([edit(1, "call(firstPart, second);")], project(OLD, "x\ncall(\n\tfirstPart,\n\tsecond,\n);")), "reworked", "wrapped, with a comma more");
 	assert.equal(reason([edit(1, "call(firstPart, second);")], project(OLD, "call(\n\tfirstPart,\n\tsecond);")), "reworked", "too short to be recognized when wrapped");
 	assert.equal(reason([edit(1, "first.part(x, second.part);")], project(OLD, "first.part(y, second.part);")), "reworked", "changed in the middle");
+	assert.equal(reason([edit(1, "pick('one', 'two')")], project(OLD, 'pick("one", "two");')), "reworked", "other quote signs and a semicolon");
+	assert.equal(reason([edit(1, "pick(`one`, 'two', 3);")], project(OLD, 'pick(\n\t"one",\n\t"two",\n\t3,\n)')), "reworked");
+	assert.equal(reason([edit(1, ",;,;,;,;,;")], project(OLD, `${OLD}// other`)), "reworked", "nothing is left to compare");
+	assert.equal(reason([edit(1, "pick('one', 'two')")], project('pick("one", "two");', 'pick("one", "two");\n// other')), "not-on-default-branch", "it stood there before");
 	for (const [line, before, after] of [["openTheDoor(first, b, c);", "openTheDoor(\nfirst,\nc);", "openTheDoor(\nfirst,\nb,\nc);"], ["go(b, secondPart, third);", "go(\nsecondPart,\nthird);", "go(\nb,\nsecondPart,\nthird);"]] as const) {
 		assert.equal(reason([edit(1, line)], project(before, after)), "reworked", "most of the wrapped line was there before");
 	}
@@ -131,7 +148,16 @@ test("very long lines take a moment, and a search that gets too long is no answe
 	const long = Array.from({ length: 40_000 }, (_, i) => (i * 7919) % 10_007).join(","), start = performance.now();
 	assert.equal(reason([edit(1, `${long};first`)], project(null, `${long};other`)), "reworked");
 	assert.equal(reason([edit(1, `y${"x".repeat(50_000)}`)], project(null, `${"x".repeat(25_000)}z`.repeat(20))), "reworked");
-	assert.ok(performance.now() - start < 5_000, `${performance.now() - start} ms`);
+	const names = Array.from({ length: 3_000 }, (_, i) => `const value${i} = compute${i * 7}(argument${i * 3});`), versions = [names.join("\n")];
+	for (let i = 0; i < 300; i++) { names[(i * 37) % 3_000] = `const changed${i} = other${i}(thing);`; versions.push(names.join("\n")); }
+	const small = Array.from({ length: 100 }, (_, i) => edit(i + 1, `session.never${i}(landed${i});`)), all = Array.from({ length: 3_000 }, (_, i) => `session.never${i}x(landed${i});`).join("\n");
+	assert.ok(judge([...small, write(101, all)], project(...(versions as [string, ...string[]]))).every((v) => v.mark === "absent"));
+	assert.equal(reason([edit(1, "session.never(landed);")], project(OLD, `${"a".repeat(9_000_000)}`)), "reworked", "too much new text");
+	assert.equal(reason([edit(1, "session.never(landed);")], project(OLD, Array.from({ length: 1_000_001 }, (_, i) => i.toString(36)).join("\n"))), "reworked", "too many new lines");
+	const run = `y${"x".repeat(1_000)}`, part = (i: number) => `${"x".repeat(500)}${i}\n`.repeat(3);
+	assert.equal(reason([edit(1, run)], project(OLD, part(1))), "not-on-default-branch");
+	assert.equal(reason([edit(1, run)], project(OLD, ...Array.from({ length: 200 }, (_, i) => part(i)))), "reworked", "one limit for all versions of a line");
+	assert.ok(performance.now() - start < 20_000, `${performance.now() - start} ms`);
 });
 
 test("the summary counts each mark and names edits outside every project", () => {

@@ -11,6 +11,8 @@ export interface SessionEdit {
 	file: string;
 	added: string[];
 	removed: string[];
+	/** How many copies of a line it put in, or took out when negative. A line can stand twice. */
+	copies: Array<[line: string, change: number]>;
 	/** For a Write: the whole new file, so it can be told what it threw away. */
 	whole: string | null;
 }
@@ -28,11 +30,26 @@ function proofLines(from: string, not: string): string[] {
 	return [...new Set(from.split("\n").map(squash))].filter((line) => line.length >= MIN_PROOF_CHARS && !other.has(line));
 }
 
-function pairs(name: string, args: Args): Array<{ before: string; after: string }> | null {
+interface Pair { before: string; after: string; all?: boolean }
+
+/** Replacing every match may put in any number of copies, so those never count as taken out again. */
+const MANY = Number.MAX_SAFE_INTEGER / 2;
+
+function copies(changes: readonly Pair[]): Array<[string, number]> {
+	const counts = new Map<string, number>();
+	for (const { before, after, all } of changes) {
+		const change = new Map<string, number>();
+		for (const [text, sign] of [[after, 1], [before, -1]] as const) for (const line of text.split("\n").map(squash)) change.set(line, (change.get(line) ?? 0) + sign);
+		for (const [line, count] of change) counts.set(line, (counts.get(line) ?? 0) + (all && count > 0 ? MANY : count));
+	}
+	return [...counts].filter(([line, count]) => count !== 0 && line.length >= MIN_PROOF_CHARS);
+}
+
+function pairs(name: string, args: Args): Pair[] | null {
 	if (name === "Write") return typeof args.content === "string" ? [{ before: "", after: args.content }] : null;
-	if (name === "Edit") return typeof args.new_string === "string" ? [{ before: text(args.old_string), after: args.new_string }] : null;
+	if (name === "Edit") return typeof args.new_string === "string" ? [{ before: text(args.old_string), after: args.new_string, all: args.replace_all === true }] : null;
 	if (name !== "MultiEdit" || !Array.isArray(args.edits)) return null;
-	return args.edits.map((edit: Args) => ({ before: text(edit?.old_string), after: text(edit?.new_string) }));
+	return args.edits.map((edit: Args) => ({ before: text(edit?.old_string), after: text(edit?.new_string), all: edit?.replace_all === true }));
 }
 
 /** Successful Edit, MultiEdit and Write calls in order, helper agents included. Failed calls changed nothing.
@@ -51,6 +68,7 @@ export function sessionEdits(trace: Trace): SessionEdit[] {
 			file: text(args.file_path),
 			added: [...new Set(changes.flatMap(({ before, after }) => proofLines(after, before)))],
 			removed: [...new Set(changes.flatMap(({ before, after }) => proofLines(before, after)))],
+			copies: copies(changes),
 			whole: text(step.attributes[ATTR.TOOL_NAME]) === "Write" ? squash(text(args.content)) : null,
 		});
 	}
