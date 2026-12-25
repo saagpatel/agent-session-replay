@@ -1,9 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 
-import { parseAfrBundle } from "../core/afr/parse.ts";
-import type { AfrBundle } from "../core/afr/types.ts";
-import { analyzeControlBundle } from "../core/control/engine.ts";
-import type { ControlReport } from "../core/control/types.ts";
 import { detect } from "../core/detect/engine.ts";
 import { diffRuns } from "../core/diff/run-diff.ts";
 import type { RunDiff } from "../core/diff/types.ts";
@@ -11,7 +7,6 @@ import type { Finding } from "../core/detect/types.ts";
 import { type Harness, parseTranscript } from "../core/parse.ts";
 import type { Step, Trace } from "../core/types.ts";
 import { buildTimeline, type TimelineView } from "../core/view/timeline.ts";
-import { DecisionFlightDeck } from "./components/DecisionFlightDeck.tsx";
 import { DropZone, type DropPayload } from "./components/DropZone.tsx";
 import { FindingsPanel } from "./components/FindingsPanel.tsx";
 import { type LoadedRun, RunDiffLoader } from "./components/RunDiffLoader.tsx";
@@ -29,13 +24,6 @@ interface LoadedSession {
 	timeline: TimelineView;
 }
 
-interface LoadedControl {
-	mode: "control";
-	fileName: string;
-	bundle: AfrBundle;
-	report: ControlReport;
-}
-
 interface LoadedDiff {
 	mode: "diff";
 	fileName: string;
@@ -46,7 +34,7 @@ interface LoadedDiff {
 	rightTrace: Trace;
 }
 
-type Loaded = LoadedSession | LoadedControl | LoadedDiff;
+type Loaded = LoadedSession | LoadedDiff;
 
 export function App() {
 	const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -59,20 +47,6 @@ export function App() {
 
 	const load = useCallback((payload: DropPayload) => {
 		try {
-			if (payload.kind === "afr") {
-				const bundle = parseAfrBundle(payload.input);
-				const report = analyzeControlBundle(bundle);
-				setLoaded({
-					mode: "control",
-					fileName: payload.input.name,
-					bundle,
-					report,
-				});
-				setSelectedStepId(null);
-				setFocusedFindingId(null);
-				setError(null);
-				return;
-			}
 			const { harness, trace } = parseTranscript(payload.text);
 			if (trace.steps.length === 0) {
 				setError("No steps parsed. Is this a Claude Code or Codex transcript?");
@@ -159,27 +133,19 @@ export function App() {
 				{loaded ? (
 					<div className="topbar__meta">
 						<span className="chip chip--harness">
-							{loaded.mode === "session"
-								? loaded.harness
-								: loaded.mode === "diff"
-									? "run diff"
-									: "AFR"}
+							{loaded.mode === "session" ? loaded.harness : "run diff"}
 						</span>
 						{loaded.mode === "session" ? (
 							<span>{loaded.trace.run.model ?? "—"}</span>
-						) : loaded.mode === "diff" ? (
+						) : (
 							<span>
 								{loaded.diff.left.label} vs {loaded.diff.right.label}
 							</span>
-						) : (
-							<span>{loaded.report.summary.sourceSystems.length} source(s)</span>
 						)}
 						<span title={loaded.fileName}>
 							{loaded.mode === "session"
 								? loaded.trace.run.run_id.slice(0, 12)
-								: loaded.mode === "diff"
-									? `${loaded.diff.rows.length} aligned rows`
-									: loaded.bundle.name}
+								: `${loaded.diff.rows.length} aligned rows`}
 						</span>
 						{loaded.mode === "session" && loaded.trace.malformed_lines ? (
 							<span
@@ -233,8 +199,6 @@ export function App() {
 						/>
 					) : null}
 				</main>
-			) : loaded?.mode === "control" ? (
-				<DecisionFlightDeck bundle={loaded.bundle} report={loaded.report} />
 			) : loaded?.mode === "diff" ? (
 				<RunDiffView
 					diff={loaded.diff}
