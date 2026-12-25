@@ -43,24 +43,28 @@ public struct SessionSummary: Sendable {
     public var headline: String
     public var details: [String]
     public var lastMessage: String?
+    public var lastMessageTitle = "Last message from the agent"
     public var accessibilityLabel: String
 
     public init(scan: SessionScan, timeZone: TimeZone = .current) {
         switch scan.kind {
         case .claudeSession:
-            let calls = scan.callCount
+            let calls = scan.callCount, missed = scan.missedLineCount
             var parts: [String] = []
-            parts.append(calls == 0 ? "This session made no tool calls." :
+            parts.append(calls == 0 ? (missed > 0 ? "No tool call could be read in this session." : "This session made no tool calls.") :
                 "\(Self.count(calls, "tool call", "tool calls")) in this session.")
             if calls > 0 {
-                parts.append(scan.failedCount == 0 ? "None of them failed." :
+                parts.append(scan.failedCount == 0 ? (missed > 0 ? "None of these is known to have failed." : "None of them failed.") :
                     "\(Self.count(scan.failedCount, "call", "calls")) failed (red).")
                 if scan.unansweredCount > 0 {
                     parts.append("\(Self.count(scan.unansweredCount, "call", "calls")) had no result in the file (hollow, not red).")
                 }
                 if scan.repeatedIDCount > 0 {
-                    parts.append("\(Self.count(scan.repeatedIDCount, "entry", "entries")) repeat an earlier call id, so the file lists them again.")
+                    parts.append("\(Self.count(scan.repeatedIDCount, "entry repeats", "entries repeat")) an earlier call id, so the file lists the call again.")
                 }
+            }
+            if missed > 0 {
+                parts.append("\(Self.count(missed, "line", "lines")) could not be read, so calls or failures may be missing here.")
             }
             headline = parts[0]
             details = Array(parts.dropFirst())
@@ -73,6 +77,7 @@ public struct SessionSummary: Sendable {
             }
             details += time
             lastMessage = scan.lastMessage
+            if scan.lastMessageIsAPIError { lastMessageTitle = "The agent's last line is an API error" }
             accessibilityLabel = "Tool call strip. " + parts.joined(separator: " ") + " " + time.first!
         case .codexRollout:
             headline = "This is a Codex rollout, not a Claude Code session."
@@ -82,7 +87,7 @@ public struct SessionSummary: Sendable {
         case .otherJSONL:
             headline = "This is a .jsonl file, but not a saved Claude Code session."
             details = ["It has \(Self.count(scan.lineCount, "line", "lines"))" +
-                (scan.unreadableLineCount > 0 ? ", \(scan.unreadableLineCount) of them not valid JSON." : ".") +
+                (scan.unreadableLineCount > 0 ? ", \(scan.unreadableLineCount) of them not a JSON object." : ".") +
                 " The first lines are shown below as plain text."]
             lastMessage = nil
             accessibilityLabel = headline
@@ -104,7 +109,7 @@ public struct SessionSummary: Sendable {
     public static func duration(_ t: TimeInterval) -> String {
         let s = Int(t.rounded())
         if s < 1 { return "under one second" }
-        if s < 60 { return "\(s) seconds" }
+        if s < 60 { return s == 1 ? "1 second" : "\(s) seconds" }
         let m = s / 60
         if m < 60 { return "\(m) min \(s % 60) s" }
         let h = m / 60

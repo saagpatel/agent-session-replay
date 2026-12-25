@@ -28,6 +28,36 @@ final class SummaryTests: XCTestCase {
         XCTAssertTrue(utc.details.joined().contains("GMT"))  // the name macOS gives this zone
     }
 
+    func testLinesThatCouldNotBeReadAreNeverPassedOverInSilence() throws {
+        let cut = String(Synth.assistantCalls(["b"], at: 2).prefix(90))
+        let scan = try SessionStrip.scan(fileAt: Synth.write([
+            Synth.assistantCalls(["a"], at: 0), Synth.result("a", error: nil, at: 1), cut, Synth.result("b", error: true, at: 3),
+        ]))
+        let summary = SessionSummary(scan: scan)
+        XCTAssertEqual(summary.headline, "1 tool call in this session.")
+        XCTAssertTrue(summary.details.contains("1 line could not be read, so calls or failures may be missing here."))
+        XCTAssertTrue(summary.accessibilityLabel.contains("could not be read"))
+        XCTAssertFalse(summary.accessibilityLabel.contains("None of them failed"))
+        let empty = try SessionStrip.scan(fileAt: Synth.write([Synth.assistantCalls([], at: 0, text: "x"), cut, cut]))
+        XCTAssertEqual(SessionSummary(scan: empty).headline, "No tool call could be read in this session.")
+        XCTAssertTrue(SessionSummary(scan: empty).details[0].hasPrefix("2 lines could"))
+    }
+
+    func testOneIsOne() throws {
+        let line = Synth.assistantCalls(["a"], at: 0)
+        let summary = SessionSummary(scan: try SessionStrip.scan(fileAt: Synth.write([line, line, Synth.result("a", error: nil, at: 1)])))
+        XCTAssertTrue(summary.details.contains("1 entry repeats an earlier call id, so the file lists the call again."))
+        XCTAssertTrue(summary.details.contains("Run length: 1 second."))
+    }
+
+    func testAnAPIErrorIsNotShownAsAMessage() {
+        var scan = SessionScan()
+        scan.kind = .claudeSession
+        XCTAssertEqual(SessionSummary(scan: scan).lastMessageTitle, "Last message from the agent")
+        scan.lastMessageIsAPIError = true
+        XCTAssertEqual(SessionSummary(scan: scan).lastMessageTitle, "The agent's last line is an API error")
+    }
+
     func testDurations() {
         XCTAssertEqual(SessionSummary.duration(0.2), "under one second")
         XCTAssertEqual(SessionSummary.duration(42), "42 seconds")

@@ -57,7 +57,7 @@ public final class PreviewContentView: NSView {
         for d in summary.details { add(label(d, size: 14, color: .labelColor)) }
 
         if let last = summary.lastMessage {
-            add(label("Last message", size: 12, weight: .semibold, color: .secondaryLabelColor, lines: 1))
+            add(label(summary.lastMessageTitle, size: 12, weight: .semibold, color: .secondaryLabelColor, lines: 1))
             add(label(last, size: 13, color: .labelColor, lines: 6))
         }
         if scan.kind == .codexRollout || scan.kind == .otherJSONL {
