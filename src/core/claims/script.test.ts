@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,5 +38,24 @@ test("scripts/claims.ts: one session, a count and a sheet, with no session text 
 		assert.match(inside.stderr, /outside any repository/);
 		assert.equal(existsSync(join(dir, "repo", "deep")), false);
 		for (const r of [one, all, page, again, missing, inside]) assert.doesNotMatch(r.stdout + r.stderr, /Private|secretproject|nosuch|\u001b/);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a run in a workflow helper counts, a missing folder is fine, and a helper that cannot be read is said", () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "claims-flow-")));
+	try {
+		const path = join(dir, "p", "s.jsonl"), flow = join(dir, "p", "s", "subagents", "workflows", "wf_1"), helper = join(flow, "agent-h1.jsonl");
+		mkdirSync(join(dir, "p"));
+		writeFileSync(path, [row(0, "user", "go"), report].join("\n"));
+		assert.match(script(path).stdout, /^tests: unclear\./, "no run, and no folder");
+		mkdirSync(flow, { recursive: true });
+		writeFileSync(join(flow, "journal.jsonl"), run(5, "pnpm test", "ℹ pass 2\nℹ fail 1\n").join("\n"));
+		assert.match(script(path).stdout, /^tests: unclear\./, "the journal is no transcript");
+		writeFileSync(helper, run(3, "pnpm test", PASS, { isSidechain: true, agentId: "h1" }).join("\n"));
+		assert.match(script(path).stdout, /^tests: true\./);
+		chmodSync(helper, 0);
+		if (process.getuid?.() === 0) return; // Root reads everything.
+		assert.match(script(path).stderr, /^Cannot read or write: EACCES\n$/);
+		assert.match(script("count", dir).stdout, /^0 sessions read, 0 make at least one of the three claims\. 1 could not be read\.\n/);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -15,6 +15,7 @@ const WHY: Record<Exclude<Reason, "taken-out-later" | "landed-in-part">, string>
 	"no-default-branch": "The project has no known default branch.",
 	"before-unknown": "Nobody can tell what the file looked like before the edit.",
 	"already-there": "Nothing in it was new to the default branch.",
+	"call-without-result": "The session has no result for this call, so nobody knows whether the file was changed.",
 	"too-small": "It has no line long enough to recognize.",
 	"reworked": "Its lines may be there in another form.",
 	"not-readable": "A version of the file could not be read.",
