@@ -416,6 +416,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const args = process.argv.slice(2);
+if (args.includes("--headless=new")) assert.ok(args.includes("--use-mock-keychain") && args.includes("--password-store=basic"), "no window on the user's screen");
 const screenshot = args.find((arg) => arg.startsWith("--screenshot="));
 if (args.includes("--dump-dom")) {
 	console.log('<meta name="replay-layout" content="ok">');

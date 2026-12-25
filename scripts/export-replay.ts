@@ -25,6 +25,8 @@ const FRAME_MS = 1000 / FPS;
 const FADE_MS = 10 * FRAME_MS;
 const MIN_PAGE_MS = 2000;
 const BOOKEND_MS = 3500;
+/** Without the last two, a Chrome with a fresh profile can put a keychain window on the user's screen. */
+const CHROME_FLAGS = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--window-size=1280,720", "--use-mock-keychain", "--password-store=basic"];
 /** A card shows at most this much of a heading or step label, less when the letters are wide. The evidence file keeps
  * the text it was cut from. */
 const HEADING_CHARS = 64;
@@ -374,13 +376,13 @@ document.head.append(marker);
 				const html = resolve(temp, `${i}.html`); const png = resolve(temp, `${i}.png`);
 				writeFileSync(html, cards[i]!);
 				// Check the actual fixed-font layout before capturing; never encode a clipped VALID card.
-				const layout = spawnSync(chrome, ["--headless=new", `--user-data-dir=${resolve(temp, `chrome-layout-${i}`)}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--window-size=1280,720", "--dump-dom", pathToFileURL(html).href], { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
+				const layout = spawnSync(chrome, [...CHROME_FLAGS, `--user-data-dir=${resolve(temp, `chrome-layout-${i}`)}`, "--dump-dom", pathToFileURL(html).href], { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
 				if (layout.error || layout.status !== 0 || !layout.stdout.includes('<meta name="replay-layout" content="ok">')) {
 					throw new Error(`Chrome layout check failed: ${timeline[i]!.card}; captions must fit four lines at 18px and all rows must fit the page. ${layout.error?.message ?? layout.stderr}`);
 				}
 				// An isolated profile per attempt keeps headless Chrome from attaching to a running browser;
 				// headless screenshots occasionally hang under load, so retry once before failing.
-				const shoot = (attempt: number) => spawnSync(chrome, ["--headless=new", `--user-data-dir=${resolve(temp, `chrome-profile-${i}-${attempt}`)}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars", "--window-size=1280,720", `--screenshot=${png}`, pathToFileURL(html).href], { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
+				const shoot = (attempt: number) => spawnSync(chrome, [...CHROME_FLAGS, `--user-data-dir=${resolve(temp, `chrome-profile-${i}-${attempt}`)}`, "--hide-scrollbars", `--screenshot=${png}`, pathToFileURL(html).href], { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
 				// Headless Chrome sometimes writes the screenshot and then fails to exit; a complete PNG is the evidence.
 				const written = () => {
 					try {
