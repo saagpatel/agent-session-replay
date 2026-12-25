@@ -24,7 +24,7 @@
 import { literalExecCalls } from "../diff/normalize.ts";
 import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
-import { ownTime } from "./times.ts";
+import { keepCall, ownTime } from "./times.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import {
 	ATTR,
@@ -246,6 +246,7 @@ const NOTICE = /^\s*<(?:subagent_notification|user_shell_command|external_codex_
  * started by a person, so it is an input. Any other is a "start" (see `readThreads` for the prompt it belongs to). */
 function turnKind(etype: string | undefined, p: Json, typedEvents: boolean): Exclude<TurnEvent["kind"], "mode"> | undefined {
 	const ptype = str(p["type"]) ?? "";
+	if (etype === "compacted") return "machine";
 	if (etype === "event_msg") {
 		if (ptype === "user_message") return "prompt";
 		if (ptype === "task_complete" || ptype === "turn_aborted") return "end";
@@ -498,7 +499,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 					idx,
 				);
 				steps.push(step);
-				toolSteps.set(callId, step);
+				keepCall(toolSteps, callId, step, when !== undefined);
 			} else if (ptype === "function_call_output") {
 				mergeOutput(str(p["call_id"]) ?? "", p["output"], when);
 			} else if (ptype === "local_shell_call") {
@@ -515,8 +516,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 				);
 				if (p["status"] === "incomplete") step.status = "error";
 				steps.push(step);
-				toolSteps.set(callId, step);
-				if (itemId) toolSteps.set(itemId, step);
+				keepCall(toolSteps, callId, step, when !== undefined);
+				if (itemId) keepCall(toolSteps, itemId, step, when !== undefined);
 			} else if (ptype === "local_shell_call_output") {
 				mergeOutput(
 					str(p["call_id"]) ?? str(p["id"]) ?? "",
@@ -536,7 +537,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 				if (str(p["status"]) && p["status"] !== "completed")
 					step.status = "error";
 				steps.push(step);
-				toolSteps.set(callId, step);
+				keepCall(toolSteps, callId, step, when !== undefined);
 			} else if (ptype === "custom_tool_call_output") {
 				mergeOutput(str(p["call_id"]) ?? "", p["output"], when);
 			} else if (ptype === "web_search_call") {

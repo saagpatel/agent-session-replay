@@ -18,7 +18,7 @@
 
 import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
-import { ownTime } from "./times.ts";
+import { keepCall, ownTime } from "./times.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import {
 	ATTR,
@@ -455,20 +455,31 @@ const INJECTED_TEXT =
 	/^(?:<(?:system-reminder|local-command-\w+|bash-input|bash-stdout|bash-stderr|task-notification|teammate-message|ci-monitor-event|user-prompt-submit-hook|command-stdout)\b|\[Request interrupted)/;
 /** Output of commands that ran on this machine and never reached the model. */
 const LOCAL_TEXT = /^<(?:local-command-\w+|bash-input|bash-stdout|bash-stderr)\b/;
+/** The note before a local command, in the tag of today or as the plain meta line of older versions. */
+const isCaveat = (ev: Json, text: string): boolean =>
+	text.startsWith("<local-command-caveat>") || (Boolean(ev["isMeta"]) && text.startsWith("Caveat: The messages below were generated"));
+const LEADING_REMINDERS = /^(?:<system-reminder>[\s\S]*?<\/system-reminder>\s*)+/;
 /** Final stop reasons: the model stopped and nothing more happens until a person acts. */
 const END_REASONS = new Set(["end_turn", "stop_sequence", "max_tokens", "refusal"]);
 /** System lines that close a stretch of the machine's own time: hooks, compaction, a failed request, the turn's bookkeeping. */
 const MACHINE_LINES = new Set(["stop_hook_summary", "compact_boundary", "api_error", "turn_duration"]);
 
+/** A user event's text. Reminders that Claude Code put before a person's own words are cut off; with no words after them they stay. */
+function userText(ev: Json): string | undefined {
+	const text = contentText(ev)?.trimStart();
+	if (ev["isMeta"] || asObj(ev["origin"])["kind"] !== "human") return text;
+	return text?.replace(LEADING_REMINDERS, "") || text;
+}
+
 /** A main-thread user event that carries what a person typed or pasted, or a slash command they ran. Not: tool results, meta or
- * compact events, those of another producer (`origin.kind`), reminder, hook and command-output text, sidechain messages. */
+ * compact events, those of another producer (`origin.kind`), a reminder with nothing after it, hook and command-output text, sidechain messages. */
 export function isHumanPrompt(ev: Json): boolean {
 	if (ev["type"] !== "user" || ev["isSidechain"] || ev["isMeta"] || ev["isCompactSummary"]) return false;
 	const origin = asObj(ev["origin"])["kind"];
 	if (origin !== undefined && origin !== "human") return false;
 	const blocks = contentBlocks(ev);
 	if (blocks.some((block) => block["type"] === "tool_result")) return false;
-	const text = contentText(ev)?.trimStart();
+	const text = userText(ev);
 	if (text === undefined) return blocks.some((block) => block["type"] === "image");
 	return !INJECTED_TEXT.test(text);
 }
@@ -479,10 +490,10 @@ function localCommands(events: Json[]): Set<Json> {
 	let pending: Json | undefined;
 	for (const ev of events) {
 		if (ev["type"] !== "user" || ev["isSidechain"]) continue;
-		const text = contentText(ev)?.trimStart() ?? "";
+		const text = userText(ev) ?? "";
 		if (text.startsWith("<command-name>")) pending = ev;
 		else if (/^<local-command-std(?:out|err)>/.test(text) && pending) { local.add(pending); pending = undefined; }
-		else if (!text.startsWith("<local-command-caveat>")) pending = undefined;
+		else if (!isCaveat(ev, text)) pending = undefined;
 	}
 	return local;
 }
@@ -493,8 +504,8 @@ function turnKind(ev: Json, local: boolean): TurnEvent["kind"] | undefined {
 	// Claude Code writes placeholders in the model's name, for a failed request or a resumed session.
 	if (ev["type"] === "assistant") return ev["isApiErrorMessage"] || asObj(ev["message"])["model"] === "<synthetic>" ? "machine" : "output";
 	if (ev["type"] !== "user") return undefined;
-	const text = contentText(ev)?.trimStart() ?? "";
-	if (local || LOCAL_TEXT.test(text)) return undefined;
+	const text = userText(ev) ?? "";
+	if (local || LOCAL_TEXT.test(text) || isCaveat(ev, text)) return undefined;
 	if (text.startsWith("[Request interrupted")) return "end";
 	if (isHumanPrompt(ev)) return "prompt";
 	if (ev["isCompactSummary"]) return "machine";
@@ -535,7 +546,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 		// A message arrives as several lines with one id: one response.
 		const msg = asObj(ev["message"]), response = str(msg["id"]) ?? uuid ?? `ev${idx}`;
 		const kind = repeated ? undefined : turnKind(ev, local.has(ev));
-		if (kind && own) turns.push({ at: ts, kind, ...thread, ...(kind === "output" ? { response } : {}) });
+		if (kind && own) turns.push({ at: ts, kind, ...thread, ...(kind === "output" ? { response } : {}), ...(kind === "machine" && typeof ev["retryInMs"] === "number" ? { delay: ev["retryInMs"] } : {}) });
 		else if (kind) untimedLines++;
 		const speaks = own && kind === "output";
 
@@ -546,7 +557,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 					const blockId = str(block["id"]) ?? `ev${idx}_tu${j}`;
 					const step = toolStep(ev, block, subId, ts, blockId);
 					steps.push(step);
-					if (str(block["id"])) toolSteps.set(block["id"] as string, step);
+					if (str(block["id"])) keepCall(toolSteps, block["id"] as string, step, own !== undefined);
 					if (speaks) turns.push({ at: ts, kind: "output", ...thread, response, step: blockId });
 				}
 			});

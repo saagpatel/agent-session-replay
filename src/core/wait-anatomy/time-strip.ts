@@ -70,6 +70,7 @@ interface Stretch { from: number; to: number; helper: boolean }
  * starts it. A wait runs from a turn end to a prompt with no other input or output in between;
  * one "start" in between is the prompt's own turn opening, unless something else follows it first.
  * After a "machine" line an open wait or an unanswered input counts from there; the time before it is nobody's.
+ * "There" is the line's time plus its delay, but never later than the thread's next event.
  */
 export function readThreads(events: readonly TurnEvent[]): { working: Stretch[]; waits: Stretch[]; modes: Map<string, string | null> } {
 	const threads = new Map<string | null, Array<{ event: TurnEvent; at: number }>>();
@@ -88,7 +89,8 @@ export function readThreads(events: readonly TurnEvent[]): { working: Stretch[];
 		let ended: number | undefined; // the turn's end, while nothing has followed it
 		let opened = false; // a turn has opened and nothing has said for whom
 		let mode: string | null = null;
-		for (const { event, at } of list.sort((a, b) => a.at - b.at)) {
+		list.sort((a, b) => a.at - b.at);
+		for (const [index, { event, at }] of list.entries()) {
 			if (event.kind === "mode") mode = event.mode ?? null;
 			else if (event.kind === "output") {
 				if (event.step !== undefined) modes.set(event.step, mode);
@@ -104,8 +106,11 @@ export function readThreads(events: readonly TurnEvent[]): { working: Stretch[];
 				if (event.response !== response) from = undefined;
 				answered = true;
 			} else if (event.kind === "machine") {
-				if (ended !== undefined) ended = at;
-				if (from !== undefined) from = answered ? undefined : at;
+				let next = index + 1;
+				while (list[next]?.event.kind === "mode") next++;
+				const until = Math.min(at + Math.max(0, event.delay ?? 0), list[next]?.at ?? at);
+				if (ended !== undefined) ended = until;
+				if (from !== undefined) from = answered ? undefined : until;
 			} else {
 				if (event.kind === "prompt" && ended !== undefined && at > ended) waits.push({ from: ended, to: at, helper: false });
 				if (event.kind === "prompt" || event.kind === "input" || (event.kind === "start" && opened)) ended = undefined;
