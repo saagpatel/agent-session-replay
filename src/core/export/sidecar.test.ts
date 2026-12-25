@@ -151,3 +151,61 @@ for (const role of ["cause", "effect"] as const) {
 		assert.equal(validateSidecar(swapped, faithful, trace).ok, false);
 	});
 }
+
+test("evidence written before the film showed reading times is still valid", () => {
+	const { trace, faithful } = generateReplayFixtures().sessions[0]!;
+	const sidecar = buildSidecar(faithful, trace, validateExport(faithful, trace));
+	assert.equal(sidecar.title, faithful.title);
+	assert.match(renderSidecarMarkdown(sidecar), /^Title: /m);
+	assert.equal(validateSidecar({ ...sidecar, title: "Another film" }, faithful, trace).ok, false);
+	delete sidecar.title;
+	assert.deepEqual(validateSidecar(JSON.parse(JSON.stringify(sidecar)), faithful, trace), { ok: true, errors: [] });
+	assert.doesNotMatch(renderSidecarMarkdown(sidecar), /Title|undefined/);
+});
+
+test("reading times must cover every card, in order, with time enough in whole frames", () => {
+	const { trace, faithful } = generateReplayFixtures().sessions[0]!;
+	const sidecar = buildSidecar(faithful, trace, validateExport(faithful, trace));
+	const cards = ["title", ...faithful.scenes.flatMap((scene, i) => i === 0 ? [1, 2].map((page) => `scene ${scene.id}, page ${page} of 2`) : [`scene ${scene.id}, page 1 of 1`]), "evidence summary"]
+		.map((card) => ({ card, neededMs: 5950, givenMs: 5960 }));
+	assert.deepEqual(validateSidecar({ ...sidecar, cards }, faithful, trace), { ok: true, errors: [] });
+	assert.match(renderSidecarMarkdown({ ...sidecar, cards }), /^- title: needs 5\.95 s, gets 5\.96 s$/m);
+	const first = (change: object) => [{ ...cards[0]!, ...change }, ...cards.slice(1)];
+	for (const [wrong, reason] of [
+		[42, /Invalid reading times/], [null, /Invalid reading times/], [[], /do not match the scenes/], [[null], /Invalid reading times/],
+		[first({ card: 7 }), /Invalid reading times/], [first({ neededMs: -50 }), /Invalid reading times/], [first({ neededMs: "5950" }), /Invalid reading times/], [first({ givenMs: 5960.5 }), /Invalid reading times/],
+		[first({ givenMs: Infinity }), /Invalid reading times/], [first({ givenMs: 5920 }), /Too little reading time: title/], [first({ givenMs: 5970 }), /whole number of frames/],
+		[cards.slice(1), /do not match the scenes/], [[...cards].reverse(), /do not match the scenes/], [cards.filter((_, i) => i !== 2), /do not match the scenes/],
+		[[...cards, cards.at(-1)!], /do not match the scenes/],
+	] as const) assert.match(validateSidecar({ ...sidecar, cards: wrong }, faithful, trace).errors.join("; "), reason);
+});
+
+test("reading times are read at each scene's own place, whatever the scenes are called", () => {
+	const { trace, faithful } = generateReplayFixtures().sessions[0]!;
+	const [first] = faithful.scenes;
+	faithful.scenes = ["a, page 1 of 2", "a"].map((id) => ({ ...first!, id }));
+	faithful.captions = [];
+	const sidecar = buildSidecar(faithful, trace, validateExport(faithful, trace));
+	const check = (...names: string[]) => validateSidecar({ ...sidecar, cards: ["title", ...names, "evidence summary"].map((card) => ({ card, neededMs: 5950, givenMs: 5960 })) }, faithful, trace).errors;
+	const named = "scene a, page 1 of 2, page 1 of 1";
+	assert.deepEqual(check(named, "scene a, page 1 of 1"), []);
+	assert.deepEqual(check(named, "scene a, page 1 of 2", "scene a, page 2 of 2"), []);
+	for (const count of ["99", "2", "0", "-3", "1.5", "NaN", "Infinity", "4294967296", "", "01"]) {
+		assert.deepEqual(check(named, `scene a, page 1 of ${count}`), ["Reading times do not match the scenes."], `page 1 of ${count}`);
+	}
+});
+
+test("evidence.md rounds a time up to the next minute and never cuts through an emoji", () => {
+	const { trace, faithful } = generateReplayFixtures().sessions[0]!;
+	const family = "👨‍👩‍👧‍👦";
+	faithful.title = family.repeat(30);
+	const sidecar = buildSidecar(faithful, trace, validateExport(faithful, trace));
+	sidecar.scenes[0]!.positionMs = 59_960;
+	const markdown = renderSidecarMarkdown(sidecar);
+	assert.match(markdown, /^Plays at 1:00\.0 for /m);
+	const title = /^Title:\n([\s\S]*?)\nVerdict:/m.exec(markdown)![1]!.split("\n");
+	assert.equal(title.join(""), faithful.title);
+	assert.ok(title.length > 1 && title.every((line) => line.length <= 116 && line.replaceAll(family, "") === ""));
+	const marks = renderSidecarMarkdown({ ...sidecar, title: `e${"\u0301".repeat(300)}` });
+	assert.ok(marks.split("\n").every((line) => line.length <= 116), "one letter longer than a line is still wrapped");
+});
