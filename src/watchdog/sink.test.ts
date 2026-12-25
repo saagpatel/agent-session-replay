@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { DEFAULT_SINK_TIMEOUT_MS, eventStatus, isTerminalFailure, postEvent } from "./sink.ts";
+import { DEFAULT_SINK_TIMEOUT_MS, eventStatus, isTerminalFailure, postEvent, undelivered } from "./sink.ts";
 import type { NotificationEvent } from "./types.ts";
 
 const event: NotificationEvent = {
@@ -124,7 +124,7 @@ test("an adapter that exits before reading a large payload cannot crash the sink
 });
 
 for (const state of ["failed", "unknown", "abandoned_no_retry"]) {
-	test(`terminal receipt ${state} exposes its state and is never retried`, async (t) => {
+	test(`receipt ${state} exposes its state, and only failed and unknown may be offered again`, async (t) => {
 		const { adapter, store } = fixture(t,
 			`console.log(JSON.stringify({state: ${JSON.stringify(state)}, stable_event_id: payload.event_id}));`);
 		const result = await postEvent(adapter, event, store);
@@ -132,6 +132,9 @@ for (const state of ["failed", "unknown", "abandoned_no_retry"]) {
 		assert.equal(result.state, state);
 		assert.equal(result.eventId, event.event_id);
 		assert.equal(isTerminalFailure(result), true);
+		assert.equal(undelivered(result), state === "abandoned_no_retry" ? undefined : state);
+		assert.equal(undelivered({ ...result, status: 2 }), undefined);
+		assert.equal(undelivered({ ...result, eventId: undefined }), undefined);
 	});
 }
 

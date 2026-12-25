@@ -18,21 +18,25 @@ import { buildEvent, liveVerdict, withEventId } from "./policy.ts";
 import { TickProgress } from "./progress.ts";
 import { scanSessions } from "./scan.ts";
 import { acquireTickLock } from "./tick-lock.ts";
-import { eventStatus, isTerminalFailure, postEvent, type PostResult } from "./sink.ts";
+import { eventStatus, isTerminalFailure, postEvent, undelivered, type PostResult } from "./sink.ts";
 import {
 	canSkip,
 	dropPendingPayload,
+	dropRetry,
 	findingKey,
 	hasAlerted,
 	loadState,
 	markAlerted,
 	markProcessed,
 	MAX_RETAINED_PAYLOAD_BYTES,
+	MAX_RETRIES,
 	pendingPayloadFor,
 	pendingPayloadError,
+	planRetry,
 	pruneState,
 	retainPendingPayload,
 	retainedPayloadStats,
+	retryWaits,
 	saveState,
 	STATE_MAX_AGE_MS,
 } from "./state.ts";
@@ -289,7 +293,8 @@ async function tickWithProgress(
 	// Missing observations (including parse failures) cannot prove resolution.
 	const observedKeys = new Map<string, Set<string> | undefined>();
 	const statusResults = new Map<string, PostResult>();
-	const applyOutcome = (path: string, key: string, result: PostResult): boolean => {
+	/** False when the alert stays open. Only the answer to an offer plans the next one, a lookup never does. */
+	const applyOutcome = (path: string, key: string, result: PostResult, offered = true): boolean => {
 		if (result.ok && result.eventId) {
 			const payload = pendingPayloadFor(state, path, key);
 			if (payload) {
@@ -301,6 +306,13 @@ async function tickWithProgress(
 			report.alertsPosted += 1;
 			report.acceptedEventIds.push(result.eventId);
 			return true;
+		}
+		const outcome = offered ? undelivered(result) : undefined;
+		const retry = outcome && planRetry(state, path, key, outcome, nowMs);
+		if (retry) {
+			dirty = true;
+			console.error(`watchdog: ${key} ${outcome === "failed" ? "was not shown" : "may not have been shown"}; next offer in ${Math.round((retry.nextMs - nowMs) / 60_000)} min${outcome === "failed" ? ` (${retry.attempts} of at most ${MAX_RETRIES})` : ", at most once more after an unknown answer"}`);
+			return false;
 		}
 		if (isTerminalFailure(result)) {
 			console.error(
@@ -347,7 +359,7 @@ async function tickWithProgress(
 				if (result.status === 0 && result.eventId === id && result.state === "not_found") {
 					dropPendingPayload(state, path, key);
 					dirty = true;
-				} else if (result.status !== 0 || result.eventId !== id || !applyOutcome(path, key, result)) {
+				} else if (result.status !== 0 || result.eventId !== id || !applyOutcome(path, key, result, false)) {
 					console.error(`watchdog: retained ${key}; status unresolved (state=${result.state ?? "no-response"}, exit=${result.status ?? "no-response"}): ${result.error ?? ""}`);
 				}
 			}
@@ -361,26 +373,47 @@ async function tickWithProgress(
 		console.error(`watchdog: retention cap reached (${stats.retainedPayloads} payloads, ${stats.retainedPayloadBytes} bytes); operator action required; new sends blocked`);
 	};
 	const postPending = async (
-		session: SessionFile, key: string, createEvent: () => NotificationEvent,
+		path: string, key: string, createEvent: () => NotificationEvent,
 	): Promise<PostResult> => {
-		const payload = pendingPayloadFor(state, session.path, key) ??
+		const payload = pendingPayloadFor(state, path, key) ??
 			JSON.stringify(createEvent());
-		let error = pendingPayloadError(state, session.path, key, payload);
+		let error = pendingPayloadError(state, path, key, payload);
 		if (error === "retention cap reached" && !capEvictionAttempted) {
 			capEvictionAttempted = true;
 			await evictObsoletePayloads(false);
-			error = pendingPayloadError(state, session.path, key, payload);
+			error = pendingPayloadError(state, path, key, payload);
 		}
 		if (error) {
 			if (error === "retention cap reached") reportRetentionCap();
 			return { ok: false, error };
 		}
-		retainPendingPayload(state, session.path, key, payload, nowMs);
+		retainPendingPayload(state, path, key, payload, nowMs);
 		// Save BEFORE sending: a lost receipt, crash, or failed acknowledgement
 		// write must leave the exact first payload available to the next tick.
 		// If this write fails, do not invoke the adapter.
 		progress.publish(() => saveState(config.statePath, state));
 		return progress.request(() => postEvent(config.localAdapterPath, payload, config.localReceiptStore));
+	};
+
+	/** A session leaves the scan half an hour after its last write, often before a retry is due. */
+	const offerOutsideScan = async (): Promise<void> => {
+		if (config.dryRun) return;
+		for (const [path, entry] of Object.entries(state.sessions)) {
+			if (sessionsByPath.has(path)) continue; // the scan itself knows whether its finding still stands
+			for (const [key, retry] of Object.entries(entry.retries ?? {})) {
+				// Without an answer so far there is nothing to retry: the weekly lookup settles that one.
+				if (retry.attempts === 0 || retryWaits(state, path, key, nowMs)) continue;
+				const payload = pendingPayloadFor(state, path, key)!;
+				const result = await postPending(path, key, () => JSON.parse(payload) as NotificationEvent);
+				if (!applyOutcome(path, key, result)) {
+					report.postFailures += 1;
+					console.error(`watchdog: post failed (${result.status ?? "no-response"}): ${result.error ?? ""}`);
+					// A broken adapter gives no usable answer. It gets the same pauses and the same limit.
+					if (!undelivered(result) && !planRetry(state, path, key, "failed", nowMs)) dropRetry(state, path, key);
+					dirty = true;
+				}
+			}
+		}
 	};
 
 	for (const session of sessions) {
@@ -425,9 +458,11 @@ async function tickWithProgress(
 							dirty = true;
 							report.alertsPosted += 1;
 						}
+					} else if (retryWaits(state, session.path, key, nowMs)) {
+						report.alertsHeld += 1;
 					} else {
 						const result = await postPending(
-							session, key, () => oversizeEvent(session, config.maxSessionBytes),
+							session.path, key, () => oversizeEvent(session, config.maxSessionBytes),
 						);
 						if (!applyOutcome(session.path, key, result)) {
 							report.postFailures += 1;
@@ -503,8 +538,13 @@ async function tickWithProgress(
 				report.alertsPosted += 1;
 				continue;
 			}
+			if (retryWaits(state, session.path, key, nowMs)) {
+				held += 1; // keep the session pending so that the retry comes when it is due
+				report.alertsHeld += 1;
+				continue;
+			}
 			const result = await postPending(
-				session, key, () => buildEvent(finding, session, trace.run.workspace?.cwd),
+				session.path, key, () => buildEvent(finding, session, trace.run.workspace?.cwd),
 			);
 			if (!applyOutcome(session.path, key, result)) {
 				// Not marked alerted -> retry the retained payload next tick.
@@ -527,6 +567,7 @@ async function tickWithProgress(
 	}
 
 	await evictObsoletePayloads(true);
+	await offerOutsideScan();
 	if (!config.dryRun) {
 		const pruned = pruneState(state, nowMs);
 		if (dirty || pruned > 0) progress.publish(() => saveState(config.statePath, state));

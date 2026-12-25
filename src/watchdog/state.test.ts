@@ -9,6 +9,7 @@ import { eventIdFor } from "./policy.ts";
 import {
 	canSkip,
 	findingKey,
+	FIRST_RETRY_PAUSE_MS,
 	hasAlerted,
 	loadState,
 	markAlerted,
@@ -17,9 +18,11 @@ import {
 	MAX_RETAINED_PAYLOAD_BYTES,
 	pendingPayloadFor,
 	pendingPayloadError,
+	planRetry,
 	pruneState,
 	retainPendingPayload,
 	retainedPayloadStats,
+	retryWaits,
 	saveState,
 	type WatchdogState,
 } from "./state.ts";
@@ -246,6 +249,37 @@ test("retention caps refuse new payloads without evicting an unknown attempt", (
 	assert.equal(pendingPayloadFor(state, "/s/0.jsonl", key), payloadFor("/s/0.jsonl", key, body));
 	saveState(path, state);
 	assert.deepEqual(loadState(path), state);
+});
+
+test("a retry plan round-trips, damaged plans are left out, and a clock set back does not hold an alert", () => {
+	const statePath = join(dir(), "state.json");
+	const key = "grind_loop@warning";
+	const make = (): WatchdogState => {
+		const state: WatchdogState = { sessions: {} };
+		assert.equal(retainPendingPayload(state, "/s.jsonl", key, payloadFor("/s.jsonl", key), 1000), true);
+		return state;
+	};
+	const state = make();
+	assert.equal(planRetry(state, "/other.jsonl", key, "failed", 1000), undefined);
+	assert.deepEqual(planRetry(state, "/s.jsonl", key, "failed", 1000),
+		{ attempts: 1, nextMs: 1000 + FIRST_RETRY_PAUSE_MS, unknown: false });
+	saveState(statePath, state);
+	assert.deepEqual(loadState(statePath), state);
+	assert.equal(retryWaits(state, "/s.jsonl", key, 1000), true);
+	assert.equal(retryWaits(state, "/s.jsonl", key, 1000 + FIRST_RETRY_PAUSE_MS), false);
+	const fine = state.sessions["/s.jsonl"]!.retries![key]!;
+	for (const retries of [[], "x", { other: fine }, { [key]: null }, { [key]: { ...fine, attempts: -1 } },
+		{ [key]: { ...fine, nextMs: "soon" } }, { [key]: { ...fine, unknown: 1 } }]) {
+		const damaged = make();
+		(damaged.sessions["/s.jsonl"] as { retries: unknown }).retries = retries;
+		saveState(statePath, damaged);
+		const back = loadState(statePath);
+		assert.equal(back.sessions["/s.jsonl"]!.retries, undefined, JSON.stringify(retries));
+		assert.deepEqual(back.sessions["/s.jsonl"]!.pendingPayloads, make().sessions["/s.jsonl"]!.pendingPayloads);
+		assert.equal(planRetry(back, "/s.jsonl", key, "failed", 1000), undefined);
+	}
+	fine.nextMs = 1e12;
+	assert.equal(retryWaits(state, "/s.jsonl", key, 1000), false);
 });
 
 test("weekly pruning keeps a session that holds an unacknowledged payload", () => {

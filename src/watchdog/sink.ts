@@ -1,8 +1,8 @@
 /**
  * Alert sink: invoke the daemonless local notification adapter.
  *
- * Never throws. The adapter owns durable attempt identity and never retries an
- * OS attempt; only a transient transport/receipt failure merits a replay.
+ * Never throws. The adapter owns durable attempt identity and never repeats an
+ * OS attempt by itself; it may do so when the same event is offered again.
  */
 
 import { spawn } from "node:child_process";
@@ -31,6 +31,15 @@ const TERMINAL_STATES: ReadonlySet<string> = new Set([
 ]);
 export const DEFAULT_SINK_TIMEOUT_MS = 30_000;
 const KILL_GRACE_MS = 2_000;
+
+/**
+ * "failed": the adapter stored that nothing was shown. "unknown": it cannot tell.
+ * Only a receipt for this very event counts; everything else has its own handling.
+ */
+export function undelivered(result: PostResult): "failed" | "unknown" | undefined {
+	if (result.status !== 0 || result.eventId === undefined) return undefined;
+	return result.state === "failed" || result.state === "unknown" ? result.state : undefined;
+}
 
 export function isTerminalFailure(result: PostResult): boolean {
 	return (result.status === 0 && result.eventId !== undefined &&
