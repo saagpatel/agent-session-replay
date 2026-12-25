@@ -106,6 +106,7 @@ export function readThreads(events: readonly TurnEvent[]): { working: Stretch[];
 				response = event.response;
 			} else if (event.kind === "end") {
 				ended = at;
+				hold = 0;
 				if (event.response !== response) from = undefined;
 				answered = true;
 			} else if (event.kind === "machine") {
