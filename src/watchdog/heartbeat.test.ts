@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
-	closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync,
+	chmodSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync,
 	renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync, writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { heartbeatPath, heartbeatWriter, readBootId, writeWhole } from "./heartbeat.ts";
+import { heartbeatPath, heartbeatWriter, noBeatBecause, readBootId, writeWhole } from "./heartbeat.ts";
 
 const BOOT = "00000000-0000-4000-8000-000000000000";
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -269,51 +269,64 @@ test("this machine gives a boot id that stays the same", () => {
 	assert.equal(readBootId(), readBootId());
 });
 
-test("the real loop does not beat while it sees nothing, and says why once", { timeout: 60_000 }, async () => {
+test("only a round that succeeded with both session folders beats", () => {
+	assert.equal(noBeatBecause("succeeded"), undefined);
+	assert.equal(noBeatBecause("succeeded", []), undefined);
+	assert.match(noBeatBecause("succeeded", ["/a", "/b"]) ?? "", /cannot be listed: \/a, \/b$/);
+	for (const state of ["partial", "failed", "skipped"]) assert.match(noBeatBecause(state) ?? "", new RegExp(`ended ${state}`));
+});
+
+test("the real loop does not beat after a round that missed something, and says so once", { timeout: 90_000, skip: process.getuid?.() === 0 }, async () => {
 	const { root, clean } = folder();
-	const home = join(root, "home");
-	const codex = join(home, ".codex", "sessions");
-	const project = join(home, ".claude", "projects", "fixture");
-	for (const dir of [codex, project]) mkdirSync(dir, { recursive: true });
-	const state = join(root, "state.json");
-	const beat = `${state}.heartbeat`;
-	let errors = "", rounds = 0;
-	const child = spawn(process.execPath, [
-		"--experimental-strip-types", fileURLToPath(new URL("./main.ts", import.meta.url)), "--interval", "0.1",
-		"--adapter", join(root, "no-adapter"), "--receipts", join(root, "receipts"), "--state", state,
-	], { env: { HOME: home, PATH: process.env.PATH ?? "" }, stdio: ["ignore", "pipe", "pipe"] });
-	const closed = new Promise<void>((done) => child.once("close", () => done()));
-	createInterface({ input: child.stdout }).on("line", (line) => { if (line.startsWith("automation_completion: ")) rounds += 1; });
-	child.stderr.on("data", (chunk) => { errors += chunk; });
+	const children: { child: ChildProcess; closed: Promise<void> }[] = [];
+	const start = (name: string, ...flags: string[]) => {
+		const home = join(root, name), codex = join(home, ".codex", "sessions"), projects = join(home, ".claude", "projects");
+		for (const dir of [codex, join(projects, "fixture")]) mkdirSync(dir, { recursive: true });
+		const state = join(home, "state.json");
+		const child = spawn(process.execPath, [
+			"--experimental-strip-types", fileURLToPath(new URL("./main.ts", import.meta.url)), "--interval", "0.1",
+			"--adapter", join(root, "no-adapter"), "--receipts", join(root, "receipts"), "--state", state, ...flags,
+		], { env: { HOME: home, PATH: process.env.PATH ?? "" }, stdio: ["ignore", "pipe", "pipe"] });
+		children.push({ child, closed: new Promise<void>((done) => child.once("close", () => done())) });
+		const run = { codex, project: join(projects, "fixture"), beat: `${state}.heartbeat`, errors: "", rounds: 0 };
+		createInterface({ input: child.stdout }).on("line", (line) => { if (line.startsWith("automation_completion: ")) run.rounds += 1; });
+		child.stderr.on("data", (chunk) => { run.errors += chunk; });
+		return run;
+	};
 	const until = async (what: string, condition: () => boolean) => {
-		const deadline = Date.now() + 15_000;
+		const deadline = Date.now() + 20_000;
 		while (!condition()) {
-			if (Date.now() > deadline) throw new Error(`timed out: ${what}: ${errors}`);
+			if (Date.now() > deadline) throw new Error(`timed out: ${what}`);
 			await pause(20);
 		}
 	};
-	const text = () => existsSync(beat) ? readFileSync(beat, "utf8") : "";
-	const count = (words: string) => errors.split(words).length - 1;
-	const strange = join(project, "strange.jsonl");
 	try {
+		const loop = start("loop"), dry = start("dry", "--dry-run");
+		const text = () => existsSync(loop.beat) ? readFileSync(loop.beat, "utf8") : "";
+		const count = (words: string) => loop.errors.split(words).length - 1;
 		await until("a beat with empty folders", () => text() !== "");
-		for (const [name, hide, show] of [
-			["a missing folder", () => rmSync(codex, { recursive: true }), () => mkdirSync(codex)],
-			["an unknown format", () => writeFileSync(strange, '{"kind":"new"}\n'), () => rmSync(strange)],
+		await until("a dry round", () => dry.rounds > 0);
+		let said = 0;
+		for (const [words, hide, show] of [
+			["cannot be listed", (run: typeof loop) => rmSync(run.codex, { recursive: true }), (run: typeof loop) => mkdirSync(run.codex)],
+			["the round ended partial", (run: typeof loop) => chmodSync(run.project, 0), (run: typeof loop) => chmodSync(run.project, 0o700)],
 		] as const) {
-			const said = count("no heartbeat while");
-			hide();
-			await until(`${name} is noticed`, () => count("no heartbeat while") > said);
-			const old = text(), at = rounds;
-			await until("three more rounds", () => rounds > at + 3);
-			assert.equal(text(), old, `${name} must not beat`);
-			assert.equal(count("no heartbeat while"), said + 1, "said once");
-			show();
-			await until(`beats after ${name}`, () => text() !== old);
+			for (const run of [loop, dry]) hide(run);
+			await until(`${words} is noticed`, () => count(`no heartbeat while`) > said);
+			assert.equal(count(words) > 0, true);
+			const old = text(), at = loop.rounds, dryAt = dry.rounds;
+			await until("three more rounds", () => loop.rounds > at + 3 && dry.rounds > dryAt + 3);
+			assert.equal(text(), old, `${words}: must not beat`);
+			said += 1;
+			assert.equal(count("no heartbeat while"), said, "said once");
+			for (const run of [loop, dry]) show(run);
+			await until("beats again and says so", () => text() !== old && count("heartbeat goes on") === said);
 		}
+		const dryAt = dry.rounds;
+		await until("a dry round after that", () => dry.rounds > dryAt + 1);
+		assert.doesNotMatch(dry.errors, /heartbeat/, "a dry run has no heartbeat to speak of");
 	} finally {
-		child.kill("SIGKILL");
-		await closed;
+		for (const { child, closed } of children) { child.kill("SIGKILL"); await closed; }
 		clean();
 	}
 });

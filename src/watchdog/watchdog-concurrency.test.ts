@@ -38,6 +38,22 @@ test("dry-run does not create a persistent state lock", async () => {
 	}
 });
 
+test("a leftover lock stops the tick, stays, and the message says what to do", async () => {
+	const root = mkdtempSync(join(tmpdir(), "watchdog-leftover-lock-"));
+	const state = join(root, "state.json");
+	try {
+		writeFileSync(`${state}.lock`, "left over");
+		await assert.rejects(tick({
+			claudeProjectsDir: root, codexSessionsDir: root, localAdapterPath: join(root, "unused"),
+			localReceiptStore: join(root, "unused-receipts"), windowMinutes: 30, stallQuietSeconds: 600, maxSessionBytes: 1000,
+			statePath: state, dryRun: false,
+		}, Date.now()), /pause the watchdog's job, make sure no round is running .* look at .*state\.json\.lock, then remove it/);
+		assert.equal(readFileSync(`${state}.lock`, "utf8"), "left over");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("lock release failure still clears the in-process tick queue", async () => {
 	const root = mkdtempSync(join(tmpdir(), "watchdog-lock-release-"));
 	const projects = join(root, "projects");

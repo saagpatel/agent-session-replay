@@ -15,7 +15,6 @@ import { parseClaudeCodeTranscript } from "../core/parsers/claude-code.ts";
 import { parseCodexTranscript } from "../core/parsers/codex.ts";
 import type { Finding } from "../core/detect/types.ts";
 import type { Trace } from "../core/types.ts";
-import { addLook, emptyCoverage, lookOf } from "./coverage.ts";
 import { buildEvent, liveVerdict, withEventId } from "./policy.ts";
 import { TickProgress } from "./progress.ts";
 import { scanSessions } from "./scan.ts";
@@ -163,9 +162,8 @@ function readBounded(path: string, byteBudget: number): BoundedRead {
 function parseSession(
 	session: SessionFile,
 	maxBytes: number,
-): { trace: Trace; windowed: boolean; mtimeMs: number; lines: number } {
+): { trace: Trace; windowed: boolean; mtimeMs: number } {
 	let remaining = maxBytes;
-	let lines = 0;
 	let pathsRemaining = 1 + session.subagentPaths.length;
 	let windowed = false;
 	let mtimeMs = session.mtimeMs;
@@ -180,11 +178,10 @@ function parseSession(
 		pathsRemaining -= 1;
 		windowed ||= result.windowed;
 		mtimeMs = Math.max(mtimeMs, result.mtimeMs);
-		for (let at = 0; at < result.text.length; lines++) at = (result.text.indexOf("\n", at) + 1) || result.text.length;
 		return result.text;
 	};
 	if (session.harness === "codex")
-		return { trace: parseCodexTranscript(read(session.path)), windowed, mtimeMs, lines };
+		return { trace: parseCodexTranscript(read(session.path)), windowed, mtimeMs };
 	// Read the smallest components first: each takes only what it needs from an
 	// even share, so the unused remainder flows to the larger ones and a session
 	// whose components fit the ceiling together is parsed whole.
@@ -207,7 +204,6 @@ function parseSession(
 		),
 		windowed,
 		mtimeMs,
-		lines,
 	};
 }
 
@@ -290,7 +286,6 @@ async function tickWithProgress(
 		retentionCapReached: false,
 		acceptedEventIds: [],
 	};
-	const coverage = report.coverage = emptyCoverage();
 	let dirty = false;
 
 	const cutoffMs = nowMs - config.windowMinutes * 60 * 1000;
@@ -301,6 +296,7 @@ async function tickWithProgress(
 	);
 	const sessions = scan.sessions;
 	report.discoveryDiagnostics = scan.diagnostics;
+	if (scan.missingRoots) report.missingRoots = scan.missingRoots;
 	const state = loadState(config.statePath);
 	const sessionsByPath = new Map(sessions.map(session => [session.path, session]));
 	// Missing observations (including parse failures) cannot prove resolution.
@@ -514,7 +510,6 @@ async function tickWithProgress(
 		// unlisted sidechains may be older than the cached mtime.
 		if (!session.incomplete && canSkip(state, session.path, session.mtimeMs)) {
 			report.skippedUnchanged += 1;
-			addLook(coverage, session.harness, "seen"); // any other look keeps a session pending
 			continue;
 		}
 		report.scannedSessions += 1;
@@ -526,19 +521,16 @@ async function tickWithProgress(
 		let trace: Trace;
 		let windowed: boolean;
 		let observedMtimeMs: number;
-		let lines: number;
 		try {
 			const parsed = parseSession(session, config.maxSessionBytes);
 			trace = parsed.trace;
 			windowed = parsed.windowed;
 			observedMtimeMs = parsed.mtimeMs;
-			lines = parsed.lines;
 			if (parsed.windowed) report.windowedSessions += 1;
 		} catch (err) {
 			if (err instanceof TranscriptBudgetError) {
 				observedKeys.set(session.path, undefined);
 				report.skippedOversize += 1;
-				addLook(coverage, session.harness, "unseen");
 				const key = BUDGET_KEY;
 				if (!config.dryRun && resumeRetry(state, session.path, key)) dirty = true;
 				if (!hasAlerted(state, session.path, key)) {
@@ -581,18 +573,12 @@ async function tickWithProgress(
 				continue;
 			}
 			report.parseFailures += 1;
-			addLook(coverage, session.harness, "unseen");
 			console.error(
 				`watchdog: parse failed for ${session.path}: ${String(err)}`,
 			);
 			continue;
 		}
 
-		const look = lookOf(trace, lines);
-		addLook(coverage, session.harness, look);
-		// It is read again every round, but named only when it is new or has changed.
-		if (look === "unseen" && state.sessions[session.path]?.processedMtimeMs !== session.mtimeMs)
-			console.error(`watchdog: no known event in ${session.path}`);
 		const findings = detect(trace);
 		observe(session, trace, findings, windowed);
 		for (const [key, retry] of Object.entries(config.dryRun ? {} : state.sessions[session.path]?.retries ?? {})) {
@@ -666,7 +652,7 @@ async function tickWithProgress(
 				state,
 				session.path,
 				session.mtimeMs,
-				held > 0 || failed > 0 || session.incomplete === true || look !== "seen",
+				held > 0 || failed > 0 || session.incomplete === true,
 				nowMs,
 			) || dirty;
 	}

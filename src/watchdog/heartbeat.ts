@@ -17,6 +17,12 @@ export type Heartbeat = {
 	boot_id: string;
 };
 
+/** Why a finished round is no proof that the watchdog works. Undefined when it is one. */
+export function noBeatBecause(state: string, missingRoots: readonly string[] = []): string | undefined {
+	if (state !== "succeeded") return `the round ended ${state}`;
+	return missingRoots.length > 0 ? `these session folders cannot be listed: ${missingRoots.join(", ")}` : undefined;
+}
+
 /**
  * The state file's name with an ending of its own, in the same folder. It is
  * not configurable, so it can never be the state file, its lock or its stage.
