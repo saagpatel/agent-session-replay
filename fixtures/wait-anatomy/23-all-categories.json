@@ -1,0 +1,86 @@
+{
+  "format": "traceglass-wait/0.1",
+  "origin": "synthetic",
+  "trace_id": "wa-23-all-categories",
+  "window_ns": [
+    0,
+    10000000
+  ],
+  "spans": [
+    {
+      "id": "work",
+      "parent_id": null,
+      "name": "work",
+      "category": "execution",
+      "start_ns": 0,
+      "end_ns": 2000000
+    },
+    {
+      "id": "queue",
+      "parent_id": null,
+      "name": "queue",
+      "category": "queue_wait",
+      "start_ns": 2000000,
+      "end_ns": 4000000
+    },
+    {
+      "id": "tool",
+      "parent_id": null,
+      "name": "tool",
+      "category": "tool_wait",
+      "start_ns": 4000000,
+      "end_ns": 7000000
+    },
+    {
+      "id": "call",
+      "parent_id": null,
+      "name": "call",
+      "category": "nested_call",
+      "start_ns": 7000000,
+      "end_ns": 10000000
+    }
+  ],
+  "declared_gaps": [],
+  "description": "All four categories appear on the path.",
+  "expected": {
+    "critical_path": [
+      {
+        "span_id": "work",
+        "bucket": "useful_execution",
+        "start_ns": 0,
+        "end_ns": 2000000
+      },
+      {
+        "span_id": "queue",
+        "bucket": "waiting_queue",
+        "start_ns": 2000000,
+        "end_ns": 4000000
+      },
+      {
+        "span_id": "tool",
+        "bucket": "waiting_tool",
+        "start_ns": 4000000,
+        "end_ns": 7000000
+      },
+      {
+        "span_id": "call",
+        "bucket": "waiting_nested",
+        "start_ns": 7000000,
+        "end_ns": 10000000
+      }
+    ],
+    "totals_ns": {
+      "useful_execution": 2000000,
+      "waiting_tool": 3000000,
+      "waiting_queue": 2000000,
+      "waiting_nested": 3000000,
+      "unattributed": 0
+    },
+    "path_span_ids": [
+      "work",
+      "queue",
+      "tool",
+      "call"
+    ]
+  }
+}

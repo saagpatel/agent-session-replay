@@ -1,0 +1,353 @@
+{
+  "format": "traceglass-wait/0.1",
+  "origin": "synthetic",
+  "trace_id": "wa-17-wide-concurrency",
+  "window_ns": [
+    0,
+    10000000
+  ],
+  "spans": [
+    {
+      "id": "winner",
+      "parent_id": null,
+      "name": "winner",
+      "category": "execution",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "decoy00",
+      "parent_id": null,
+      "name": "decoy00",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy01",
+      "parent_id": null,
+      "name": "decoy01",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy02",
+      "parent_id": null,
+      "name": "decoy02",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy03",
+      "parent_id": null,
+      "name": "decoy03",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy04",
+      "parent_id": null,
+      "name": "decoy04",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy05",
+      "parent_id": null,
+      "name": "decoy05",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy06",
+      "parent_id": null,
+      "name": "decoy06",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy07",
+      "parent_id": null,
+      "name": "decoy07",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy08",
+      "parent_id": null,
+      "name": "decoy08",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy09",
+      "parent_id": null,
+      "name": "decoy09",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy10",
+      "parent_id": null,
+      "name": "decoy10",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy11",
+      "parent_id": null,
+      "name": "decoy11",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy12",
+      "parent_id": null,
+      "name": "decoy12",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy13",
+      "parent_id": null,
+      "name": "decoy13",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy14",
+      "parent_id": null,
+      "name": "decoy14",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy15",
+      "parent_id": null,
+      "name": "decoy15",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy16",
+      "parent_id": null,
+      "name": "decoy16",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy17",
+      "parent_id": null,
+      "name": "decoy17",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy18",
+      "parent_id": null,
+      "name": "decoy18",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy19",
+      "parent_id": null,
+      "name": "decoy19",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy20",
+      "parent_id": null,
+      "name": "decoy20",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy21",
+      "parent_id": null,
+      "name": "decoy21",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy22",
+      "parent_id": null,
+      "name": "decoy22",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy23",
+      "parent_id": null,
+      "name": "decoy23",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy24",
+      "parent_id": null,
+      "name": "decoy24",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy25",
+      "parent_id": null,
+      "name": "decoy25",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy26",
+      "parent_id": null,
+      "name": "decoy26",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy27",
+      "parent_id": null,
+      "name": "decoy27",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy28",
+      "parent_id": null,
+      "name": "decoy28",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy29",
+      "parent_id": null,
+      "name": "decoy29",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy30",
+      "parent_id": null,
+      "name": "decoy30",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy31",
+      "parent_id": null,
+      "name": "decoy31",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy32",
+      "parent_id": null,
+      "name": "decoy32",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy33",
+      "parent_id": null,
+      "name": "decoy33",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy34",
+      "parent_id": null,
+      "name": "decoy34",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy35",
+      "parent_id": null,
+      "name": "decoy35",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy36",
+      "parent_id": null,
+      "name": "decoy36",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy37",
+      "parent_id": null,
+      "name": "decoy37",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    },
+    {
+      "id": "decoy38",
+      "parent_id": null,
+      "name": "decoy38",
+      "category": "execution",
+      "start_ns": 1000000,
+      "end_ns": 9000000
+    }
+  ],
+  "declared_gaps": [],
+  "description": "Forty concurrent spans with one straggler.",
+  "expected": {
+    "critical_path": [
+      {
+        "span_id": "winner",
+        "bucket": "useful_execution",
+        "start_ns": 0,
+        "end_ns": 10000000
+      }
+    ],
+    "totals_ns": {
+      "useful_execution": 10000000,
+      "waiting_tool": 0,
+      "waiting_queue": 0,
+      "waiting_nested": 0,
+      "unattributed": 0
+    },
+    "path_span_ids": [
+      "winner"
+    ]
+  }
+}
