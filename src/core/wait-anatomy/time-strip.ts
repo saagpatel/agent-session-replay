@@ -133,7 +133,7 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 		if (event.kind === "end") { add(ends, context, ms); continue; }
 		add(inputs, context, ms);
 		add(marks, context, ms);
-		if (event.kind === "prompt" && context === null && Number.isFinite(ms)) prompts.push(ms);
+		if (event.kind === "prompt" && Number.isFinite(ms)) prompts.push(ms);
 	}
 	// Model outputs: a message, and a tool or helper call (the model's own output, so model time ends at its start).
 	const outputs = steps.filter((step) => step.kind === "llm" || step.kind === "tool_call" || step.kind === "agent");
@@ -147,26 +147,22 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 	for (const list of [prompts, mainOutputs, ...marks.values(), ...inputs.values(), ...ends.values()]) list.sort((a, b) => a - b);
 
 	const spans: Span[] = [...kept.values()];
-	const worked = new Set<string>();
 	for (const step of outputs) {
 		const at = Date.parse(step.started_at);
 		const context = step.subagent_id ?? null;
-		if (worked.has(`${context}|${at}`)) continue;
-		worked.add(`${context}|${at}`);
-		let before = lastBefore(marks.get(context) ?? [], at);
+		const before = lastBefore(marks.get(context) ?? [], at);
 		const agent = context === null ? undefined : spawnedBy.get(context);
-		if (before === undefined && agent) before = Number(agent.start_ns / NS_PER_MS) + earliestMs;
 		const input = lastAtOrBefore(inputs.get(context) ?? [], at);
 		const end = lastBefore(ends.get(context) ?? [], at);
 		// No work reaches back over a quiet stretch: an output at the very moment of an input, or
 		// after a recorded turn end with no input since, is not model work.
-		if (before === undefined || !(before < at) || (input !== undefined && input >= at) || (end !== undefined && (input === undefined || input <= end))) continue;
+		if (before === undefined || (input !== undefined && input >= at) || (end !== undefined && (input === undefined || input <= end))) continue;
 		let start = offset(before);
 		const finish = offset(at);
 		let parent: string | null = null;
 		// Inside its helper's span when it fits there; a helper that outlived its own
 		// span (a background agent) stays at top level, as in the export.
-		if (agent && finish >= agent.start_ns && finish <= agent.end_ns) { parent = agent.id; if (start < agent.start_ns) start = agent.start_ns; }
+		if (agent && finish >= agent.start_ns && finish <= agent.end_ns) { parent = agent.id; }
 		if (start >= finish) continue;
 		spans.push({ id: `work:${step.step_id}`, parent_id: parent, name: "working", category: "execution", start_ns: start, end_ns: finish });
 	}
@@ -174,16 +170,15 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 	// Waiting on you: from the last recorded turn end before a prompt, if the agent did nothing
 	// and no other prompt came in between.
 	const declared_gaps: WaitTrace["declared_gaps"] = [];
-	const windowEnd = BigInt(waitTrace.window_ns[1]);
 	prompts.forEach((prompt, index) => {
 		const end = lastBefore(ends.get(null) ?? [], prompt);
 		if (end === undefined || prompt === prompts[index - 1] || (lastBefore(prompts, prompt) ?? -Infinity) >= end || (lastBefore(mainOutputs, prompt) ?? -Infinity) > end) return;
-		if (end >= earliestMs && offset(prompt) <= windowEnd) declared_gaps.push({ id: `wait-${index}`, start_ns: offset(end), end_ns: offset(prompt), reason: "waiting on you" });
+		declared_gaps.push({ id: `wait-${index}`, start_ns: offset(end), end_ns: offset(prompt), reason: "waiting on you" });
 	});
 
 	let analysis: Analysis;
 	try {
-		analysis = analyze({ origin: waitTrace.origin, trace_id: waitTrace.trace_id, window_ns: [BigInt(waitTrace.window_ns[0]), windowEnd], spans, declared_gaps, notes: [] });
+		analysis = analyze({ origin: waitTrace.origin, trace_id: waitTrace.trace_id, window_ns: [BigInt(waitTrace.window_ns[0]), BigInt(waitTrace.window_ns[1])], spans, declared_gaps, notes: [] });
 	} catch (error) { return cannot(error, notes); }
 
 	const modeAt = modeLookup(trace);

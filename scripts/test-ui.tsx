@@ -390,6 +390,8 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	// A block under 12 percent has no name in the bar but keeps its legend row and time.
 	assert.match(html, /time-strip__name">unexplained<\/span><span class="time-strip__time">5\.0 s</);
 	assert.doesNotMatch(html, /seg-text">unexplained</);
+	assert.doesNotMatch(html, /seg-text">working</, "6 percent is under the 12 percent that gets a name");
+	assert.match(html, /seg-text">waiting on you</);
 	// Step ids are for the command line. The screen says it in words, or not at all.
 	const events = readFileSync("fixtures/time-strip-session.jsonl", "utf8").trim().split("\n").map((line) => JSON.parse(line));
 	const orphan = events.find((event) => event.type === "assistant");

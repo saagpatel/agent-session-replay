@@ -291,15 +291,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	let modeSeq = 0;
 	const turns: NonNullable<Trace["turn_events"]> = [];
 	const permissionMarks: Array<{ at: string; mode: string | null }> = [];
-	// A turn that starts with no user message of its own is an input too (closed at its end).
-	let turnStart: string | undefined;
-	let prompted = false;
 	let first = Infinity, last = -Infinity;
-	const closeTurn = (at?: string) => {
-		if (turnStart && !prompted) turns.push({ at: turnStart, kind: "input" });
-		if (at) turns.push({ at, kind: "end" });
-		turnStart = undefined; prompted = false;
-	};
 
 	const mergeOutput = (
 		callId: string,
@@ -535,7 +527,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 
 		if (etype === "event_msg") {
 			// The person's own message; injected context arrives as response_item messages.
-			if (ptype === "user_message") { turns.push({ at: ts, kind: "prompt" }); prompted = true; }
+			if (ptype === "user_message") turns.push({ at: ts, kind: "prompt" });
             if (!ptype || ptype === "item_completed") unsupportedRecords++;
 			if (ptype === "token_count") {
 				const usage = asObj(asObj(p["info"])["total_token_usage"]);
@@ -559,26 +551,24 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 			} else if (ptype === "context_compacted") {
 				steps.push(compactionStep(`compact${idx}`, ts));
 			} else if (ptype === "task_started") {
-				closeTurn();
-				turnStart = ts;
+				turns.push({ at: ts, kind: "input" });
 				// A new turn reopens the run: an earlier turn's completion or abort
 				// no longer describes it.
 				outStatus = undefined;
 				outSummary = undefined;
 			} else if (ptype === "task_complete") {
-				closeTurn(ts);
+				turns.push({ at: ts, kind: "end" });
 				outStatus = "completed";
 				const last = str(p["last_agent_message"]);
 				if (last) outSummary = last;
 			} else if (ptype === "turn_aborted") {
-				closeTurn(ts);
+				turns.push({ at: ts, kind: "end" });
 				outStatus = "aborted";
 				outSummary = undefined;
 			}
 		}
 	});
 
-	closeTurn();
 	const run: Run = {
 		run_id: runId,
 		harness: {

@@ -6,7 +6,7 @@ import { parseTranscript } from "../parse.ts";
 import { isHumanPrompt } from "../parsers/claude-code.ts";
 import { modeChanges } from "../parsers/times.ts";
 import { ATTR, type Step, type Trace } from "../types.ts";
-import { BLOCKS, buildTimeStrip, fmtSpan, measureSession } from "./time-strip.ts";
+import { BLOCKS, buildTimeStrip, fmtShare, fmtSpan, measureSession } from "./time-strip.ts";
 
 const sessionText = readFileSync("fixtures/time-strip-session.jsonl", "utf8");
 type Strip = ReturnType<typeof buildTimeStrip>;
@@ -63,6 +63,9 @@ test("a session with no measurable time says so", () => {
 const SESSIONS: Array<[string, object[], Partial<typeof ZERO>]> = [
 	["a wait starts at the end of a turn and ends at the next prompt", [say(0), reply(10, END), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
 	["two prompts in a row are no wait", [say(0), say(60), reply(65, END)], { working: 5_000, unexplained: 60_000 }],
+	["a second prompt after a turn end is no second wait", [say(0), reply(10, END), say(70), say(130), reply(135, END)], { working: 15_000, waiting_you: 60_000, unexplained: 60_000 }],
+	["a model message after the end, with no input, spoils the wait", [say(0), reply(10, END), reply(50, "tool_use"), say(70), reply(75, END)], { working: 15_000, unexplained: 60_000 }],
+	["a helper's activity does not spoil the wait, and keeps its own time", [say(0), reply(10, END), say(20, "x", side), reply(30, END, undefined, side), say(70), reply(75, END)], { working: 15_000, helpers: 10_000, waiting_you: 50_000 }],
 	["a message typed in the middle of a turn is no wait", [say(0), reply(2, "tool_use"), say(30), reply(35, END)], { working: 7_000, unexplained: 28_000 }],
 	["a tool without a result does not become a wait", [say(0), call(2, "b"), say(50), reply(55, END)], { working: 7_000, unexplained: 48_000 }],
 	["an interrupt starts the wait at the interrupt", [say(0, "go", { permissionMode: "default" }), call(2, "b"), back(20, "b"), say(21, "[Request interrupted by user for tool use]"), say(100), reply(105, END)], { working: 7_000, tool_or_permission: 18_000, unexplained: 1_000, waiting_you: 79_000 }],
@@ -72,6 +75,9 @@ const SESSIONS: Array<[string, object[], Partial<typeof ZERO>]> = [
 	["a model message with no input before it is no work", [say(0), reply(10, END), reply(3600, END)], { working: 10_000, unexplained: 3_590_000 }],
 	["a background notice leaves the quiet before it unexplained", [say(0), reply(10, END), say(3600, "<task-notification>x</task-notification>", { origin: { kind: "task-notification" } }), reply(3605, END)], { working: 15_000, unexplained: 3_590_000 }],
 	["local commands neither reset nor split a wait", [say(0), reply(10, END), say(70, "<command-name>/model</command-name>"), say(71, "<local-command-stdout>ok</local-command-stdout>"), say(100, "<bash-input>ls</bash-input>"), say(101, "<bash-stdout>x</bash-stdout>"), say(130), reply(135, END)], { working: 15_000, waiting_you: 120_000 }],
+	["a local shell line or a reminder is no input that starts work", [say(0), reply(10, END), say(1000, "<bash-input>ls</bash-input>"), say(2000, "<system-reminder>x</system-reminder>", { isMeta: true }), reply(3600, END)], { working: 10_000, unexplained: 3_590_000 }],
+	["the turn ends with the last line of a message", [say(0), line(10, "assistant", { message: { role: "assistant", id: "M", content: [{ type: "thinking", thinking: "x" }], stop_reason: END } }), line(12, "assistant", { message: { role: "assistant", id: "M", content: [{ type: "text", text: "ok" }], stop_reason: END } }), say(70), reply(75, END)], { working: 17_000, waiting_you: 58_000 }],
+	["a tool with no time of its own is left out", [say(0, "go", { permissionMode: "default" }), reply(10, "tool_use"), call(null as unknown as number, "b"), back(20, "b"), reply(21, END)], { working: 11_000, unexplained: 10_000 }],
 	["a standalone permission-mode event sets the mode", [say(0), line(1, "permission-mode", { permissionMode: "bypassPermissions" }), call(2, "b"), back(12, "b"), reply(13, END)], { working: 3_000, tools: 10_000 }],
 	["a helper's mode does not leak into the main thread", [say(0, "go", { permissionMode: "default" }), say(1, "x", { ...side, permissionMode: "bypassPermissions" }), call(2, "b"), back(12, "b"), reply(13, END)], { working: 3_000, tool_or_permission: 10_000 }],
 	["a helper continued later is not running in between", [say(0, "go", { permissionMode: "bypassPermissions" }), call(2, "ag", "Agent"), say(3, "do it", side), reply(8, END, undefined, side), back(10, "ag", { toolUseResult: { agentId: "a1", status: "completed" } }), reply(11, END), say(510, "more", side), reply(520, END, undefined, side)], { working: 3_000, helpers: 18_000, unexplained: 499_000 }],
@@ -83,7 +89,9 @@ for (const reason of ["end_turn", "stop_sequence", "max_tokens", "refusal", "too
 for (const [name, events, want] of SESSIONS) test(name, () => expectBlocks(strip(...events), want, name));
 
 test("a reply without a time is named in the note, and a tie names both blocks", () => {
+	assert.deepEqual(strip(say(0), line(null, "permission-mode", { permissionMode: "plan" }), reply(10, END)).caveats, [], "only model, tool and agent steps are counted");
 	assert.match(strip(say(0), reply(10, END), say(70), reply(null, END)).caveats.join(" "), /1 step without a time of its own is left out/);
+	assert.match(strip(say(0), reply(10, "tool_use"), call(null as unknown as number, "b"), back(20, "b"), reply(21, END)).caveats.join(" "), /2 steps without a time of their own are left out/);
 	assert.equal(strip(say(0), reply(10, END), say(20), reply(20, END)).sentence, "Longest blocks, tied: working and waiting on you, 10 s each");
 });
 
@@ -122,6 +130,10 @@ test("Codex: every block, model time before a call, and a policy change between 
 	expectBlocks(codex(msg(1, "task_started"), said(5), msg(6, "task_complete")), { working: 4_000, unexplained: 2_000 }, "a turn with no user message still starts from its start");
 });
 
+test("Codex: an aborted turn ends a wait's start, like a completed one", () => {
+	expectBlocks(codex(msg(1, "user_message"), said(5), msg(6, "turn_aborted"), msg(66, "user_message"), said(70)), { working: 8_000, waiting_you: 60_000, unexplained: 2_000 }, "aborted");
+});
+
 test("Codex: a last line before the final prompt, or with no readable time, keeps the strip", () => {
 	for (const last of [2, "not a time"]) {
 		expectBlocks(codex(msg(1, "user_message"), said(5), msg(6, "task_complete"), msg(66, "user_message"), msg(last, "token_count")), { working: 4_000, waiting_you: 60_000, unexplained: 2_000 }, `last line ${last}`);
@@ -143,7 +155,15 @@ const call10 = (marks: Trace["permission_marks"]): Trace => ({
 test("a mode mark with an impossible time is ignored and the rest still count", () => {
 	const marks = [{ at: T(0), mode: "default" }, { at: "garbage", mode: "plan" }, { at: T(1), mode: "bypassPermissions" }];
 	assert.equal(ms(buildTimeStrip(call10(marks))).tools, 10_000);
+	assert.equal(ms(buildTimeStrip(call10([marks[2]!, marks[0]!]))).tools, 10_000, "marks given out of order");
 	assert.equal(ms(buildTimeStrip(call10([...marks.slice(0, 2), { at: T(1), mode: null }]))).tool_or_permission, 10_000, "mode unknown");
+});
+
+test("moments with an impossible time are ignored; shares round the same way everywhere", () => {
+	const trace: Trace = { plumbline_version: "1", run: { run_id: "r", harness: { name: "h" }, started_at: T(0), ended_at: T(30) }, steps: [], turn_events: [
+		{ at: T(0), kind: "prompt" }, { at: T(5), kind: "end" }, { at: "garbage", kind: "end" }, { at: T(20), kind: "end" }, { at: T(30), kind: "prompt" }] };
+	expectBlocks(buildTimeStrip(trace), { waiting_you: 10_000, unexplained: 20_000 }, "garbage times");
+	assert.deepEqual([0, 0.0004, 0.5].map(fmtShare), ["0%", "<0.1%", "50.0%"]);
 });
 
 test("mode changes count by their time, also when the file is out of order", () => {
