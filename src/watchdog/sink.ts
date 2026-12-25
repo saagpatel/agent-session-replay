@@ -1,8 +1,8 @@
 /**
  * Alert sink: invoke the daemonless local notification adapter.
  *
- * Never throws. The adapter owns durable attempt identity and never retries an
- * OS attempt; only a transient transport/receipt failure merits a replay.
+ * Never throws. The adapter owns durable attempt identity and never repeats an
+ * OS attempt by itself; it may do so when the same event is offered again.
  */
 
 import { spawn } from "node:child_process";
@@ -15,6 +15,8 @@ export interface PostResult {
 	status?: number;
 	state?: string;
 	eventId?: string;
+	/** The adapter only repeated an answer it had stored before this request, and tried nothing. */
+	stored?: boolean;
 	error?: string;
 }
 
@@ -31,6 +33,15 @@ const TERMINAL_STATES: ReadonlySet<string> = new Set([
 ]);
 export const DEFAULT_SINK_TIMEOUT_MS = 30_000;
 const KILL_GRACE_MS = 2_000;
+
+/**
+ * "failed": the adapter stored that nothing was shown. "unknown": it cannot tell.
+ * Only a receipt for this very event counts; everything else has its own handling.
+ */
+export function undelivered(result: PostResult): "failed" | "unknown" | undefined {
+	if (result.status !== 0 || result.eventId === undefined) return undefined;
+	return result.state === "failed" || result.state === "unknown" ? result.state : undefined;
+}
 
 export function isTerminalFailure(result: PostResult): boolean {
 	return (result.status === 0 && result.eventId !== undefined &&
@@ -58,6 +69,7 @@ async function adapterRequest(
 ): Promise<PostResult> {
 	try {
 		return await new Promise<PostResult>((resolve) => {
+			const askedMs = Date.now();
 			let settled = false;
 			let timedOut = false;
 			let stdout = "";
@@ -131,7 +143,10 @@ async function adapterRequest(
 					typeof id === "string" && id.trim().length > 0 &&
 					(eventId === undefined || id === eventId)) {
 					const ok = HANDLED_STATES.has(state);
-					finish({ ok, status: code, state, eventId: id,
+					// The adapter dates each attempt in seconds since 1970, on this same clock.
+					const updated = receipt["updated_at"];
+					const stored = !ok && typeof updated === "number" && updated * 1000 < askedMs;
+					finish({ ok, status: code, state, eventId: id, ...(stored ? { stored } : {}),
 						...(ok || (payload === undefined && state === "not_found") ? {} : {
 							error: "local adapter receipt did not confirm a handled stable_event_id",
 						}),

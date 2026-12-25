@@ -13,6 +13,24 @@ import type { Finding } from "../core/detect/types.ts";
 import { contentEventId, eventIdFor } from "./policy.ts";
 import type { NotificationEvent } from "./types.ts";
 
+/**
+ * When an alert that the adapter could not deliver is offered again. Written before the first offer.
+ * An alert without it comes from an older version and is never offered on its own account.
+ */
+export interface AlertRetry {
+	/** Offers that did not deliver the alert. */
+	attempts: number;
+	nextMs: number;
+	/** An answer was "unknown": the alert may have been shown. */
+	unknown: boolean;
+	/** Offers on which the adapter tried nothing, for example in quiet hours. Left out while zero. */
+	untried?: number;
+	/** The finding was gone at the last look. Left out while it stands. */
+	gone?: boolean;
+	/** When the alert was first offered. Without it no worse finding takes the alert's place. */
+	sinceMs?: number;
+}
+
 interface SessionAlerts {
 	findings: string[];
 	updatedMs: number;
@@ -22,6 +40,8 @@ interface SessionAlerts {
 	pending?: boolean;
 	/** Exact JSON sent for unacknowledged findings, keyed by finding + severity. */
 	pendingPayloads?: Record<string, string>;
+	/** Only for keys in pendingPayloads. */
+	retries?: Record<string, AlertRetry>;
 }
 
 export interface WatchdogState {
@@ -29,6 +49,14 @@ export interface WatchdogState {
 }
 
 export const STATE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** Longer than the ten minutes in which the adapter only repeats its stored answer. */
+export const FIRST_RETRY_PAUSE_MS = 15 * 60 * 1000;
+/** Pauses of 15, 30, 60, 120 and 240 minutes: almost eight hours. */
+export const MAX_RETRIES = 5;
+/** Pause after an offer on which the adapter tried nothing. A day of these, then they count like others. */
+export const UNTRIED_PAUSE_MS = 30 * 60 * 1000;
+export const MAX_UNTRIED = 48;
+const LONGEST_RETRY_PAUSE_MS = FIRST_RETRY_PAUSE_MS * 2 ** (MAX_RETRIES - 1);
 export const MAX_PENDING_PAYLOAD_BYTES = 16 * 1024;
 export const MAX_RETAINED_PAYLOAD_BYTES = 1024 * 1024;
 
@@ -65,6 +93,22 @@ function validPayload(sessionPath: string, key: string, payload: unknown): paylo
 	}
 }
 
+/** A damaged entry is left out, and its alert then counts as one of an older version: no retries. */
+function parseRetries(value: unknown, payloads: Record<string, unknown>): Record<string, AlertRetry> {
+	return Object.fromEntries(Object.entries(isRecord(value) ? value : {}).flatMap(([key, retry]) =>
+		Object.hasOwn(payloads, key) && isRecord(retry) && isFiniteNonNegative(retry.attempts) &&
+			isFiniteNonNegative(retry.nextMs) && typeof retry.unknown === "boolean" &&
+			(retry.untried === undefined || isFiniteNonNegative(retry.untried)) &&
+			(retry.gone === undefined || typeof retry.gone === "boolean") &&
+			(retry.sinceMs === undefined || isFiniteNonNegative(retry.sinceMs))
+			? [[key, {
+				attempts: retry.attempts, nextMs: retry.nextMs, unknown: retry.unknown,
+				...(retry.untried === undefined ? {} : { untried: retry.untried }),
+				...(retry.gone === undefined ? {} : { gone: retry.gone }),
+				...(retry.sinceMs === undefined ? {} : { sinceMs: retry.sinceMs }),
+			}]] : []));
+}
+
 function parseSessionAlerts(sessionPath: string, value: unknown): SessionAlerts | null {
 	if (!isRecord(value)) return null;
 	if (
@@ -90,6 +134,7 @@ function parseSessionAlerts(sessionPath: string, value: unknown): SessionAlerts 
 		// so a recurrence replays the same bytes under the same event ID.
 	}
 
+	const retries = parseRetries(value.retries, value.pendingPayloads ?? {});
 	return {
 		findings: [...value.findings],
 		updatedMs: value.updatedMs,
@@ -100,6 +145,7 @@ function parseSessionAlerts(sessionPath: string, value: unknown): SessionAlerts 
 		...(value.pendingPayloads === undefined ? {} : {
 			pendingPayloads: Object.fromEntries(Object.entries(value.pendingPayloads)) as Record<string, string>,
 		}),
+		...(Object.keys(retries).length === 0 ? {} : { retries }),
 	};
 }
 
@@ -258,6 +304,74 @@ export function dropPendingPayload(state: WatchdogState, sessionPath: string, ke
 		delete entry.pendingPayloads[key];
 		if (Object.keys(entry.pendingPayloads).length === 0) delete entry.pendingPayloads;
 	}
+	dropRetry(state, sessionPath, key);
+}
+
+/**
+ * Plan the next offer of a retained alert. "failed" showed nothing, so it gets MAX_RETRIES with
+ * doubling pauses. "unknown" may have been shown, so a second "unknown" ends it.
+ * An answer that the adapter only repeated from its store (`stored`) uses up no offer.
+ * Returns undefined when no offer is left, or when an older version made the first one.
+ */
+export function planRetry(
+	state: WatchdogState, sessionPath: string, key: string, outcome: "failed" | "unknown", nowMs: number,
+	stored = false,
+): AlertRetry | undefined {
+	const entry = state.sessions[sessionPath];
+	const last = entry?.retries?.[key];
+	if (!last) return undefined;
+	const untried = last.untried ?? 0;
+	const since = last.sinceMs === undefined ? {} : { sinceMs: last.sinceMs };
+	if (stored && untried < MAX_UNTRIED) {
+		const waiting = { attempts: last.attempts, nextMs: nowMs + UNTRIED_PAUSE_MS, unknown: outcome === "unknown" || last.unknown, untried: untried + 1, ...since };
+		entry.retries = { ...entry.retries, [key]: waiting };
+		return waiting;
+	}
+	const attempts = last.attempts + 1;
+	if (attempts > MAX_RETRIES || (outcome === "unknown" && last.unknown)) return undefined;
+	const retry = {
+		attempts,
+		nextMs: nowMs + FIRST_RETRY_PAUSE_MS * 2 ** (attempts - 1),
+		// Once in doubt, always in doubt: a later "failed" does not undo a banner that may have been seen.
+		unknown: outcome === "unknown" || last.unknown,
+		...(untried === 0 ? {} : { untried }),
+		...since,
+	};
+	entry.retries = { ...entry.retries, [key]: retry };
+	return retry;
+}
+
+/**
+ * The finding is gone, so nothing is offered on its account. The alert stays for a late receipt. If the
+ * finding returns, the same event starts a new plan, but not before the pause that was running, and one
+ * unknown answer still counts.
+ */
+export function cancelRetry(state: WatchdogState, sessionPath: string, key: string): void {
+	const retry = state.sessions[sessionPath]?.retries?.[key];
+	if (retry) retry.gone = true;
+}
+
+/** The finding is there again: the same event gets a new plan. */
+export function resumeRetry(state: WatchdogState, sessionPath: string, key: string): boolean {
+	const retry = state.sessions[sessionPath]?.retries?.[key];
+	if (!retry?.gone) return false;
+	delete retry.gone;
+	retry.attempts = 0;
+	return true;
+}
+
+/** Forget the plan but keep the alert: the weekly lookup settles it. */
+export function dropRetry(state: WatchdogState, sessionPath: string, key: string): void {
+	const entry = state.sessions[sessionPath];
+	if (!entry?.retries) return;
+	delete entry.retries[key];
+	if (Object.keys(entry.retries).length === 0) delete entry.retries;
+}
+
+/** True while an undelivered alert has to wait. A date beyond the longest pause means the clock was set back. */
+export function retryWaits(state: WatchdogState, sessionPath: string, key: string, nowMs: number): boolean {
+	const pause = (state.sessions[sessionPath]?.retries?.[key]?.nextMs ?? 0) - nowMs;
+	return pause > 0 && pause <= LONGEST_RETRY_PAUSE_MS;
 }
 
 export function retainedPayloadStats(state: WatchdogState): {
@@ -289,6 +403,7 @@ export function retainPendingPayload(
 	if (pendingPayloadFor(state, sessionPath, key) !== undefined) return true;
 	const entry = state.sessions[sessionPath] ?? { findings: [], updatedMs: nowMs };
 	entry.pendingPayloads = { ...entry.pendingPayloads, [key]: payload };
+	entry.retries = { ...entry.retries, [key]: { attempts: 0, nextMs: 0, unknown: false, sinceMs: nowMs } };
 	entry.pending = true;
 	entry.updatedMs = nowMs;
 	state.sessions[sessionPath] = entry;
