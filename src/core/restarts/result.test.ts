@@ -59,7 +59,7 @@ test("a file with anything off in it is refused as a whole", () => {
 		["lamps no list", (r) => { r.lamps = { length: 1 }; }], ["no lamps", (r) => { r.lamps = []; }], ["a lamp that is none", (r) => { r.lamps[1] = null; }],
 		["half a step", (r) => { r.lamps[0].step = 0.5; }], ["a step below zero", (r) => { r.lamps[0].step = -1; }], ["one step twice", (r) => { r.lamps[1].step = 1; }], ["steps out of order", (r) => { r.lamps.reverse(); }],
 		["an unknown tool", (r) => { r.lamps[0].tool = "<b>"; }], ["tries no list", (r) => { r.lamps[0].tries = "GG"; }], ["a try that is none", (r) => { r.lamps[0].tries[0] = null; }],
-		["passed as text", (r) => { r.lamps[1].tries[0].passed = "no"; }], ["time below zero", (r) => { r.lamps[0].tries[0].seconds = -1; }], ["half a turn", (r) => { r.lamps[0].tries[0].turns = 1.5; }],
+		["passed as a number", (r) => { r.lamps[1].tries[0].passed = 0; }], ["passed as text", (r) => { r.lamps[1].tries[0].passed = "no"; }], ["time below zero", (r) => { r.lamps[0].tries[0].seconds = -1; }], ["half a turn", (r) => { r.lamps[0].tries[0].turns = 1.5; }],
 		["a price as text", (r) => { r.lamps[0].tries[0].cost_usd = "1"; }], ["trouble that is no text", (r) => { r.lamps[0].tries[0].trouble = {}; }], ["a failed try that was kept", (r) => { r.lamps[1].tries[0].kept = "x"; }], ["kept as a number", (r) => { r.lamps[0].tries[0].kept = 1; }],
 		["other passes", (r) => { r.lamps[0].passes = 2; }], ["another color", (r) => { r.lamps[1].green = true; }],
 		["a call that is no text", (r) => { r.lamps[0].tool_use_id = 1; }], ["one call twice", (r) => { r.lamps[0].tool_use_id = r.lamps[1].tool_use_id = "toolu_1"; }],

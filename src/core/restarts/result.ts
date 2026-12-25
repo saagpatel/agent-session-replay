@@ -24,7 +24,7 @@ export interface RestartResult { session: string; made: string; lamps: Lamp[] }
 
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const isAmount = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0;
-const isTime = (value: unknown): value is string => isText(value) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value.replace("Z", ".000Z");
+const isTime = (value: unknown): value is string => isText(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value.replace("Z", ".000Z");
 const isTry = (raw: unknown): raw is { passed: boolean; trouble: string | null } => isObject(raw) && typeof raw.passed === "boolean" && isAmount(raw.seconds)
 	&& (raw.turns === null || isCount(raw.turns)) && (raw.cost_usd === null || isAmount(raw.cost_usd))
 	&& (raw.trouble === null || typeof raw.trouble === "string") && (raw.kept === null || (raw.passed && isText(raw.kept)));

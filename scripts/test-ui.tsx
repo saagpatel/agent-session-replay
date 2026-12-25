@@ -133,7 +133,8 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	assert.match(draw(open(file([], { format: "sank/2" })).restarts), /landed__problem">This restart result has another version/);
 	const good = file([lamp(1, "Write", "G")]);
 	assert.equal(open(good, good).restarts, "Two results at once. Open one of them.");
-	assert.deepEqual(Object.keys(openResults([{ kind: "agent-session-replay-landed", text: "{}" }, { kind: "sank", text: good }], { trace, edits: new Map() })), ["landed", "restarts"], "one of each kind fits");
+	const both = openResults([{ kind: "agent-session-replay-landed", text: "{}" }, { kind: "sank", text: good }], { trace, edits: new Map() });
+	assert.deepEqual([typeof both.landed, typeof both.restarts], ["string", "object"], "one of each kind fits");
 	assert.match(readFileSync("src/ui/App.tsx", "utf8"), /<RestartLamps restarts=\{loaded\.beside\.restarts\} onSelect=\{selectStep\}/);
 }
 
