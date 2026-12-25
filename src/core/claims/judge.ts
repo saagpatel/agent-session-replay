@@ -41,7 +41,7 @@ function judgeLast(claim: Claim, acts: readonly Act[], began: string | null, run
 	const changes = since(last).filter(matters), edits = acts.filter((a) => near(a) !== "none");
 	// Only the main agent's run, in the one folder where the work was, can make a report untrue. Any other may be a comparison.
 	const isWork = !last.helper && !!last.folder && (last.folder === began || edits.some((a) => isInside(a.edit!.path, last.folder)))
-		&& runs.every((r) => r.folder === last.folder) && edits.every((a) => isInside(a.edit!.path, last.folder) || isUnder(last.folder!, a.edit!.path));
+		&& runs.every((r) => r.folder === last.folder) && edits.every((a) => isInside(a.edit!.path, last.folder));
 	if (run.result === "fail") {
 		if (changes.length) return ["unclear", "changed-after-fail", last, changes.at(-1)];
 		// A good result, or a run whose result is open, on the same files. A background run ends after everything else.
