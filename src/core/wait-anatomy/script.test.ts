@@ -43,6 +43,17 @@ test("the script reads the helper files next to a session, even when they are la
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a session that cannot be measured says why", () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "wait-odd-")));
+	try {
+		const row = (second: number, type: string, content: object[]) => JSON.stringify({ type, sessionId: "s", uuid: `e${second}`, timestamp: new Date(Date.UTC(2026, 0, 1, 10, 0, second)).toISOString(), message: { role: type, id: `m${second}`, content } });
+		writeFileSync(join(dir, "s.jsonl"), [row(0, "assistant", [{ type: "tool_use", id: " ", name: "Bash", input: {} }]), row(5, "user", [{ type: "tool_result", tool_use_id: " ", content: "ok" }])].join("\n"));
+		const run = script(join(dir, "s.jsonl"), join(dir, "out"));
+		assert.deepEqual([run.status, run.stdout.split("\n").slice(0, 2)], [0, ["This session's time cannot be measured.", "Note: empty span id or name"]]);
+		assert.equal(existsSync(join(dir, "out")), false);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a run that cannot write both files leaves neither, and keeps the earlier one", () => {
 	const out = realpathSync(mkdtempSync(join(tmpdir(), "wait-pair-")));
 	try {

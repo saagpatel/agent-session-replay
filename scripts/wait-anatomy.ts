@@ -24,7 +24,10 @@ const [main, ...helpers] = mainFirst([readFileSync(args[0], "utf8"), ...readSide
 const { trace } = parseTranscript(main!.text, helpers.map((file) => file.text));
 const { strip, analysis, path } = measureSession(trace);
 console.log(strip.sentence);
-if (!strip.measurable || !analysis) process.exit(0);
+if (!strip.measurable || !analysis) {
+	for (const note of strip.notes) console.log(`Note: ${note}`);
+	process.exit(0);
+}
 for (const block of strip.blocks) console.log(`${block.label.padEnd(20)} ${block.text.padStart(10)}  ${(block.share * 100).toFixed(1).padStart(5)}%`);
 for (const note of [...strip.caveats, ...strip.notes]) console.log(`Note: ${note}`);
 const out = resolve(args[2]);
