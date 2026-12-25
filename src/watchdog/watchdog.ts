@@ -487,6 +487,7 @@ async function tickWithProgress(
 				if (worse && pendingPayloadFor(state, path, offerKey) !== undefined) cancelPlan(path, key, "it got worse and has an alert of its own");
 				else if (worse) {
 					report.postFailures += 1;
+					left += 1; // nothing was sent
 					continue;
 				}
 				if (!applyOutcome(path, offerKey, result)) {
