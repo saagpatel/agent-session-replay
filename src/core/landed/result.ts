@@ -101,7 +101,7 @@ export function readResult(text: string): LandedResult {
 	if (raw.projects.length > MAX_PROJECTS || raw.edits.length > MAX_EDITS) throw new Error("This result is too large.");
 	const last = raw.edits.length, projects = raw.projects.map(readProject).filter((project) => project !== null), names = new Set(projects.map(({ name }) => name));
 	const edits = raw.edits.map((edit, i) => readEdit(edit, i + 1, last, names)).filter((edit) => edit !== null);
-	if (names.size !== raw.projects.length || edits.length !== last || new Set(edits.map(({ step }) => step)).size !== last) throw damaged();
+	if (names.size !== raw.projects.length || new Set(edits.map(({ step }) => step)).size !== last) throw damaged();
 	return { session, made, projects, edits };
 }
 

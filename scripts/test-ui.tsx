@@ -69,6 +69,7 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	const all = steps.map((_, i) => edit(i + 1, kept)), good = draw(open(result(all)));
 	assert.match(good, /Every edit inside a project came to the default branch\./);
 	assert.doesNotMatch(good, /says nothing about other branches|landed__list"/);
+	assert.doesNotMatch(draw(open(result([edit(1, { mark: "outside", reason: "outside-every-project", project: null, path: null })]))), /Every edit/);
 	const partial = draw(open(result([all[0]!], { made: "2001-01-01T00:00:00.000Z", projects: [{ name: "app", branch: "checked-out", commit: "b".repeat(40) }, { name: "lib", branch: null, commit: null }] })));
 	for (const note of [/made before the session ended/, /4 edits of this session are not in the result/, /app has no remote/, /lib has no known default branch/]) assert.match(partial, note);
 	assert.match(draw(open(result([], { projects: [] }))), /The result has no edits\. Only Edit, MultiEdit and Write calls are judged\./);

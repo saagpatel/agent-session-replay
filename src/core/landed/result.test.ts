@@ -37,6 +37,7 @@ test("a home folder inside a path or a project's name is left out, and names sta
 	assert.deepEqual(readResult(text).edits.map((e) => [e.project, e.path]), [["project", null], ["app", "src/a.ts"], ["app (2)", "src/a.ts"], ["project (2)", "src/a.ts"]]);
 	assert.equal(readResult(write([verdict(1, { path: "src/users/someone-else.ts" })])).edits[0]!.path, null, "rather one path too few");
 	assert.equal(readResult(write([verdict(1, { path: "src/someone.ts" })])).edits[0]!.path, "src/someone.ts");
+	assert.equal(readResult(write([verdict(1, { project: "/" })], new Map([["/", { today: COMMIT, note: null }]]))).projects[0]!.name, "project");
 	assert.equal(readResult(writeResult("s", MADE, [verdict(1)], COMPARED, "/")).edits[0]!.path, "src/a.ts");
 });
 

@@ -251,10 +251,11 @@ test("the script runs through a link, and control signs never reach the terminal
 test("--out writes the result for the app into a new file, whole or not at all", () => {
 	const dir = repo("out/app"), folder = join(root, "out/results"), out = join(folder, "result.json");
 	mkdirSync(folder);
-	const path = session([`${dir}/src/a.ts`, `${root}/notes.md`]), first = script([path, "--out", out]);
-	assert.match(first.stdout, /^0 kept, .* 1 not on the default branch.*\nWrote .*result\.json/);
+	const path = session([`${dir}/src/a.ts`, `${root}/notes.md`, `${repo("out/local", false)}/src/a.ts`]), first = script([path, "--out", out]);
+	assert.match(first.stdout, /^0 kept, .* 2 not on the default branch[^]*\nWrote .*result\.json/);
 	const text = readFileSync(out, "utf8"), result = readResult(text);
-	assert.deepEqual([result.session, result.projects[0]!.commit, result.edits.map((e) => e.mark)], ["s", git(dir, ["rev-parse", "HEAD"]), ["absent", "outside"]]);
+	assert.deepEqual([result.session, result.projects[0]!.commit, result.edits.map((e) => e.mark)], ["s", git(dir, ["rev-parse", "HEAD"]), ["absent", "outside", "absent"]]);
+	assert.deepEqual(result.projects.map((p) => [p.name, p.branch]), [["app", "remote"], ["local", "checked-out"]]);
 	assert.equal(statSync(out).mode & 0o777, 0o600);
 	for (const secret of [root, LINE.replace(/\s/g, ""), LINE]) assert.ok(!text.includes(secret));
 	const again = script([path, "--out", out]);
@@ -263,6 +264,6 @@ test("--out writes the result for the app into a new file, whole or not at all",
 	assert.equal(readFileSync(out, "utf8"), text);
 	for (const args of [["--out"], ["--out", "--json"], ["--out", join(folder, "result.txt")]]) assert.match(script([path, ...args]).stderr, /ends in \.json/);
 	const json = script(["--out", join(folder, "second.json"), path, "--json"]);
-	assert.equal(JSON.parse(json.stdout).verdicts.length, 2, "--json prints nothing else");
+	assert.equal(JSON.parse(json.stdout).verdicts.length, 3, "--json prints nothing else");
 	assert.deepEqual(readdirSync(folder).sort(), ["result.json", "second.json"]);
 });
