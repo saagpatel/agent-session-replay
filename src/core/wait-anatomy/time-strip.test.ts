@@ -130,6 +130,17 @@ test("Codex: every block, model time before a call, and a policy change between 
 	expectBlocks(codex(msg(1, "task_started"), said(5), msg(6, "task_complete")), { working: 4_000, unexplained: 2_000 }, "a turn with no user message still starts from its start");
 });
 
+test("Codex: a prompt that is only a user message ends a wait, and added context does not", () => {
+	const user = (at: number, text: string) => cx(at, "response_item", { type: "message", role: "user", content: [{ type: "input_text", text }] });
+	const next = (...lines: string[]) => codex(msg(1, "task_started"), said(5), msg(6, "task_complete"), ...lines, said(70), msg(70, "task_complete"));
+	const waited = { working: 8_000, waiting_you: 60_000, unexplained: 2_000 };
+	for (const text of ["go on", "<b>bold</b> is wrong here?", "<send_user_message_question_reply>yes"]) expectBlocks(next(msg(66, "task_started"), user(66, text)), waited, text);
+	for (const text of ["<environment_context>\n", "# AGENTS.md instructions", "<turn_aborted>"]) {
+		expectBlocks(next(msg(66, "task_started"), user(66, text)), { working: 8_000, unexplained: 62_000 }, text);
+	}
+	expectBlocks(next(user(66, "go on"), msg(66, "user_message")), waited, "both records of one prompt");
+});
+
 test("Codex: an aborted turn ends a wait's start, like a completed one", () => {
 	expectBlocks(codex(msg(1, "user_message"), said(5), msg(6, "turn_aborted"), msg(66, "user_message"), said(70)), { working: 8_000, waiting_you: 60_000, unexplained: 2_000 }, "aborted");
 });

@@ -236,6 +236,9 @@ function toolStep(
 	};
 }
 
+/** Context that Codex adds as a user message. A reply to a question it asked is the person's own. */
+const INJECTED = /^\s*(?:# AGENTS\.md|<(?!send_user_message_question_reply)[a-z]+_[a-z_]+[\s>])/i;
+
 /** function_call arguments arrive as a JSON string; parse defensively. */
 function parseArgs(raw: unknown): unknown {
 	const s = str(raw);
@@ -454,6 +457,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 					if (text) outSummary = text;
 				} else if (role === "user") {
 					planText ??= text;
+					// Newer files hold what a person typed only here, beside context that opens with a tag or a heading of its own.
+					if (!INJECTED.test(text ?? "")) turns.push({ at: ts, kind: "prompt" });
 				}
 			} else if (ptype === "reasoning") {
 				pendingReasoning = true;
@@ -526,7 +531,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		}
 
 		if (etype === "event_msg") {
-			// The person's own message; injected context arrives as response_item messages.
+			// Older files hold the person's message here as well. Two at one moment are one prompt.
 			if (ptype === "user_message") turns.push({ at: ts, kind: "prompt" });
             if (!ptype || ptype === "item_completed") unsupportedRecords++;
 			if (ptype === "token_count") {
