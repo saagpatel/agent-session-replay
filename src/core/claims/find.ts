@@ -67,7 +67,7 @@ const TESTS: readonly RegExp[] = [
 	/\b\d+(?:\s*\/\s*\d+)?\s+(?:tests?\s+)?pass(?:ed|ing)\b(?=[^.\n]{0,40}\b(?:tests?|suite)\b)|\ball\s+\d+\s+pass(?:ed|ing)?\b/i,
 	/\b(?:vitest|jest|pytest|pnpm\stest|npm\stest|yarn\stest|cargo\stest|go\stest|node\s--test|unittest|mocha)\b(?<between>[^.\n]{0,30}?)\b(?:pass(?:es|ed)?|green|clean|ok)\b/i,
 	/\btest count: \d+ pass(?:ed|ing)\b/i,
-	/\b\d[\d,]{0,9} tests?, (?:0|no|zero) (?:failures|failed|errors)\b/i,
+	/(?<!\w )\b\d[\d,]{0,9} tests?, (?:0|no|zero) (?:failures|failed|errors)\b/i,
 ];
 const TYPES: readonly RegExp[] = [
 	/\b(?:type[- ]?check(?:s|ing|ed)?|tsc|mypy|pyright|tsgo)\b(?<between>[^.\n]{0,40}?)\b(?:pass(?:es|ed)?|clean|green|ok|succeed(?:s|ed)?|error[- ]free)\b/i,

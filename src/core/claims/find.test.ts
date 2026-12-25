@@ -31,7 +31,7 @@ for (const [why, texts] of Object.entries(NOT)) test(`no claim: ${why}`, () => {
 const FORMS: Record<string, { read: Array<[text: string, want: string]>; not: string[] }> = {
 	"a count without a verb": {
 		read: [["96 tests, 0 failures, 0 errors.", "tests true 96"], ["1,063 tests, no failures.", "tests true 1063"]],
-		not: ["96 tests, 2 failures.", "0 tests, 0 failures.", "96 tests, 0 failures expected.", "96 parser tests, 0 failures.", "Codex: 96 tests, 0 failures."],
+		not: ["96 tests, 2 failures.", "0 tests, 0 failures.", "96 tests, 0 failures expected.", "96 parser tests, 0 failures.", "Codex: 96 tests, 0 failures.", "Added 96 tests, 0 failures.", "Ran 12 of 96 tests, 0 failures.", "Baseline: 96 tests, 0 failures."],
 	},
 	"a suite that gives a number": {
 		read: [["The full suite gives 142 passed.", "tests true 142"]],
