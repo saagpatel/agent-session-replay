@@ -186,7 +186,7 @@ test("whether a good run or push is shown does not hang on the reason", () => {
 	assert.deepEqual(Object.keys(REASONS).filter((reason) => !table.some((row) => row[0] === reason)), ["passed", "failed", "edited", "pushed", "rejected", "committed"], "only a firm verdict has no row");
 	// A helper's run that ended after the report was not on screen before it.
 	assert.deepEqual([4_000, 6_000].map((until) => judge(session([{ ...ok, helper: true, until }], "The e2e tests pass."))[0]?.shown), [true, false]);
-	assert.equal(judge(session([ok, edit()], LIST).replace(/"timestamp":"[^"]*",/g, ""))[0]?.shown, true, "without times it may have been");
+	assert.equal(judge(session([{ ...ok, at: NaN }, edit()], LIST))[0]?.shown, true, "without times it may have been");
 });
 
 test("the final report is the last message, and there is none when more work follows it", () => {
