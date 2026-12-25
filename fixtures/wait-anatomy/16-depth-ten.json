@@ -1,0 +1,113 @@
+{
+  "format": "traceglass-wait/0.1",
+  "origin": "synthetic",
+  "trace_id": "wa-16-depth-ten",
+  "window_ns": [
+    0,
+    10000000
+  ],
+  "spans": [
+    {
+      "id": "d1",
+      "parent_id": null,
+      "name": "d1",
+      "category": "nested_call",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "d2",
+      "parent_id": "d1",
+      "name": "d2",
+      "category": "nested_call",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "d3",
+      "parent_id": "d2",
+      "name": "d3",
+      "category": "nested_call",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "d4",
+      "parent_id": "d3",
+      "name": "d4",
+      "category": "nested_call",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "d5",
+      "parent_id": "d4",
+      "name": "d5",
+      "category": "nested_call",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "d6",
+      "parent_id": "d5",
+      "name": "d6",
+      "category": "nested_call",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "d7",
+      "parent_id": "d6",
+      "name": "d7",
+      "category": "nested_call",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "d8",
+      "parent_id": "d7",
+      "name": "d8",
+      "category": "nested_call",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "d9",
+      "parent_id": "d8",
+      "name": "d9",
+      "category": "nested_call",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "d10",
+      "parent_id": "d9",
+      "name": "d10",
+      "category": "execution",
+      "start_ns": 0,
+      "end_ns": 10000000
+    }
+  ],
+  "declared_gaps": [],
+  "description": "Ten nested spans; the deepest owns the window.",
+  "expected": {
+    "critical_path": [
+      {
+        "span_id": "d10",
+        "bucket": "useful_execution",
+        "start_ns": 0,
+        "end_ns": 10000000
+      }
+    ],
+    "totals_ns": {
+      "useful_execution": 10000000,
+      "waiting_tool": 0,
+      "waiting_queue": 0,
+      "waiting_nested": 0,
+      "unattributed": 0
+    },
+    "path_span_ids": [
+      "d10"
+    ]
+  }
+}

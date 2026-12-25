@@ -1,0 +1,62 @@
+{
+  "format": "traceglass-wait/0.1",
+  "origin": "synthetic",
+  "trace_id": "wa-05-nested-overhead",
+  "window_ns": [
+    0,
+    10000000
+  ],
+  "spans": [
+    {
+      "id": "call",
+      "parent_id": null,
+      "name": "call",
+      "category": "nested_call",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "child",
+      "parent_id": "call",
+      "name": "child",
+      "category": "execution",
+      "start_ns": 2000000,
+      "end_ns": 8000000
+    }
+  ],
+  "declared_gaps": [],
+  "description": "Nested call overhead before and after its child.",
+  "expected": {
+    "critical_path": [
+      {
+        "span_id": "call",
+        "bucket": "waiting_nested",
+        "start_ns": 0,
+        "end_ns": 2000000
+      },
+      {
+        "span_id": "child",
+        "bucket": "useful_execution",
+        "start_ns": 2000000,
+        "end_ns": 8000000
+      },
+      {
+        "span_id": "call",
+        "bucket": "waiting_nested",
+        "start_ns": 8000000,
+        "end_ns": 10000000
+      }
+    ],
+    "totals_ns": {
+      "useful_execution": 6000000,
+      "waiting_tool": 0,
+      "waiting_queue": 0,
+      "waiting_nested": 4000000,
+      "unattributed": 0
+    },
+    "path_span_ids": [
+      "call",
+      "child"
+    ]
+  }
+}

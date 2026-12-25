@@ -1,0 +1,49 @@
+{
+  "format": "traceglass-wait/0.1",
+  "origin": "synthetic",
+  "trace_id": "wa-02-parallel-tools",
+  "window_ns": [
+    0,
+    10000000
+  ],
+  "spans": [
+    {
+      "id": "long",
+      "parent_id": null,
+      "name": "long",
+      "category": "tool_wait",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "decoy",
+      "parent_id": null,
+      "name": "decoy",
+      "category": "tool_wait",
+      "start_ns": 1000000,
+      "end_ns": 8000000
+    }
+  ],
+  "declared_gaps": [],
+  "description": "Two parallel tools; the later-ending tool wins.",
+  "expected": {
+    "critical_path": [
+      {
+        "span_id": "long",
+        "bucket": "waiting_tool",
+        "start_ns": 0,
+        "end_ns": 10000000
+      }
+    ],
+    "totals_ns": {
+      "useful_execution": 0,
+      "waiting_tool": 10000000,
+      "waiting_queue": 0,
+      "waiting_nested": 0,
+      "unattributed": 0
+    },
+    "path_span_ids": [
+      "long"
+    ]
+  }
+}

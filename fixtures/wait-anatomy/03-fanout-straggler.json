@@ -1,0 +1,73 @@
+{
+  "format": "traceglass-wait/0.1",
+  "origin": "synthetic",
+  "trace_id": "wa-03-fanout-straggler",
+  "window_ns": [
+    0,
+    10000000
+  ],
+  "spans": [
+    {
+      "id": "winner",
+      "parent_id": null,
+      "name": "winner",
+      "category": "tool_wait",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "decoy0",
+      "parent_id": null,
+      "name": "decoy0",
+      "category": "tool_wait",
+      "start_ns": 1000000,
+      "end_ns": 3000000
+    },
+    {
+      "id": "decoy1",
+      "parent_id": null,
+      "name": "decoy1",
+      "category": "tool_wait",
+      "start_ns": 1000000,
+      "end_ns": 4000000
+    },
+    {
+      "id": "decoy2",
+      "parent_id": null,
+      "name": "decoy2",
+      "category": "tool_wait",
+      "start_ns": 1000000,
+      "end_ns": 5000000
+    },
+    {
+      "id": "decoy3",
+      "parent_id": null,
+      "name": "decoy3",
+      "category": "tool_wait",
+      "start_ns": 1000000,
+      "end_ns": 6000000
+    }
+  ],
+  "declared_gaps": [],
+  "description": "Five tools with one straggler.",
+  "expected": {
+    "critical_path": [
+      {
+        "span_id": "winner",
+        "bucket": "waiting_tool",
+        "start_ns": 0,
+        "end_ns": 10000000
+      }
+    ],
+    "totals_ns": {
+      "useful_execution": 0,
+      "waiting_tool": 10000000,
+      "waiting_queue": 0,
+      "waiting_nested": 0,
+      "unattributed": 0
+    },
+    "path_span_ids": [
+      "winner"
+    ]
+  }
+}

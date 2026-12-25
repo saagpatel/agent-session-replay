@@ -1,0 +1,49 @@
+{
+  "format": "traceglass-wait/0.1",
+  "origin": "synthetic",
+  "trace_id": "wa-18-parallel-queues",
+  "window_ns": [
+    0,
+    10000000
+  ],
+  "spans": [
+    {
+      "id": "queue",
+      "parent_id": null,
+      "name": "queue",
+      "category": "queue_wait",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "decoy",
+      "parent_id": null,
+      "name": "decoy",
+      "category": "queue_wait",
+      "start_ns": 1000000,
+      "end_ns": 8000000
+    }
+  ],
+  "declared_gaps": [],
+  "description": "Parallel queues select the later-ending wait.",
+  "expected": {
+    "critical_path": [
+      {
+        "span_id": "queue",
+        "bucket": "waiting_queue",
+        "start_ns": 0,
+        "end_ns": 10000000
+      }
+    ],
+    "totals_ns": {
+      "useful_execution": 0,
+      "waiting_tool": 0,
+      "waiting_queue": 10000000,
+      "waiting_nested": 0,
+      "unattributed": 0
+    },
+    "path_span_ids": [
+      "queue"
+    ]
+  }
+}
