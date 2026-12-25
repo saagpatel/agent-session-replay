@@ -34,7 +34,7 @@ export const GIT_QUIET: Record<string, string> = {
 	fetch: "apqtv --all --prune --tags --quiet --depth --unshallow --no-tags", remote: "v",
 	commit: "aFmqsSv --amend --no-edit --allow-empty --signoff --no-verify --no-gpg-sign --author --date --trailer --quiet --message --dry-run",
 	push: "ufqndov --set-upstream --force --force-with-lease --tags --follow-tags --no-verify --quiet --porcelain --atomic --delete --dry-run",
-	"stash list": GIT_LOOK, "stash show": GIT_LOOK, "worktree list": " --porcelain", "worktree add": "bB --detach", "worktree remove": "f --force", "worktree prune": "v", "remote get-url": "", "config --get": "", "config --list": "",
+	"stash list": GIT_LOOK, "stash show": GIT_LOOK, "worktree list": " --porcelain", "worktree prune": "v", "remote get-url": "", "config --get": "", "config --list": "",
 };
 /** Options that stand before git's verb and change nothing but names and colours. */
 export const GIT_BEFORE = /^(?:user\.\w+|core\.pager|color\.\w+|commit\.gpgsign|advice\.\w+)=/;
@@ -65,8 +65,13 @@ export const CHECKS: ReadonlyArray<[name: string, words: string]> = [
 /** A linter's own lines never look like a type checker's, see `runResult`. */
 export const LINTS = /^(?:pnpm )?(?:eslint|biome|prettier|ruff|shellcheck|actionlint) /;
 
-/** Lists, helps or prints a version: no run at all. */
-export const NO_RUN = /^(?:--collect-only|--co|--list|--listTests|--version|-V|--help|-h|--init|--showConfig|--no-run)$/;
+/** Lists, helps or prints a version: no run at all, and nothing is written. */
+export const NO_RUN = /^(?:--collect-only|--co|--list|--listTests|--version|-V|--help|-h|--showConfig|--no-run)$/;
+/**
+ * Options that choose a part and write nothing. A runner with an option that is neither here nor harmless, such as
+ * a snapshot update or `tsc --init`, may have written files.
+ */
+export const CHOOSES = `-k= -m= -t= -g= --grep= --testNamePattern= --testPathPatterns?= --test-name-pattern= --test-only --filter= --lf --last-failed --ff --sw --deselect= --ignore= --ignore-glob= --shard= --changed --related --onlyChanged --onlyFailures -o --selectProjects= --project= --dir= --package= -p= --lib --bins? --doc --test= --exclude= --skip= --ignored --all-targets --workspaces? --workspace= --if-present -run= -short -count= -scheme= -workspace= -project= -destination= -configuration= -derivedDataPath= -quiet -(?:only|skip)-testing\\S* -testPlan= --skipLibCheck --strict --testmon [^-][^]*`;
 /**
  * Test runners and type checkers. `harmless` are the only words after the name that leave a run whole;
  * a run with any other word covers a part. Without `harmless` it always does. `needs` is a word it must have.
