@@ -8,6 +8,7 @@ import {
 	type DroppedFile,
 	droppedFiles,
 	filesFromDrop,
+	sortFiles,
 } from "./DropZone.tsx";
 
 export interface LoadedRun {
@@ -31,7 +32,7 @@ export async function takeRunFiles(
 	{ onRun, onError, onClearError }: SlotHandlers,
 ): Promise<void> {
 	try {
-		const merged = await combine(files);
+		const merged = await combine((await sortFiles(files)).rest);
 		if (!merged) {
 			onError("No .jsonl transcript found. Drop a session folder or .jsonl files.");
 			return;
