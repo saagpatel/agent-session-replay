@@ -60,7 +60,7 @@ public final class PreviewContentView: NSView {
             add(label(summary.lastMessageTitle, size: 12, weight: .semibold, color: .secondaryLabelColor, lines: 1))
             add(label(last, size: 13, color: .labelColor, lines: 6))
         }
-        if scan.kind == .codexRollout || scan.kind == .otherJSONL {
+        if (scan.kind == .codexRollout || scan.kind == .otherJSONL) && !scan.headLines.isEmpty {
             let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 200))
             text.isEditable = false
             text.isSelectable = true
@@ -107,7 +107,7 @@ public final class PreviewContentView: NSView {
         all.append(NSAttributedString(string: "     "))
         all.append(part("▮", .systemRed, "call that failed"))
         all.append(NSAttributedString(string: "     "))
-        all.append(part("▯", .secondaryLabelColor, "call with no result"))
+        all.append(part("▯ ○", .secondaryLabelColor, "call with no result"))
         let f = NSTextField(labelWithAttributedString: all)
         f.setAccessibilityElement(false)
         return f

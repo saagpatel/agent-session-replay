@@ -43,6 +43,13 @@ final class SummaryTests: XCTestCase {
         XCTAssertTrue(SessionSummary(scan: empty).details[0].hasPrefix("2 lines could"))
     }
 
+    func testALineTooLongToReadIsNamedInOtherFilesToo() {
+        var scan = SessionScan()
+        scan.kind = .otherJSONL
+        (scan.lineCount, scan.skippedOversizedLines) = (1, 1)
+        XCTAssertEqual(SessionSummary(scan: scan).details, ["It has 1 line. 1 line was too long to read."])
+    }
+
     func testOneIsOne() throws {
         let line = Synth.assistantCalls(["a"], at: 0)
         let summary = SessionSummary(scan: try SessionStrip.scan(fileAt: Synth.write([line, line, Synth.result("a", error: nil, at: 1)])))
