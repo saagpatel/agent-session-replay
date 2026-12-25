@@ -85,7 +85,7 @@ export interface Run {
  * prompt: a person typed it. input: a tool result, a notice, anything else that is not a person.
  * start: a turn opens and the line does not say for whom. context: text the harness adds to it.
  * output: a message chunk or a call. end: the turn ended.
- * machine: the harness did something of its own up to here, such as a hook or a failed request.
+ * machine: the harness did something of its own up to here, such as a hook or a failed request, and `delay` ms longer.
  * mode: the permission mode from here on, null when the file says nothing usable.
  */
 export interface TurnEvent {
@@ -95,6 +95,7 @@ export interface TurnEvent {
 	response?: string; // outputs and ends with the same value belong to one model response
 	step?: string; // the step an output became
 	mode?: string | null;
+	delay?: number; // how long the harness waits before it tries a failed request again
 }
 
 export interface Trace {

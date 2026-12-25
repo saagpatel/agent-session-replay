@@ -13,7 +13,9 @@ import { type LoadedRun, RunDiffLoader } from "./components/RunDiffLoader.tsx";
 import { RunDiffView } from "./components/RunDiffView.tsx";
 import { RunHeader } from "./components/RunHeader.tsx";
 import { StepInspector } from "./components/StepInspector.tsx";
+import { TimeStripView } from "./components/TimeStrip.tsx";
 import { Waterfall } from "./components/Waterfall.tsx";
+import { buildTimeStrip, type TimeStrip } from "../core/wait-anatomy/time-strip.ts";
 
 interface LoadedSession {
 	mode: "session";
@@ -22,6 +24,7 @@ interface LoadedSession {
 	trace: Trace;
 	findings: Finding[];
 	timeline: TimelineView;
+	strip: TimeStrip;
 }
 
 interface LoadedDiff {
@@ -61,6 +64,7 @@ export function App() {
 				trace,
 				findings,
 				timeline,
+				strip: buildTimeStrip(trace),
 			});
 			setSelectedStepId(null);
 			setFocusedFindingId(null);
@@ -177,6 +181,7 @@ export function App() {
 						findings={loaded.findings}
 						timeline={loaded.timeline}
 					/>
+					<TimeStripView strip={loaded.strip} />
 					<div className="main">
 						<div className="waterfall-wrap">
 							<Waterfall

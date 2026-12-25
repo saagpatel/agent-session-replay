@@ -50,7 +50,7 @@ export function toWaitTrace(trace: Trace): { waitTrace: WaitTrace; notes: string
 	if (latest <= earliest) notes.push("No measurable time in this session (window is zero-length); nothing to analyze.");
 	const offset = (time: number) => {
 		const ns = (time - earliest) * 1_000_000;
-		if (!Number.isSafeInteger(ns)) throw new Error("This session runs for more than 104 days from its first event to its last, which is more than this view can measure exactly.");
+		if (!Number.isSafeInteger(ns)) throw new RangeError("This session runs for more than 104 days from its first event to its last, which is more than this view can measure exactly.");
 		return ns;
 	};
 	const byId = new Map(valid.map((item) => [item.step.step_id, item]));
