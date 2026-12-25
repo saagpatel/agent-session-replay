@@ -216,7 +216,7 @@ function randomTrace(random: (below: number) => number): Trace {
 
 test("3,000 made-up traces give what the written rules give", () => {
 	let seed = 11;
-	const random = (below: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 2147483648 * below); };
+	const random = (below: number) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return Math.floor(seed / 2147483648 * below); };
 	let ties = 0;
 	for (let round = 0; round < 3000; round++) {
 		const trace = randomTrace(random);
