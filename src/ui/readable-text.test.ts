@@ -125,6 +125,9 @@ test("small text in Run Diff reads on every tint it can sit on", () => {
 		["sev-critical", share(".rd-cell--err", "background")],
 	];
 	const unknown = share(".rd-row--pivot .rd-cell__unknown", "color");
+	const changed = share(".rd-eq-evidence--changed", "background");
+	const previewRule = css.split("\n.rd-eq-originals.rd-eq-evidence--changed summary {")[1]?.split("}")[0];
+	assert.match(previewRule ?? "", /color: var\(--text\);/, "a changed preview is written in the lightest color");
 	const rows = [
 		{ name: "plain", tint: 0, tag: share(".rd-act", "color"), note: 1, fail: 1 },
 		{ name: "flagged", tint: share(".rd-row--flag", "background"), tag: share(".rd-act", "color"), note: 1, fail: 1 },
@@ -143,7 +146,7 @@ test("small text in Run Diff reads on every tint it can sit on", () => {
 	const low: string[] = [];
 	const check = (what: string, front: Rgb, back: Rgb) => {
 		const ratio = contrast(front, back);
-		if (ratio < 4.5) low.push(`${what}: ${ratio.toFixed(2)}`);
+		if (!(ratio >= 4.5)) low.push(`${what}: ${ratio.toFixed(2)}`);
 	};
 	for (const flag of ["sev-warning", "accent"]) {
 		for (const row of rows) {
@@ -154,8 +157,9 @@ test("small text in Run Diff reads on every tint it can sit on", () => {
 				const where = `${row.name} row, ${tint} ${amount}`;
 				check(`${where}, no result`, over(color("muted"), row.note, text), cell);
 				check(`${where}, failed`, over(color("sev-critical"), row.fail, text), cell);
+				check(`${where}, changed preview`, text, over(color("accent"), changed, cell));
 				for (const tag of tags) {
-					const c = tag === "rd-read" ? rgb(css.match(/--rd-read: (#[0-9a-f]{6});/)?.[1] ?? "") : color(tag);
+					const c = color(tag);
 					check(`${where}, ${tag} tag`, over(c, row.tag, text), over(c, act, cell));
 				}
 			}

@@ -1452,7 +1452,14 @@ body {
 .rd-eq-originals summary:hover,
 .rd-eq-originals summary:focus-visible {
 	color: var(--text);
-	outline: none;
+}
+.rd-eq-originals summary:focus-visible {
+	outline: 1px solid var(--accent);
+}
+/* A changed preview has a tint of its own on top of the cell's. */
+.rd-eq-originals.rd-eq-evidence--changed,
+.rd-eq-originals.rd-eq-evidence--changed summary {
+	color: var(--text);
 }
 .rd-eq-originals ul {
 	list-style: none;
