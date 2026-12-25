@@ -10,7 +10,7 @@ const verdict = (number: number, more: Partial<EditVerdict> = {}): EditVerdict =
 	project: `${HOME}/app`, path: "src/a.ts", mark: "absent", reason: "not-on-default-branch", share: 0, stillThere: null, replacedBy: null, ...more,
 });
 const COMPARED = new Map([[`${HOME}/app`, { today: COMMIT, note: null }]]);
-const write = (verdicts: EditVerdict[], compared: Parameters<typeof writeResult>[3] = COMPARED, session = "s") => writeResult(session, MADE, verdicts, compared, HOME);
+const write = (verdicts: EditVerdict[], compared: Parameters<typeof writeResult>[3] = COMPARED, session = "s") => writeResult(session, MADE, verdicts, compared, [HOME]);
 const VERDICTS = [
 	verdict(1, { mark: "undone", reason: "taken-out-later", replacedBy: 3 }), verdict(2),
 	verdict(3, { mark: "kept", reason: "landed", share: 1, stillThere: false }),
@@ -38,7 +38,9 @@ test("a home folder inside a path or a project's name is left out, and names sta
 	assert.equal(readResult(write([verdict(1, { path: "src/users/someone-else.ts" })])).edits[0]!.path, null, "rather one path too few");
 	assert.equal(readResult(write([verdict(1, { path: "src/someone.ts" })])).edits[0]!.path, "src/someone.ts");
 	assert.equal(readResult(write([verdict(1, { project: "/" })], new Map([["/", { today: COMMIT, note: null }]]))).projects[0]!.name, "project");
-	assert.equal(readResult(writeResult("s", MADE, [verdict(1)], COMPARED, "/")).edits[0]!.path, "src/a.ts");
+	assert.equal(readResult(writeResult("s", MADE, [verdict(1)], COMPARED, ["/"])).edits[0]!.path, "src/a.ts");
+	const linked = readResult(writeResult("s", MADE, [verdict(1, { project: HOME, path: `x${HOME}/a.ts` })], new Map([[HOME, { today: COMMIT, note: null }]]), ["/link/to/home", HOME]));
+	assert.deepEqual([linked.projects[0]!.name, linked.edits[0]!.path], ["project", null], "a home folder that is a link");
 });
 
 test("signs that steer a terminal are written as codes and read back", () => {

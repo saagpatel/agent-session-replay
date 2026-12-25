@@ -9,7 +9,7 @@ type Edit = LandedView["edits"][number];
 
 const WHY: Record<Exclude<Reason, "taken-out-later" | "landed-in-part">, string> = {
 	"landed": "It came to the default branch.",
-	"not-on-default-branch": "No version of the file since the edit has any of it.",
+	"not-on-default-branch": "No version of the file since the edit has any line that was new in it. If it only took lines out, they are still there.",
 	"outside-every-project": "The file is outside every project.",
 	"place-unknown": "Nobody can tell which project the file belongs to.",
 	"no-default-branch": "The project has no known default branch.",
@@ -24,7 +24,7 @@ const WHY: Record<Exclude<Reason, "taken-out-later" | "landed-in-part">, string>
 
 function why({ reason, replacedBy, share }: Edit): string {
 	if (reason === "taken-out-later") return `Edit ${replacedBy} took its lines out again.`;
-	if (reason === "landed-in-part") return `No version of the file has more than ${Math.ceil(share * 100)}% of it.`;
+	if (reason === "landed-in-part") return `No version of the file has more than ${Math.ceil(share * 100)}% of the edit's own lines.`;
 	return WHY[reason];
 }
 
@@ -72,7 +72,7 @@ function Result({ view, ...rest }: { view: LandedView; selectedStepId: string | 
 	return (
 		<>
 			{notes(view).map((note) => <p key={note} className="landed__note">{note}</p>)}
-			{summary.kept > 0 && summary.kept + summary.outside === edits.length ? <p className="landed__note">Every edit inside a project came to the default branch.</p> : null}
+			{!view.old && !view.missing && summary.kept > 0 && summary.kept + summary.outside === edits.length ? <p className="landed__note">Every edit inside a project came to the default branch.</p> : null}
 			{absent.length ? <p className="landed__note">“Not on the default branch” says nothing about other branches, open pull requests or anything after the last fetch.</p> : null}
 			<div className="landed__lists">
 				<EditList title="Not on the default branch" edits={absent} {...props} />
@@ -81,9 +81,10 @@ function Result({ view, ...rest }: { view: LandedView; selectedStepId: string | 
 				<details>
 					<summary>What this means</summary>
 					<dl>
-						<dt>Kept</dt><dd>At least half of the edit's own lines came to the default branch. They may have left again.</dd>
+						<dt>Own lines</dt><dd>The lines of an edit that the default branch did not have just before it.</dd>
+						<dt>Kept</dt><dd>At least half of the edit's own lines came to the default branch. They may have left again. An edit that only took lines out is kept when they went from there.</dd>
 						<dt>Still there today</dt><dd>Kept, and still there when the result was made.</dd>
-						<dt>Not on the default branch</dt><dd>No version of the file there since the edit has any of it. It may be on another branch, or heavily reworked.</dd>
+						<dt>Not on the default branch</dt><dd>No version of the file there since the edit has any of its own lines, or the lines it only took out are still there. It may be on another branch, or heavily reworked.</dd>
 						<dt>Undone</dt><dd>A later edit of the same session took its lines out again, and less than half had come to the default branch.</dd>
 						<dt>Unknown</dt><dd>Git does not show enough to tell.</dd>
 						<dt>Made</dt><dd>{new Date(made).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}{projects.map(({ name, commit }) => (commit ? visible(`, ${name} at ${commit.slice(0, 7)}`) : ""))}</dd>

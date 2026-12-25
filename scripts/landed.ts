@@ -241,10 +241,12 @@ function main(args = process.argv.slice(2)): void {
 	const root = args.includes("--repos") ? args[args.indexOf("--repos") + 1] : join(homedir(), "Projects");
 	const out = args.includes("--out") ? (args[args.indexOf("--out") + 1] ?? "") : null;
 	if (!path || !root) throw new Error("Usage: node --experimental-strip-types scripts/landed.ts <session.jsonl> [--repos <folder>] [--json] [--out <new file.json>]");
+	if (args.some((arg) => arg.startsWith("--out="))) throw new Error("Write --out and the file name with a space between them.");
 	if (out !== null && !/[^/]\.json$/i.test(out)) throw new Error("--out needs the name of a new file that ends in .json.");
 	if (run([...SAFE, "version"]).status !== 0) throw new Error("This needs a git that knows --no-lazy-fetch, so that reading never downloads anything.");
 	const { session, verdicts, notes, compared } = judgeSession(path, new Projects(root));
-	if (out !== null) writeNew(out, writeResult(session, made, verdicts, compared, homedir()));
+	const homes = [homedir(), ...(existsSync(homedir()) ? [realpathSync(homedir())] : [])];
+	if (out !== null) writeNew(out, writeResult(session, made, verdicts, compared, homes));
 	const summary = summarize(verdicts);
 	if (args.includes("--json")) { console.log(visible(JSON.stringify({ summary, notes, verdicts }, null, 1), "\n")); return; }
 	console.log(summaryLine(summary));

@@ -34,16 +34,16 @@ const MARK_OF: Record<Reason, Mark> = {
 /** Names from a session can hold signs that steer a terminal or turn text around. Show those as codes. */
 export const visible = (text: string, keep = "") => text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (sign) => (sign === keep ? sign : sign.split("").map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join("")));
 
-/** Also finds a home folder inside a name, as in `-Users-me-app`. */
-function namesHome(text: string, home: string): boolean {
+/** Also finds a home folder inside a name, as in `-Users-me-app`. A home folder that is a link has two paths. */
+function namesHome(text: string, homes: readonly string[]): boolean {
 	const flat = (from: string) => `-${from}-`.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-");
-	return flat(home) !== "-" && flat(text).includes(flat(home));
+	return homes.some((home) => flat(home) !== "-" && flat(text).includes(flat(home)));
 }
 
-export function writeResult(session: string, made: Date, verdicts: readonly EditVerdict[], compared: ReadonlyMap<string, { today: string | null; note: string | null }>, home: string): string {
+export function writeResult(session: string, made: Date, verdicts: readonly EditVerdict[], compared: ReadonlyMap<string, { today: string | null; note: string | null }>, homes: readonly string[]): string {
 	const names = new Map<string, string>(), taken = new Set<string>();
 	for (const dir of compared.keys()) {
-		const own = dir.slice(dir.lastIndexOf("/") + 1), plain = !own || dir === home || namesHome(own, home) ? "project" : own;
+		const own = dir.slice(dir.lastIndexOf("/") + 1), plain = !own || homes.includes(dir) || namesHome(own, homes) ? "project" : own;
 		let name = plain;
 		for (let i = 2; taken.has(name); i++) name = `${plain} (${i})`;
 		names.set(dir, name);
@@ -52,7 +52,7 @@ export function writeResult(session: string, made: Date, verdicts: readonly Edit
 	const projects = [...compared].map(([dir, { today, note }]): ResultProject => ({ name: names.get(dir)!, branch: today === null ? null : note ? "checked-out" : "remote", commit: today }));
 	const edits = verdicts.map((v): ResultEdit => ({
 		number: v.edit.number, step: v.edit.stepId, project: v.project === null ? null : names.get(v.project)!,
-		path: v.project === null || namesHome(v.path, home) ? null : v.path,
+		path: v.project === null || namesHome(v.path, homes) ? null : v.path,
 		mark: v.mark, reason: v.reason, share: v.share, replacedBy: v.replacedBy, stillThere: v.stillThere,
 	}));
 	const text = `${visible(JSON.stringify({ format: FORMAT, session, made: made.toISOString(), projects, edits }))}\n`;

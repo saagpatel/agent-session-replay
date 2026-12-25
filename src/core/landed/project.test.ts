@@ -263,6 +263,8 @@ test("--out writes the result for the app into a new file, whole or not at all",
 	assert.match(again.stderr, /Nothing was written to .*EEXIST/);
 	assert.equal(readFileSync(out, "utf8"), text);
 	for (const args of [["--out"], ["--out", "--json"], ["--out", join(folder, "result.txt")]]) assert.match(script([path, ...args]).stderr, /ends in \.json/);
+	assert.match(script([path, `--out=${join(folder, "third.json")}`]).stderr, /with a space between them/);
+	assert.ok(!existsSync(join(folder, "third.json")));
 	const json = script(["--out", join(folder, "second.json"), path, "--json"]);
 	assert.equal(JSON.parse(json.stdout).verdicts.length, 3, "--json prints nothing else");
 	assert.deepEqual(readdirSync(folder).sort(), ["result.json", "second.json"]);

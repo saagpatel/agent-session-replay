@@ -424,6 +424,7 @@ body {
 	color: var(--text);
 }
 .landed__list code,
+.landed__note,
 .landed dd {
 	overflow-wrap: anywhere;
 }
