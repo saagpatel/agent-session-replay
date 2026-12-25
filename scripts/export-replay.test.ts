@@ -26,6 +26,13 @@ const LONG_CAPTION = "Long caption. ".repeat(10).trim();
 const FADE_MS = 400;
 
 /** Counted apart from the planner: every letter a viewer sees on the page, step lines included. */
+test("a very long lane name does not stall pagination", () => {
+	const scene = crowdedScene();
+	const pages = planScenePages({ ...scene, steps: scene.steps.map((step) => ({ ...step, lane: "x".repeat(300) })) });
+	assert.ok(pages.length < 20);
+	assert.equal(pages.flatMap((page) => page.steps).length, scene.steps.length);
+});
+
 function lettersOn(page: ReturnType<typeof planScenePages>[number], heading: string): number {
 	return letterCount([page.page === 1 ? heading : "", ...page.steps.map((step) => clip(step.label, 60) + step.status + (step.lane ?? "")), ...page.captions.map((caption) => caption.text)].join(""));
 }
