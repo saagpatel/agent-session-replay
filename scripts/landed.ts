@@ -27,7 +27,7 @@ const rows = (text: string | null, end = "\n") => (text ?? "").split(end).filter
 function ask(dir: string, args: readonly string[], paths: readonly string[], refused: Set<string>): string[] {
 	if (!paths.length) return [];
 	const { status, stdout } = run([...SAFE, "-C", dir, ...args], paths.map((path) => `${path}\0`).join(""));
-	if (status === 0 || status === 1) return rows(stdout.toString(), "\0");
+	if (status === 0 || status === 1) return stdout.toString().split("\0").slice(0, -1); // an empty answer is one, too
 	if (paths.length === 1) { refused.add(paths[0]!); return []; }
 	const half = paths.length >> 1;
 	return [...ask(dir, args, paths.slice(0, half), refused), ...ask(dir, args, paths.slice(half), refused)];
@@ -105,8 +105,10 @@ export function gitSnapshot(dir: string, today: string, edits: ReadonlyArray<{ a
 		if (changes.has(path)) base.set(path, idOf(mode, id));
 	}
 	for (const path of seen) odd.delete(path);
-	const filters = readable ? ask(dir, ["check-attr", "-z", "--stdin", `--source=${today}`, "filter"], paths, odd) : [];
-	for (let i = 0; i < filters.length; i += 3) if (!/^(unspecified|unset)$/.test(filters[i + 2]!)) odd.add(filters[i]!);
+	for (const source of readable ? [today, ...(first ? [first] : [])] : []) {
+		const filters = ask(dir, ["check-attr", "-z", "--stdin", `--source=${source}`, "filter"], paths, odd);
+		for (let i = 0; i < filters.length; i += 3) if (!/^(unspecified|unset)$/.test(filters[i + 2]!)) odd.add(filters[i]!);
+	}
 	const texts = blobs(dir, [...new Set([...base.values(), ...[...changes.values()].flatMap((ids) => [...ids.values()])])]);
 	return {
 		before,
@@ -141,6 +143,8 @@ export class Projects {
 	private readonly tops = new Map<string, { project: string; here: string } | null>();
 	private readonly names: string[];
 	private readonly root: string;
+	/** A folder with files for each project. A bare repository has none of its own. */
+	private readonly desks = new Map<string, string>();
 	constructor(root: string) {
 		this.root = root;
 		this.names = existsSync(root) ? readdirSync(root).filter((name) => existsSync(join(root, name, ".git"))).sort((a, b) => b.length - a.length) : [];
@@ -149,7 +153,9 @@ export class Projects {
 	private top(dir: string): { project: string; here: string } | null {
 		if (!this.tops.has(dir)) {
 			const project = git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")?.trim().replace(/\/\.git$/, "");
-			this.tops.set(dir, project ? { project, here: git(dir, "rev-parse", "--show-toplevel")?.trim() ?? project } : null);
+			const here = project && (git(dir, "rev-parse", "--show-toplevel")?.trim() ?? project);
+			this.tops.set(dir, project && here ? { project, here } : null);
+			if (project && here && !this.desks.has(project)) this.desks.set(project, git(project, "rev-parse", "--is-inside-work-tree")?.trim() === "true" ? project : here);
 		}
 		return this.tops.get(dir)!;
 	}
@@ -182,8 +188,8 @@ export class Projects {
 		const places = files.map((file) => this.locate(file)), ignored = new Set<string>(), refused = new Set<string>();
 		const key = (dir: string, path: string) => `${dir}\0${path}`;
 		for (const dir of new Set(places.flatMap(({ project }) => project ?? []))) {
-			const paths = places.filter(({ project }) => project === dir).map(({ path }) => `./${path}`), not = new Set<string>();
-			for (const path of ask(dir, ["check-ignore", "-z", "--stdin"], paths, not)) ignored.add(key(dir, path));
+			const paths = [...new Set(places.filter(({ project }) => project === dir).map(({ path }) => `./${path}`))], not = new Set<string>();
+			for (const path of ask(this.desks.get(dir)!, ["check-ignore", "-z", "--stdin"], paths, not)) ignored.add(key(dir, path));
 			for (const path of not) refused.add(key(dir, path));
 		}
 		return places.map((place, i) => {
