@@ -256,7 +256,6 @@ test("--out writes the result for the app into a new file, whole or not at all",
 	const text = readFileSync(out, "utf8"), result = readResult(text);
 	assert.deepEqual([result.session, result.projects[0]!.commit, result.edits.map((e) => e.mark)], ["s", git(dir, ["rev-parse", "HEAD"]), ["absent", "outside", "absent"]]);
 	assert.deepEqual(result.projects.map((p) => [p.name, p.branch]), [["app", "remote"], ["local", "checked-out"]]);
-	assert.equal(statSync(out).mode & 0o777, 0o600);
 	for (const secret of [root, LINE.replace(/\s/g, ""), LINE]) assert.ok(!text.includes(secret));
 	const again = script([path, "--out", out]);
 	assert.notEqual(again.status, 0);
@@ -268,4 +267,5 @@ test("--out writes the result for the app into a new file, whole or not at all",
 	const json = script(["--out", join(folder, "second.json"), path, "--json"]);
 	assert.equal(JSON.parse(json.stdout).verdicts.length, 3, "--json prints nothing else");
 	assert.deepEqual(readdirSync(folder).sort(), ["result.json", "second.json"]);
+	assert.equal(statSync(out).mode & 0o777, 0o600);
 });
