@@ -1,16 +1,16 @@
 /**
- * Proof that the watch loop still turns: one small file, replaced after every
+ * Proof that the watch loop still turns: one small file, rewritten after every
  * finished round. It holds the time, this process id and the boot id, and
  * nothing about any session. A monitor compares the time with its own clock,
  * so a frozen loop shows up as an old file even while the process is alive.
  */
 
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import {
-	closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync,
+	closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync,
+	realpathSync, statSync, writeSync,
 } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 export type Heartbeat = {
 	observed_at: string;
@@ -26,84 +26,109 @@ export function heartbeatPath(statePath: string): string {
 	return `${resolve(statePath)}.heartbeat`;
 }
 
+const BOOT_ID = /^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/;
+
 /** Every start of the machine has its own id, on macOS and on Linux. */
 export function readBootId(platform: string = process.platform): string {
 	const id = (platform === "darwin"
 		? execFileSync("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], { encoding: "utf8", timeout: 5000 })
 		: readFileSync("/proc/sys/kernel/random/boot_id", "utf8")).trim();
-	if (!/^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/.test(id)) {
+	if (!BOOT_ID.test(id)) {
 		throw new Error("the system gave no usable boot id");
 	}
 	return id;
 }
 
-/**
- * Only an earlier heartbeat, or a file a power cut left empty, may be replaced.
- * Opened without following a link or waiting for a pipe, so a strange entry at
- * this path can neither be destroyed nor hold up the watch loop.
- */
-function assertReplaceable(path: string): void {
-	let file: number;
-	try {
-		file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-		throw error;
-	}
-	try {
-		const found = fstatSync(file);
-		if (found.isFile() && (found.size === 0 || (found.size < 1024 && isHeartbeat(readFileSync(file, "utf8"))))) return;
-	} finally {
-		closeSync(file);
-	}
-	throw new Error(`${path} holds something else and was left alone`);
-}
+/** Every beat fills the same number of bytes, so one write replaces the last one whole. */
+const SIZE = 192;
 
 function isHeartbeat(text: string): boolean {
 	try {
 		const found: unknown = JSON.parse(text);
-		return typeof found === "object" && found !== null && Object.keys(found).sort().join() === "boot_id,observed_at,pid";
+		if (typeof found !== "object" || found === null || Object.keys(found).length !== 3) return false;
+		const { observed_at: time, pid, boot_id: boot } = found as Record<string, unknown>;
+		return typeof time === "string" && new Date(time).toISOString() === time
+			&& typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0
+			&& typeof boot === "string" && BOOT_ID.test(boot);
 	} catch {
 		return false;
 	}
 }
 
-/** Readers see the old file or the new one, never half of one. */
-export function writeHeartbeat(path: string, beat: Heartbeat): void {
-	mkdirSync(dirname(path), { recursive: true });
-	assertReplaceable(path);
-	// A fresh name each time: nothing else can own it, so removing it is safe.
-	const stage = `${path}.${randomUUID()}.tmp`;
-	const file = openSync(stage, "wx", 0o600);
+function ifThere<T>(read: () => T): T | undefined {
 	try {
-		try {
-			writeFileSync(file, `${JSON.stringify(beat)}\n`);
-		} finally {
-			closeSync(file);
-		}
-		renameSync(stage, path);
+		return read();
 	} catch (error) {
-		unlinkSync(stage);
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		throw error;
 	}
 }
 
+/** Whether the state file is a link that ends at the heartbeat, also when nothing is there yet. */
+function leadsTo(statePath: string, path: string): boolean {
+	const place = (name: string) => join(realpathSync(dirname(name)), basename(name));
+	let next = resolve(statePath);
+	for (let step = 0; step < 40; step += 1) {
+		const found = ifThere(() => place(next));
+		if (found === undefined) return false;
+		if (found === place(path)) return true;
+		if (!ifThere(() => lstatSync(found))?.isSymbolicLink()) return false;
+		next = resolve(dirname(found), readlinkSync(found));
+	}
+	return true; // a loop of links leads nowhere good
+}
+
+const same = (a: { dev: number; ino: number }, b?: { dev: number; ino: number }) => a.dev === b?.dev && a.ino === b?.ino;
+
 /**
- * Writes one beat per finished round. A failure is reported once, then retried
- * quietly every round: the watchdog keeps watching, and the old file ages.
+ * Opens the watchdog's own file: a new one, an earlier heartbeat, or a file a
+ * power cut left empty. Never follows a link or waits for a pipe. Whatever else
+ * is at this path stays as it is.
+ */
+function openOwn(path: string): number {
+	const safe = constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+	const file = ifThere(() => openSync(path, safe))
+		?? openSync(path, safe | constants.O_CREAT | constants.O_EXCL, 0o600);
+	const found = fstatSync(file);
+	const ours = found.isFile() && found.nlink === 1
+		&& (found.size === 0 || (found.size < 1024 && isHeartbeat(readFileSync(file, "utf8"))));
+	if (ours) return file;
+	closeSync(file);
+	throw new Error(`${path} holds something else and was left alone`);
+}
+
+/**
+ * Writes one beat per finished round, through one handle on the watchdog's own
+ * file. Nothing is renamed, replaced or removed, so whatever another process
+ * puts at this path is safe: the next round sees that the handle and the path
+ * no longer agree and starts over. A failure is reported once, then retried
+ * quietly every round: the watchdog keeps watching, and the old beat ages.
  */
 export function heartbeatWriter(
-	path: string,
+	statePath: string,
 	warn: (message: string) => void,
 	bootId: () => string = readBootId,
 	pid: number = process.pid,
 ): (now: Date) => void {
+	const path = heartbeatPath(statePath);
 	let boot: string | undefined;
+	let file: number | undefined;
 	let warned = false;
 	return (now) => {
 		try {
 			boot ??= bootId();
-			writeHeartbeat(path, { observed_at: now.toISOString(), pid, boot_id: boot });
+			mkdirSync(dirname(path), { recursive: true });
+			if (leadsTo(statePath, path)) throw new Error(`${statePath} is a link to the heartbeat`);
+			if (file !== undefined && !same(fstatSync(file), ifThere(() => lstatSync(path)))) {
+				closeSync(file);
+				file = undefined;
+			}
+			file ??= openOwn(path);
+			const own = fstatSync(file);
+			if (same(own, ifThere(() => statSync(statePath)))) throw new Error(`${statePath} is the heartbeat`);
+			const beat: Heartbeat = { observed_at: now.toISOString(), pid, boot_id: boot };
+			writeSync(file, `${JSON.stringify(beat).padEnd(SIZE - 1)}\n`, 0);
+			if (own.size > SIZE) ftruncateSync(file, SIZE);
 			warned = false;
 		} catch (error) {
 			if (!warned) warn(`watchdog: cannot write heartbeat: ${String(error)}`);

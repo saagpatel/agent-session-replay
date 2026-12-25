@@ -16,7 +16,7 @@ The repository contains a browser app, a Tauri desktop shell, a TypeScript parsi
 ### Known risks
 
 - Very large sessions may eventually need timeline virtualization.
-- The optional watchdog reads recently changed session files and can invoke a local notification adapter when explicitly run. It does not kill, pause, or modify sessions. While it watches, it replaces one small heartbeat file with the time, its process id and the boot id, so a frozen watchdog can be noticed. Filesystem discovery gaps are reported as partial, operator-actionable results; missing roots and sidechain directories remain expected and silent.
+- The optional watchdog reads recently changed session files and can invoke a local notification adapter when explicitly run. It does not kill, pause, or modify sessions. While it watches, it rewrites one small heartbeat file with the time, its process id and the boot id, so a frozen watchdog can be noticed. Filesystem discovery gaps are reported as partial, operator-actionable results; missing roots and sidechain directories remain expected and silent.
 - Handled adapter receipts prove the adapter handled an attempt. They do not prove that a notification appeared or that a person read it.
 - A clean local build does not prove independent desktop installation or acceptance on another machine.
 

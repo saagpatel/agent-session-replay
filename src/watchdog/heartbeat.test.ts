@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
-	existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync,
-	truncateSync, writeFileSync,
+	existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync,
+	symlinkSync, truncateSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,15 +23,16 @@ function folder(): { root: string; clean: () => void } {
 test("a beat holds the time, the process id and the boot id, and nothing else", () => {
 	const { root, clean } = folder();
 	try {
-		const path = join(root, "state", "heartbeat.json");
-		heartbeatWriter(path, assert.fail, () => BOOT, 4321)(new Date("2026-12-24T20:00:00Z"));
+		const state = join(root, "state", "state.json");
+		const path = heartbeatPath(state);
+		heartbeatWriter(state, assert.fail, () => BOOT, 4321)(new Date("2026-12-24T20:00:00Z"));
 		assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), {
 			observed_at: "2026-12-24T20:00:00.000Z",
 			pid: 4321,
 			boot_id: BOOT,
 		});
 		assert.equal(statSync(path).mode & 0o777, 0o600);
-		assert.deepEqual(readdirSync(join(root, "state")), ["heartbeat.json"]);
+		assert.deepEqual(readdirSync(join(root, "state")), ["state.json.heartbeat"]);
 	} finally {
 		clean();
 	}
@@ -43,7 +44,7 @@ test("leftovers and strange files beside the beat are neither used nor removed",
 		const path = join(root, "state.json.heartbeat");
 		const strange = [`${path}.tmp`, `${path}.7.tmp`, join(root, ".heartbeat-7.tmp")];
 		for (const file of strange) writeFileSync(file, "not ours");
-		const beat = heartbeatWriter(path, assert.fail, () => BOOT, 7);
+		const beat = heartbeatWriter(join(root, "state.json"), assert.fail, () => BOOT, 7);
 		beat(new Date(1000));
 		beat(new Date(2000));
 		assert.equal(JSON.parse(readFileSync(path, "utf8")).observed_at, new Date(2000).toISOString());
@@ -59,10 +60,11 @@ test("a failing write warns once, never throws, and warns again after a recovery
 	try {
 		const blocked = join(root, "blocked");
 		mkdirSync(blocked);
-		const path = join(blocked, "heartbeat.json");
+		const state = join(blocked, "state.json");
+		const path = heartbeatPath(state);
 		mkdirSync(path);
 		const warnings: string[] = [];
-		const beat = heartbeatWriter(path, (line) => warnings.push(line), () => BOOT, 7);
+		const beat = heartbeatWriter(state, (line) => warnings.push(line), () => BOOT, 7);
 		beat(new Date());
 		beat(new Date());
 		assert.equal(warnings.length, 1);
@@ -87,9 +89,10 @@ test("the beat has its own name beside the state file, its lock and its stage", 
 		const state = join(real, "state.json");
 		const others = [state, `${state}.lock`, `${state}.owned-stage.tmp`];
 		for (const file of others) writeFileSync(file, "kept");
-		const path = heartbeatPath(join(root, "alias", "state.json"));
+		const aliased = join(root, "alias", "state.json");
+		const path = heartbeatPath(aliased);
 		assert.equal(path, join(root, "alias", "state.json.heartbeat"));
-		heartbeatWriter(path, assert.fail, () => BOOT, 7)(new Date());
+		heartbeatWriter(aliased, assert.fail, () => BOOT, 7)(new Date());
 		for (const file of others) assert.equal(readFileSync(file, "utf8"), "kept");
 		assert.equal(readdirSync(real).length, others.length + 1);
 	} finally {
@@ -97,31 +100,99 @@ test("the beat has its own name beside the state file, its lock and its stage", 
 	}
 });
 
-test("a file that is not a heartbeat is never replaced", () => {
+/** One beat, and what the writer had to say about it. */
+function beatOnce(state: string): string[] {
+	const warnings: string[] = [];
+	heartbeatWriter(state, (line) => warnings.push(line), () => BOOT, 7)(new Date());
+	return warnings;
+}
+
+test("only an earlier heartbeat or an empty file is written over", () => {
 	const { root, clean } = folder();
 	try {
-		const path = join(root, "state.json.heartbeat");
-		symlinkSync(path, join(root, "state.json"));
-		for (const kept of ['{"version":1,"alerts":{"a":1}}', '{"observed_at":"x","pid":1,"boot_id":"y","more":1}', "[]", "null"]) {
+		const state = join(root, "state.json");
+		const path = heartbeatPath(state);
+		const good = { observed_at: "2026-12-24T20:00:00.000Z", pid: 1, boot_id: BOOT };
+		const foreign: unknown[] = [
+			{ version: 1, alerts: { a: 1 } }, { ...good, more: 1 }, [], null, { "boot_id,observed_at,pid": 1 },
+			{ ...good, pid: 0 }, { ...good, pid: "1" }, { ...good, pid: 1.5 }, { ...good, boot_id: "y" },
+			{ ...good, observed_at: "x" }, { ...good, observed_at: "2026-12-24" }, { ...good, observed_at: 1 },
+		];
+		for (const kept of foreign.map((value) => JSON.stringify(value))) {
 			writeFileSync(path, kept);
-			const warnings: string[] = [];
-			heartbeatWriter(path, (line) => warnings.push(line), () => BOOT, 7)(new Date());
+			assert.match(beatOnce(state).join(), /left alone/, kept);
 			assert.equal(readFileSync(path, "utf8"), kept);
-			assert.match(warnings.join(), /left alone/);
-			assert.equal(readdirSync(root).length, 2, "no staging file stays behind");
 		}
-		writeFileSync(path, "");
-		heartbeatWriter(path, assert.fail, () => BOOT, 7)(new Date());
-		assert.equal(JSON.parse(readFileSync(path, "utf8")).pid, 7);
+		for (const earlier of ["", JSON.stringify(good), `${JSON.stringify(good).padEnd(900)}\n`]) {
+			writeFileSync(path, earlier);
+			assert.deepEqual(beatOnce(state), []);
+			assert.equal(JSON.parse(readFileSync(path, "utf8")).pid, 7);
+			assert.equal(statSync(path).size, 192);
+		}
+		assert.deepEqual(readdirSync(root), ["state.json.heartbeat"]);
 	} finally {
 		clean();
 	}
 });
 
-test("a link, a pipe or a huge file at the path is left alone without waiting", { timeout: 5_000 }, () => {
+test("a state file that leads to the heartbeat keeps its place, there or not", () => {
 	const { root, clean } = folder();
 	try {
-		const path = join(root, "state.json.heartbeat");
+		const state = join(root, "state.json");
+		const path = heartbeatPath(state);
+		const middle = join(root, "middle");
+		const routes: Record<string, () => void> = {
+			direct: () => symlinkSync(path, state),
+			relative: () => symlinkSync("state.json.heartbeat", state),
+			"two steps": () => { symlinkSync(path, middle); symlinkSync("middle", state); },
+			loop: () => { symlinkSync(state, middle); symlinkSync(middle, state); },
+		};
+		for (const [name, make] of Object.entries(routes)) {
+			for (const target of [undefined, "", '{"version":1}']) {
+				make();
+				if (target !== undefined) writeFileSync(path, target);
+				assert.equal(beatOnce(state).length, 1, name);
+				assert.equal(existsSync(path) ? readFileSync(path, "utf8") : undefined, target, name);
+				for (const file of [state, middle, path]) rmSync(file, { force: true });
+			}
+		}
+		writeFileSync(path, "");
+		linkSync(path, state);
+		assert.equal(beatOnce(state).length, 1);
+		assert.equal(readFileSync(path, "utf8"), "");
+	} finally {
+		clean();
+	}
+});
+
+test("a file put at the path between two rounds is never touched", () => {
+	const { root, clean } = folder();
+	try {
+		const state = join(root, "state.json");
+		const path = heartbeatPath(state);
+		const warnings: string[] = [];
+		const beat = heartbeatWriter(state, (line) => warnings.push(line), () => BOOT, 7);
+		beat(new Date(1000));
+		writeFileSync(join(root, "foreign"), "not ours");
+		renameSync(join(root, "foreign"), path);
+		beat(new Date(2000));
+		beat(new Date(3000));
+		assert.equal(readFileSync(path, "utf8"), "not ours");
+		assert.equal(warnings.length, 1);
+		rmSync(path);
+		beat(new Date(4000));
+		assert.equal(JSON.parse(readFileSync(path, "utf8")).observed_at, new Date(4000).toISOString());
+		assert.deepEqual(readdirSync(root), ["state.json.heartbeat"]);
+	} finally {
+		clean();
+	}
+});
+
+test("a link, a pipe or a huge file at the path is left alone without waiting", () => {
+	const { root, clean } = folder();
+	try {
+		const state = join(root, "state.json");
+		const path = heartbeatPath(state);
 		const beside = join(root, "beside");
 		const strange: Record<string, () => void> = {
 			"dangling link": () => symlinkSync(join(root, "nowhere"), path),
@@ -130,13 +201,21 @@ test("a link, a pipe or a huge file at the path is left alone without waiting", 
 			pipe: () => { execFileSync("mkfifo", [path]); },
 			"huge file": () => { writeFileSync(path, ""); truncateSync(path, 2 ** 30); },
 			"blank lines": () => writeFileSync(path, "\n \n"),
+			"second name of a file": () => { writeFileSync(beside, ""); linkSync(beside, path); },
 		};
+		// In a process of its own: a writer that waits for the pipe is ended after five seconds.
+		const program = `
+			import { heartbeatWriter } from ${JSON.stringify(new URL("./heartbeat.ts", import.meta.url).href)};
+			heartbeatWriter(process.argv[1], (line) => console.log(line), () => "${BOOT}", 7)(new Date());
+		`;
 		for (const [name, make] of Object.entries(strange)) {
 			make();
 			const before = lstatSync(path);
-			const warnings: string[] = [];
-			heartbeatWriter(path, (line) => warnings.push(line), () => BOOT, 7)(new Date());
-			assert.equal(warnings.length, 1, name);
+			const said = execFileSync(process.execPath, [
+				"--experimental-strip-types", "--input-type=module", "--eval", program, state,
+			], { encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] });
+			assert.equal(said.trim().split("\n").length, 1, name);
+			assert.match(said, /cannot write heartbeat/, name);
 			assert.deepEqual([lstatSync(path).ino, lstatSync(path).size], [before.ino, before.size], name);
 			rmSync(path);
 			rmSync(beside, { force: true });

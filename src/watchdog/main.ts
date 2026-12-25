@@ -18,7 +18,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { localNotificationDefaults } from "./config.ts";
-import { heartbeatPath, heartbeatWriter } from "./heartbeat.ts";
+import { heartbeatWriter } from "./heartbeat.ts";
 import {
 	terminalLine,
 	terminalStateForFailure,
@@ -150,7 +150,7 @@ try {
 		);
 		const beat = config.dryRun
 			? undefined
-			: heartbeatWriter(heartbeatPath(args.state), (message) => console.error(message));
+			: heartbeatWriter(args.state, (message) => console.error(message));
 		// Sequential loop, never overlapping ticks; a tick failure logs and continues.
 		while (!stopping) {
 			try {
