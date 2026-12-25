@@ -22,6 +22,8 @@ export interface SessionFile {
 	mtimeMs: number;
 	/** A sidechain listing or stat failed: the parse is not a complete pass. */
 	incomplete?: boolean;
+	/** Sidechains older than the window were left out: a finding can be absent only because of that. */
+	olderSidechains?: boolean;
 	/** Total bytes across main + sidechains. */
 	sizeBytes: number;
 }
