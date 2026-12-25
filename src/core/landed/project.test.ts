@@ -117,6 +117,35 @@ test("a snapshot reads files at every commit it names, and tells absent from unr
 	assert.equal(gitSnapshot(dir, "1".repeat(40), [{ at: at(15), path: "src/a.ts" }]).before(at(15)), undefined);
 });
 
+test("what is not plain text, a link, or known only by another spelling cannot be read", () => {
+	const dir = repo("bytes/app"), names = ["utf16.ts", "latin.ts", "lfs.ts", "filtered.dat", "link.ts", "CASE.ts", "cafe\u0301.ts", "src/a.ts"];
+	put(join(dir, ".gitattributes"), "*.dat filter=secret\n");
+	for (const [name, bytes] of [["utf16.ts", Buffer.from(OLD, "utf16le")], ["latin.ts", Buffer.from("caf\u00e9 = 1;", "latin1")], ["lfs.ts", "version https://git-lfs.github.com/spec/v1\noid sha256:1\nsize 1\n"], ["filtered.dat", OLD], ["case.ts", OLD], ["caf\u00e9.ts", OLD]] as const) writeFileSync(join(dir, name), bytes);
+	symlinkSync("src/a.ts", join(dir, "link.ts"));
+	git(dir, ["add", "."]);
+	git(dir, ["commit", "-qm", "bytes"], 5);
+	const today = git(dir, ["rev-parse", "HEAD"]);
+	for (const minute of [1, 10]) {
+		const snapshot = gitSnapshot(dir, today, names.map((path) => ({ at: at(minute), path })));
+		assert.deepEqual(names.map((path) => snapshot.read(today, path)), [...Array(7).fill(undefined), OLD], `from minute ${minute}`);
+	}
+	fetched(dir);
+	commit(dir, 20, { "src/a.ts": OLD + LINE });
+	fetched(dir);
+	assert.deepEqual(judge(session([join(dir, "link.ts")])).marks, ["kept"], "an edit through a link changes the file it points to");
+	if (existsSync(join(dir, "SRC/A.ts"))) assert.deepEqual(judge(session([join(dir, "SRC/A.ts")])).marks, ["kept"], "a disk that ignores case");
+});
+
+test("dates that lie and replaced commits do not change what was there before", () => {
+	const dir = repo("dates/app"), early = commit(dir, 30, { "src/a.ts": "future" }), today = commit(dir, 20, { "src/a.ts": "past" });
+	const times = [at(10), at(25), at(35)], snapshot = gitSnapshot(dir, today, times.map((time) => ({ at: time, path: "src/a.ts" })));
+	assert.deepEqual(times.map((time) => snapshot.before(time)), [git(dir, ["rev-parse", "HEAD~2"]), undefined, today]);
+	git(dir, ["replace", today, early]);
+	put(join(dir, ".git/info/grafts"), `${today}\n`);
+	const real = gitSnapshot(dir, today, [{ at: at(10), path: "src/a.ts" }]);
+	assert.deepEqual([real.read(today, "src/a.ts"), real.since(real.before(at(10))!, "src/a.ts")!.length], ["past", 2]);
+});
+
 test("what a partial or shallow clone lacks is unknown, and nothing is fetched or run", () => {
 	const source = repo("source/app", false), loud = join(root, "bin", "loud");
 	for (const minute of [5, 20]) commit(source, minute, { "src/a.ts": `${OLD}// ${minute}\n`, ".gitattributes": "*.ts diff=loud\n" });
@@ -163,6 +192,10 @@ test("Projects.placeAll: a removed worktree by its name, tracked files, and fold
 	for (const name of ["app-fix", "app_fix", "app.fix"]) assert.deepEqual(place(`${trees}/${name}/src/a.ts`), [dir, "src/a.ts", "project-guessed"]);
 	assert.deepEqual(place(`${trees}/application-docs/src/a.ts`), [null, `${trees}/application-docs/src/a.ts`, "place-unknown"]);
 	assert.deepEqual(place(`${dir}/.claude/worktrees/any/src/a.ts`), [dir, "src/a.ts", undefined]);
+	assert.deepEqual(place(`${trees}/app/src//x/.././a.ts`), [dir, "src/a.ts", undefined]);
+	assert.deepEqual(place(`${trees}/app/../../a.ts`), [null, `${trees}/app/../../a.ts`, "place-unknown"]);
+	symlinkSync("src", join(dir, "folder"));
+	assert.deepEqual(places.placeAll([`${trees}/app/folder/a.ts`, `${trees}/app/src/a.ts`]).map(({ project }) => project), [null, dir], "one path that git refuses spoils no other");
 	const broken = `${trees}/broken/src/a.ts`;
 	put(join(trees, "broken/.git"), "gitdir: /nowhere\n");
 	mkdirSync(join(trees, "broken/src"));

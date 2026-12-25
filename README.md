@@ -146,7 +146,7 @@ node --experimental-strip-types scripts/landed.ts <session.jsonl>
 # 41 kept, 3 undone by the session itself, 6 not on the default branch, 2 unknown. Still there today: 38.
 ```
 
-It reads the session and git, and changes nothing. It never uses the network, not even for what a partial clone lacks (git must know `--no-lazy-fetch`), and runs no program from a repository's settings. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
+It reads the session and git, and changes nothing. It never uses the network, not even for what a partial clone lacks (git must know `--no-lazy-fetch`), runs no program from a repository's settings, and ignores replaced commits and grafts. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
 
 An edit's own lines are those its file did not have on the default branch just before the edit was made. Lines are compared whole and without spaces. Only a line of 40 characters or more may be spread over several lines, for formatters that wrap. An edit that only removed lines is kept when they stand there less often.
 
@@ -155,20 +155,20 @@ The default branch is the one the clone last saw on `origin`, along its first pa
 | What the session and git show | Verdict |
 |---|---|
 | The file is outside every project, or git ignores and does not track it | **outside** |
-| The project, its default branch, or the file just before the edit cannot be told, as in a shallow clone | unknown |
+| The project, its default branch, or the file just before the edit cannot be told or read, as in a shallow clone, or when commit dates run backwards around the edit | unknown |
 | The edit has no lines of its own, or only very short ones | unknown |
 | A version of the file on the default branch since the edit has at least half of its lines | **kept** |
-| Later edits of the session took nearly all of its lines out of the same file, and none put them back or only reworked them | **undone** |
+| Later edits of the session took nearly all of its lines out of the same file, no copy that the session put in is left, and none was put elsewhere or only reworked | **undone** |
 | A version has fewer than half of its lines | unknown, with the share |
-| Something new in a version looks like one of its lines reworked, or the search got too long to tell | unknown |
-| A version of the file cannot be read | unknown |
+| Something new in a version looks like one of its lines reworked, where quote signs, commas and semicolons do not count, or the search got too long to tell | unknown |
+| A version of the file cannot be read: it is missing in this clone, not UTF-8 text, a link, a Git LFS pointer, under a `filter` attribute, or git knows the path only in another case or accent form | unknown |
 | The edit only removed lines, and the whole file is gone or the session itself had added one of those lines | unknown |
 | The project was only guessed from the start of a removed worktree's name | unknown |
 | Every version can be read, and none has any of its lines | **absent** |
 
-Absent says nothing about other branches, open pull requests, or anything after the last fetch. For an edit that only removed lines, it means that they are still there.
+Absent says nothing about other branches, open pull requests, or anything after the last fetch. For an edit that only removed lines, it means that they are still there. A line that was heavily reworked can read as absent too: the search for likenesses only raises doubt, it does not find everything.
 
-Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell command wrote. A file is followed by its path, so work that moved to another file is absent. If someone else brought the same lines after the edit, or removed the same lines, it reads as kept.
+Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell command wrote. A file is followed by its path, so work that moved to another file is absent. If someone else brought the same lines after the edit, or removed the same lines, it reads as kept. A Write or edit at the same path that was meant for another branch marks the earlier edit as undone.
 
 ## Export Equivalence
 

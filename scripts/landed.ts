@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseTranscript } from "../src/core/parse.ts";
 import { sessionEdits } from "../src/core/landed/edits.ts";
@@ -14,7 +14,7 @@ import { judgeEdits, summarize, summaryLine, type EditVerdict, type PlacedEdit, 
 /** A partial clone would fetch what it lacks, and settings can name a program to run. Neither may happen here. */
 const SAFE = ["--no-lazy-fetch", "--no-pager", "-c", "core.fsmonitor=false", "-c", "log.showRoot=true"];
 function run(args: string[], input = "", maxBuffer = 256 * 1024 * 1024) {
-	const { status, stdout } = spawnSync("git", args, { input, maxBuffer, timeout: 60_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+	const { status, stdout } = spawnSync("git", args, { input, maxBuffer, timeout: 60_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" } });
 	return { status, stdout };
 }
 function git(dir: string, ...args: string[]): string | null {
@@ -22,6 +22,22 @@ function git(dir: string, ...args: string[]): string | null {
 	return status === 0 ? stdout.toString() : null;
 }
 const rows = (text: string | null, end = "\n") => (text ?? "").split(end).filter(Boolean);
+
+/** Asks git about many paths at once. When it refuses, half of them at a time, so that one odd path spoils no other. */
+function ask(dir: string, args: readonly string[], paths: readonly string[], refused: Set<string>): string[] {
+	if (!paths.length) return [];
+	const { status, stdout } = run([...SAFE, "-C", dir, ...args], paths.map((path) => `${path}\0`).join(""));
+	if (status === 0 || status === 1) return rows(stdout.toString(), "\0");
+	if (paths.length === 1) { refused.add(paths[0]!); return []; }
+	const half = paths.length >> 1;
+	return [...ask(dir, args, paths.slice(0, half), refused), ...ask(dir, args, paths.slice(half), refused)];
+}
+
+/** Text as git keeps it. Undefined for anything else, such as a picture, UTF-16 or a pointer to a file kept in another place. */
+function textOf(bytes: Buffer): string | undefined {
+	if (bytes.includes(0) || bytes.toString("latin1", 0, 42) === "version https://git-lfs.github.com/spec/v1") return undefined;
+	try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return undefined; }
+}
 
 /** File contents held at once. What does not fit counts as unreadable. */
 const MAX_BYTES = 256 * 1024 * 1024;
@@ -40,44 +56,63 @@ function blobs(dir: string, ids: readonly string[]): Map<string, string> {
 		const line = all.indexOf(10, at), [id, , size] = all.toString("latin1", at, line).split(" ") as [string, string, string];
 		const end = line + 1 + Number(size);
 		if (line < 0 || !(end < all.length)) break;
-		texts.set(id, all.toString("utf8", line + 1, end));
+		const text = textOf(all.subarray(line + 1, end));
+		if (text !== undefined) texts.set(id, text);
 		at = end + 1;
 	}
 	return texts;
 }
+
+/** Stands for the content of a symbolic link: the lines are in the file it points to. */
+const LINK = "link";
 
 /** The default branch since the first of these edits: which commit changed which of their files, read once. */
 export function gitSnapshot(dir: string, today: string, edits: ReadonlyArray<{ at: string | null; path: string }>): RepoSnapshot {
 	const log = rows(git(dir, "rev-list", "--first-parent", "--timestamp", today)).map((row) => row.split(" ") as [string, string]);
 	const whole = git(dir, "rev-parse", "--is-shallow-repository")?.trim() === "false";
 	const position = new Map(log.map(([, commit], i) => [commit, i]));
+	// A clock that was wrong makes the order of dates and commits differ. Then nobody can tell what was there at a time in between.
+	const latest = log.map(([seconds]) => Number(seconds));
+	for (let i = latest.length - 2; i >= 0; i--) latest[i] = Math.max(latest[i]!, latest[i + 1]!);
 	const before = (time: string) => {
-		const second = Date.parse(time) / 1000;
-		return log.find(([seconds]) => Number(seconds) <= second)?.[1] ?? (whole && log.length ? null : undefined);
+		const second = Date.parse(time) / 1000, at = log.findIndex(([seconds]) => Number(seconds) <= second);
+		if (at < 0) return whole && log.length ? null : undefined;
+		return latest[at]! <= second ? log[at]![1] : undefined;
 	};
 	const starts = edits.map(({ at }) => (at === null ? undefined : before(at))).filter((start) => start !== undefined);
 	const first = starts.includes(null) ? null : (starts.sort((a, b) => position.get(b!)! - position.get(a!)!)[0] ?? null);
 
 	const paths = [...new Set(edits.map(({ path }) => path))], base = new Map<string, string>(), changes = new Map(paths.map((path) => [path, new Map<number, string>()]));
+	// Paths that prove nothing: git knows them only in another case or accent form, or runs them through a filter.
+	const odd = new Set<string>(), seen = new Set<string>(), fold = (path: string) => path.normalize("NFC").toLowerCase(), folded = new Map<string, string[]>();
+	for (const path of paths) folded.set(fold(path), [...(folded.get(fold(path)) ?? []), path]);
+	const note = (path: string) => { seen.add(path); for (const other of folded.get(fold(path)) ?? []) if (other !== path) odd.add(other); };
+	const idOf = (mode: string, id: string) => (mode === "120000" ? LINK : id);
+
 	const history = starts.length ? git(dir, "log", "-z", "--first-parent", "--diff-merges=first-parent", "--raw", "--no-abbrev", "--no-renames", "--no-show-signature", "--no-ext-diff", "--no-textconv", "-O/dev/null", "--format=%H", first ? `${first}..${today}` : today) : null;
 	const parts = rows(history, "\0");
 	for (let i = 0, commit = 0; i < parts.length; i++) {
 		const part = parts[i]!.trimStart();
-		if (part.startsWith(":")) changes.get(parts[++i]!)?.set(commit, part.split(" ")[3]!);
-		else commit = position.get(part)!;
+		if (!part.startsWith(":")) { commit = position.get(part)!; continue; }
+		const path = parts[++i]!, [, mode, , id] = part.split(" ") as [string, string, string, string];
+		note(path);
+		changes.get(path)?.set(commit, idOf(mode, id));
 	}
-	let readable = history !== null;
-	for (let i = 0; first && i < paths.length; i += 500) {
-		const tree = git(dir, "ls-tree", "-z", "--full-tree", first, "--", ...paths.slice(i, i + 500));
-		readable &&= tree !== null;
-		for (const row of rows(tree, "\0")) base.set(row.slice(row.indexOf("\t") + 1), row.split(/[ \t]/)[2]!);
+	const tree = first ? git(dir, "ls-tree", "-r", "-z", "--full-tree", first) : "", readable = history !== null && tree !== null;
+	for (const row of rows(tree, "\0")) {
+		const path = row.slice(row.indexOf("\t") + 1), [mode, , id] = row.split(/[ \t]/, 3) as [string, string, string];
+		note(path);
+		if (changes.has(path)) base.set(path, idOf(mode, id));
 	}
+	for (const path of seen) odd.delete(path);
+	const filters = readable ? ask(dir, ["check-attr", "-z", "--stdin", `--source=${today}`, "filter"], paths, odd) : [];
+	for (let i = 0; i < filters.length; i += 3) if (!/^(unspecified|unset)$/.test(filters[i + 2]!)) odd.add(filters[i]!);
 	const texts = blobs(dir, [...new Set([...base.values(), ...[...changes.values()].flatMap((ids) => [...ids.values()])])]);
 	return {
 		before,
 		since: (start, path) => (readable ? [...changes.get(path)!.keys()].filter((at) => start === null || at < position.get(start)!).map((at) => log[at]![1]) : undefined),
 		read(ref, path) {
-			if (!readable) return undefined;
+			if (!readable || odd.has(path)) return undefined;
 			const at = position.get(ref)!, ids = changes.get(path)!;
 			const id = ids.get(at) ?? [...ids].find(([changed]) => changed >= at)?.[1] ?? base.get(path);
 			return id === undefined || /^0+$/.test(id) ? null : texts.get(id);
@@ -123,7 +158,8 @@ export class Projects {
 		if (!file.startsWith("/") || file.includes("\0")) return unknown;
 		const gone = file.match(WORKTREE);
 		if (gone && !existsSync(join(gone[1]!, gone[2]!))) {
-			const folder = gone[2]!.toLowerCase(), path = gone[3]!;
+			const folder = gone[2]!.toLowerCase(), path = normalize(gone[3]!);
+			if (/^\.\.?(\/|$)/.test(path)) return unknown;
 			const inside = /\.(claude|codex)\/worktrees$/.test(gone[1]!) ? this.top(gone[1]!.replace(/\/\.(claude|codex)\/worktrees$/, "")) : null;
 			if (inside) return { project: inside.project, path };
 			const name = this.names.find((candidate) => folder === candidate.toLowerCase() || (folder.startsWith(candidate.toLowerCase()) && /[-_.]/.test(folder[candidate.length]!)));
@@ -132,9 +168,10 @@ export class Projects {
 		}
 		let dir = dirname(file);
 		while (!existsSync(dir)) dir = dirname(dir);
-		const top = this.top(dir);
+		// The file itself can be a link, or have another case or accent form on the disk.
+		const real = existsSync(file) ? realpathSync.native(file) : join(realpathSync.native(dir), relative(dir, file)), top = this.top(existsSync(file) ? dirname(real) : dir);
 		if (top) {
-			const path = relative(top.here, join(realpathSync.native(dir), relative(dir, file)));
+			const path = relative(top.here, real);
 			return path.startsWith("..") || path.startsWith(".git/") ? outside : { project: top.project, path };
 		}
 		// A project that git refuses to open is still a project.
@@ -143,16 +180,18 @@ export class Projects {
 	}
 	/** A file git ignores and does not track, such as a plan or a log, is not part of the project. */
 	placeAll(files: readonly string[]): Place[] {
-		const places = files.map((file) => this.locate(file)), ignored = new Map<string, Set<string> | null>();
+		const places = files.map((file) => this.locate(file)), ignored = new Set<string>(), refused = new Set<string>();
+		const key = (dir: string, path: string) => `${dir}\0${path}`;
 		for (const dir of new Set(places.flatMap(({ project }) => project ?? []))) {
-			const paths = places.filter(({ project }) => project === dir).map(({ path }) => `./${path}`);
-			const { status, stdout } = run([...SAFE, "-C", dir, "check-ignore", "-z", "--stdin"], paths.join("\0"));
-			ignored.set(dir, status === 0 || status === 1 ? new Set(rows(stdout.toString(), "\0")) : null);
+			const paths = places.filter(({ project }) => project === dir).map(({ path }) => `./${path}`), not = new Set<string>();
+			for (const path of ask(dir, ["check-ignore", "-z", "--stdin"], paths, not)) ignored.add(key(dir, path));
+			for (const path of not) refused.add(key(dir, path));
 		}
 		return places.map((place, i) => {
-			const file = files[i]!, found = place.project === null ? undefined : ignored.get(place.project);
-			if (place.project === null || (found && !found.has(`./${place.path}`))) return place;
-			return found && (existsSync(dirname(file)) || WORKTREE.test(file)) ? { project: null, path: file } : { project: null, path: file, doubt: "place-unknown" };
+			const file = files[i]!, spot = key(place.project ?? "", `./${place.path}`), outside: Place = { project: null, path: file };
+			if (refused.has(spot)) return { ...outside, doubt: "place-unknown" };
+			if (!ignored.has(spot)) return place;
+			return existsSync(dirname(file)) || WORKTREE.test(file) ? outside : { ...outside, doubt: "place-unknown" };
 		});
 	}
 }
