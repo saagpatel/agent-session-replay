@@ -433,7 +433,7 @@ console.log("UI SSR replay checks passed");
 	const { claimFindings } = await import("../src/core/claims/finding.ts");
 	const { FindingsPanel } = await import("../src/ui/components/FindingsPanel.tsx");
 	const { parseTranscript } = await import("../src/core/parse.ts");
-	const row = (n: number, type: string, content: object[]) => JSON.stringify({ type, sessionId: "s", uuid: `u${n}`, timestamp: `2025-01-01T00:00:0${n}Z`, message: { content } });
+	const row = (n: number, type: string, content: object[]) => JSON.stringify({ type, sessionId: "s", cwd: "/work/app", uuid: `u${n}`, timestamp: `2025-01-01T00:00:0${n}Z`, message: { content } });
 	const text = [
 		row(1, "assistant", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "node --test" } }]),
 		row(2, "user", [{ type: "tool_result", tool_use_id: "t1", content: "ℹ pass 2\nℹ fail 1\n", is_error: true }]),
