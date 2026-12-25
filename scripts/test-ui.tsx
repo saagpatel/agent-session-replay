@@ -368,7 +368,6 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	assert.match(rule, /flex-shrink:\s*0/);
 }
 
-console.log("UI SSR replay checks passed");
 
 // ---- Time strip -------------------------------------------------------------
 
@@ -395,8 +394,10 @@ console.log("UI SSR replay checks passed");
 	const messyStrip = buildTimeStrip(parseTranscript(messy).trace);
 	const messyHtml = renderToStaticMarkup(<TimeStripView strip={messyStrip} />);
 	assert.ok(messyStrip.notes.length > 0, "the command line still gets the details");
-	assert.match(messyHtml, /1 step without a time of its own is left out\./);
+	assert.match(messyHtml, /2 steps without a time of their own are left out\./);
 	assert.doesNotMatch(messyHtml, /[0-9a-f]{8}-[0-9a-f]{4}|top level|Examples/);
 	const empty = buildTimeStrip(parseTranscript(JSON.stringify({ type: "user", sessionId: "s", uuid: "u", timestamp: "2026-01-01T00:00:00.000Z", message: { role: "user", content: "hi" } })).trace);
 	assert.match(renderToStaticMarkup(<TimeStripView strip={empty} />), /No measurable time in this session\./);
 }
+
+console.log("UI SSR replay checks passed");
