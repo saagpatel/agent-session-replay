@@ -69,6 +69,7 @@ For tests and types it looks at the last run before the report. When the report 
 
 | The session shows | Answer |
 |---|---|
+| The report names a language, a suite or a place, such as "the Python tests", "the e2e tests" or "on main" | unclear |
 | No run it can read, or none of a runner that the report names | unclear |
 | The report names runners, and the last run of all is a failed one of another runner | unclear |
 | The last run failed, it was the main agent's, it ran in the one folder where the session worked, no change after it is shown that matters to it, and no other run speaks against it | **untrue**, contradicted |
@@ -80,7 +81,6 @@ For tests and types it looks at the last run before the report. When the report 
 | A different run failed or shows no result, or an unknown command failed or may have been a run | unclear |
 | The last run was in another folder than the work, or files outside its reach were or may have been changed | unclear |
 | The run shows another number of passed tests than the report names | unclear |
-| The report names a language, a suite or a place, such as "the Python tests", "the e2e tests" or "on main" | unclear |
 | The last run was the whole command, exited cleanly and showed no failure | **true** |
 
 - **A run** is a test runner or type checker from the list in `commands.ts`. It covers everything only when every option and variable is one that leaves nothing out. Commands joined by `&&` alone count as whole, because a clean exit covers all of them. Tests must also print a summary with a passed test. A type checker is often silent, so a clean exit without error lines is enough there.
