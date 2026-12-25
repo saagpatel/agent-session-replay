@@ -144,13 +144,16 @@ test("what is not plain text, a link, or known only by another spelling cannot b
 });
 
 test("a worktree of a bare repository is judged like any other", () => {
-	const bare = join(root, "bare/app.git"), desk = join(root, "bare/desk");
+	const bare = join(root, "bare/.bare"), desk = join(root, "bare/desk");
 	git(root, ["clone", "-q", "--bare", repo("bare/source"), bare]);
 	git(bare, ["worktree", "add", "-q", desk, "main"]);
 	commit(desk, 5, { ".gitignore": "*.log\n" });
 	commit(desk, 20, { "src/a.ts": OLD + LINE });
 	git(bare, ["update-ref", "refs/remotes/origin/main", "main"]);
-	assert.deepEqual(judge(session([join(desk, "src/a.ts"), join(desk, "x.log"), join(desk, "src/b.ts")])).marks, ["kept", "outside", "absent"]);
+	put(join(root, "bare/.git"), "gitdir: ./.bare\n");
+	const files = [join(desk, "src/a.ts"), join(desk, "x.log"), join(desk, "src/b.ts")];
+	assert.deepEqual(judge(session(files)).marks, ["kept", "outside", "absent"]);
+	assert.equal(judge(session([join(root, "bare/notes.md"), ...files])).marks[1], "kept", "after an edit beside the worktree");
 });
 
 test("dates that lie and replaced commits do not change what was there before", () => {

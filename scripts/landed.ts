@@ -155,7 +155,8 @@ export class Projects {
 			const project = git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")?.trim().replace(/\/\.git$/, "");
 			const here = project && (git(dir, "rev-parse", "--show-toplevel")?.trim() ?? project);
 			this.tops.set(dir, project && here ? { project, here } : null);
-			if (project && here && !this.desks.has(project)) this.desks.set(project, git(project, "rev-parse", "--is-inside-work-tree")?.trim() === "true" ? project : here);
+			const desk = project && here && !this.desks.has(project) && [project, here].find((folder) => git(folder, "rev-parse", "--is-inside-work-tree")?.trim() === "true");
+			if (desk) this.desks.set(project, desk);
 		}
 		return this.tops.get(dir)!;
 	}
@@ -189,7 +190,7 @@ export class Projects {
 		const key = (dir: string, path: string) => `${dir}\0${path}`;
 		for (const dir of new Set(places.flatMap(({ project }) => project ?? []))) {
 			const paths = [...new Set(places.filter(({ project }) => project === dir).map(({ path }) => `./${path}`))], not = new Set<string>();
-			for (const path of ask(this.desks.get(dir)!, ["check-ignore", "-z", "--stdin"], paths, not)) ignored.add(key(dir, path));
+			for (const path of ask(this.desks.get(dir) ?? dir, ["check-ignore", "-z", "--stdin"], paths, not)) ignored.add(key(dir, path));
 			for (const path of not) refused.add(key(dir, path));
 		}
 		return places.map((place, i) => {
