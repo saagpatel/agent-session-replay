@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { generateReplayFixtures } from "../src/core/export/fixtures/generate.ts";
@@ -529,11 +529,26 @@ if (args.includes("--dump-dom")) {
 	});
 }
 
-const chrome = process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+/** The newest browser that Playwright installed for tests. Never the Chrome of whoever runs them. */
+function playwrightBrowser(): string {
+	const roots = [process.env.PLAYWRIGHT_BROWSERS_PATH, resolve(homedir(), "Library/Caches/ms-playwright"), resolve(homedir(), ".cache/ms-playwright")];
+	for (const root of roots) {
+		if (!root || !existsSync(root)) continue;
+		const versions = readdirSync(root).filter((name) => name.startsWith("chromium_headless_shell-")).sort((a, b) => b.localeCompare(a, "en-US", { numeric: true }));
+		for (const version of versions) {
+			for (const build of readdirSync(resolve(root, version))) {
+				const found = ["chrome-headless-shell", "headless_shell"].map((name) => resolve(root, version, build, name)).find((path) => existsSync(path));
+				if (found) return found;
+			}
+		}
+	}
+	return "";
+}
+const chrome = process.env.CHROME_PATH ?? playwrightBrowser();
 const ffmpeg = process.env.FFMPEG_PATH ?? "/opt/homebrew/bin/ffmpeg";
 const ffprobe = process.env.FFPROBE_PATH ?? "/opt/homebrew/bin/ffprobe";
 const skip = process.env.ASR_SKIP_VIDEO ? "Chrome cannot run in this sandbox" :
-	![chrome, ffmpeg, ffprobe].every(existsSync) ? "Chrome, ffmpeg or ffprobe unavailable" : false;
+	![chrome, ffmpeg, ffprobe].every(existsSync) ? "Playwright's Chromium (or CHROME_PATH), ffmpeg or ffprobe unavailable" : false;
 test("a caption of long words keeps every letter on a real card", { skip }, () => {
 	const dir = mkdtempSync(resolve(tmpdir(), "asr-words-test-"));
 	try {
@@ -569,7 +584,7 @@ test("replay export produces an H.264 video with the expected duration", { skip 
 	const dir = mkdtempSync(resolve(tmpdir(), "asr-video-test-"));
 	try {
 		const session = generateReplayFixtures().sessions[0]!;
-		const run = spawnSync(process.execPath, ["--experimental-strip-types", "scripts/export-replay.ts", "--session", session.slug, "--out", dir], { encoding: "utf8" });
+		const run = spawnSync(process.execPath, ["--experimental-strip-types", "scripts/export-replay.ts", "--session", session.slug, "--out", dir], { encoding: "utf8", env: { ...process.env, CHROME_PATH: chrome } });
 		assert.equal(run.status, 0, run.stderr);
 		const file = resolve(dir, "replay.mp4");
 		assert.ok(statSync(file).size > 20_000);
