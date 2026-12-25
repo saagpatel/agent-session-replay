@@ -131,11 +131,29 @@ test("what is not plain text, a link, or known only by another spelling cannot b
 		const snapshot = gitSnapshot(dir, today, names.map((path) => ({ at: at(minute), path })));
 		assert.deepEqual(names.map((path) => snapshot.read(today, path)), [...Array(7).fill(undefined), OLD, OLD, OLD], `from minute ${minute}`);
 	}
+	const empty = commit(dir, 12, { ".gitattributes": "utf16.ts filter=\nsrc/a.ts filter=secret\n" });
+	assert.equal(gitSnapshot(dir, empty, names.map((path) => ({ at: at(13), path }))).read(empty, "src/a.ts"), undefined, "an empty filter name shifts no answer");
+	const gone = commit(dir, 14, { ".gitattributes": "" });
+	assert.equal(gitSnapshot(dir, gone, [{ at: at(13), path: "src/a.ts" }]).read(gone, "src/a.ts"), undefined, "a filter that was there before the first edit");
+	assert.equal(gitSnapshot(dir, gone, [{ at: at(15), path: "src/a.ts" }]).read(gone, "src/a.ts"), OLD);
 	fetched(dir);
 	commit(dir, 20, { "src/a.ts": OLD + LINE });
 	fetched(dir);
 	assert.deepEqual(judge(session([join(dir, "link.ts")])).marks, ["kept"], "an edit through a link changes the file it points to");
 	if (existsSync(join(dir, "SRC/A.ts"))) assert.deepEqual(judge(session([join(dir, "SRC/A.ts")])).marks, ["kept"], "a disk that ignores case");
+});
+
+test("a worktree of a bare repository is judged like any other", () => {
+	const bare = join(root, "bare/.bare"), desk = join(root, "bare/desk");
+	git(root, ["clone", "-q", "--bare", repo("bare/source"), bare]);
+	git(bare, ["worktree", "add", "-q", desk, "main"]);
+	commit(desk, 5, { ".gitignore": "*.log\n" });
+	commit(desk, 20, { "src/a.ts": OLD + LINE });
+	git(bare, ["update-ref", "refs/remotes/origin/main", "main"]);
+	put(join(root, "bare/.git"), "gitdir: ./.bare\n");
+	const files = [join(desk, "src/a.ts"), join(desk, "x.log"), join(desk, "src/b.ts")];
+	assert.deepEqual(judge(session(files)).marks, ["kept", "outside", "absent"]);
+	assert.equal(judge(session([join(root, "bare/notes.md"), ...files])).marks[1], "kept", "after an edit beside the worktree");
 });
 
 test("dates that lie and replaced commits do not change what was there before", () => {
