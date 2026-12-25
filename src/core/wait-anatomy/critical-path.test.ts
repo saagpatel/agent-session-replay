@@ -75,6 +75,58 @@ test("a trace that cannot tile or is malformed is refused", () => {
 	assert.throws(() => parseTraceJson(bad((t) => { t.spans[0]!.end_ns = 99_000_000_000; })), /outside window/);
 	assert.throws(() => parseTraceJson(bad((t) => { t.spans[0]!.category = "magic"; })), /category/);
 	assert.throws(() => parseTraceJson(bad((t) => { t.spans[1]!.id = t.spans[0]!.id as string; })), /duplicate/);
+
+	const span = (id: string, start: number, end: number, parent: string | null = null): Span => ({ id, parent_id: parent, name: "n", category: "execution", start_ns: BigInt(start), end_ns: BigInt(end) });
+	const gap = (id: string, start: number, end: number, reason = "loss"): DeclaredGap => ({ id, start_ns: BigInt(start), end_ns: BigInt(end), reason });
+	const good: Trace = { origin: "o", trace_id: "t", window_ns: [0n, 10n], spans: [span("a", 0, 10), span("b", 1, 9, "a")], declared_gaps: [gap("g", 0, 2), gap("h", 2, 4)], notes: [] };
+	analyze(good);
+	const chain = (length: number) => Array.from({ length }, (_, i) => span(`d${i}`, 0, 10, i ? `d${i - 1}` : null));
+	analyze({ ...good, spans: chain(65) });
+	const refused: Array<[Partial<Trace>, RegExp]> = [
+		[{ window_ns: [10n, 10n] }, /window interval/], [{ trace_id: " " }, /empty trace id or origin/], [{ origin: "" }, /empty trace id or origin/],
+		[{ spans: [span(" ", 0, 1)] }, /empty span id or name/], [{ spans: [{ ...span("a", 0, 1), name: "" }] }, /empty span id or name/],
+		[{ spans: [span("a", 5, 4)] }, /outside window or reversed/], [{ spans: [span("a", 2, 8), span("b", 1, 5, "a")] }, /child outside parent/],
+		[{ spans: [span("a", 2, 8), span("b", 5, 9, "a")] }, /child outside parent/], [{ spans: [span("a", 0, 5, "b"), span("b", 0, 5, "a")] }, /span cycle/],
+		[{ spans: chain(66) }, /span depth limit/], [{ spans: chain(66).reverse() }, /span depth limit/],
+		[{ declared_gaps: [gap("", 0, 1)] }, /empty gap id or reason/], [{ declared_gaps: [gap("g", 0, 1, " ")] }, /empty gap id or reason/],
+		[{ declared_gaps: [gap("g", 0, 1), gap("g", 2, 3)] }, /duplicate gap id/], [{ declared_gaps: [gap("g", 3, 3)] }, /gap outside window/],
+		[{ declared_gaps: [gap("g", 9, 11)] }, /gap outside window/], [{ declared_gaps: [gap("h", 2, 5), gap("g", 0, 3)] }, /overlapping declared gaps/],
+	];
+	for (const [change, why] of refused) assert.throws(() => analyze({ ...good, ...change }), why, String(why));
+	assert.throws(() => traceFromObject({ ...JSON.parse(traceText("[0, 1]", "0", "1")) as object, format: "other/0.1" }), /trace format/);
+});
+
+test("the whole answer for one trace with nesting, a gap over nothing and a gap over a span", () => {
+	const at = (start_ns: bigint, end_ns: bigint) => ({ start_ns, end_ns });
+	const spans: Span[] = [
+		{ id: "call", parent_id: null, name: "agent", category: "nested_call", ...at(0n, 6n) },
+		{ id: "work", parent_id: "call", name: "think", category: "execution", ...at(1n, 4n) },
+		{ id: "aside", parent_id: null, name: "tool", category: "tool_wait", ...at(2n, 5n) },
+	];
+	const declared_gaps: DeclaredGap[] = [{ id: "g1", ...at(3n, 5n), reason: "loss" }, { id: "g2", ...at(7n, 9n), reason: "sleep" }];
+	assert.deepEqual(analyze({ origin: "made up", trace_id: "t", window_ns: [0n, 10n], spans, declared_gaps, notes: ["n"] }), {
+		trace_id: "t", origin: "made up", window_ns: [0n, 10n], wall_clock_ns: 10n, naive_span_sum_ns: 12n, attributed_ns: 6n,
+		critical_path: [
+			{ span_id: "call", bucket: "waiting_nested", ...at(0n, 1n) }, { span_id: "work", bucket: "useful_execution", ...at(1n, 4n) },
+			{ span_id: "call", bucket: "waiting_nested", ...at(4n, 6n) }, { span_id: null, bucket: "unattributed", ...at(6n, 7n), reason: "unexplained" },
+			{ span_id: null, bucket: "unattributed", ...at(7n, 9n), reason: "declared:sleep", gap_id: "g2" }, { span_id: null, bucket: "unattributed", ...at(9n, 10n), reason: "unexplained" },
+		],
+		path_span_ids: ["call", "work"],
+		totals_ns: { useful_execution: 3n, waiting_tool: 0n, waiting_queue: 0n, waiting_nested: 3n, unattributed: 4n },
+		unattributed: [{ ...at(6n, 7n), reason: "unexplained" }, { ...at(7n, 9n), reason: "declared:sleep", gap_id: "g2" }, { ...at(9n, 10n), reason: "unexplained" }],
+		declared_gap_overlaps: [{ gap_id: "g1", reason: "loss", span_ids: ["work", "call"], overlap_ns: 2n }],
+		declared_gaps, notes: ["n"],
+		spans: [
+			{ ...spans[0]!, depth: 0, on_critical_path: true, critical_ns: 3n }, { ...spans[1]!, depth: 1, on_critical_path: true, critical_ns: 3n },
+			{ ...spans[2]!, depth: 0, on_critical_path: false, critical_ns: 0n },
+		],
+	});
+});
+
+test("a file beyond what the JSON engine can hold is refused in words", () => {
+	const deep = (inside: string) => traceText("[0, 1]", "0", "1").replace('"notes"', `"extra":${inside},"notes"`);
+	assert.throws(() => parseTraceJson(deep("[".repeat(200_000) + "]".repeat(200_000))), /nested too deeply or holds a value that is too long/);
+	assert.equal(parseTraceJson(deep("9".repeat(400_000))).trace_id, "7");
 });
 
 const traceText = (window: string, start: string, end: string) => `{"format":"traceglass-wait/0.1","origin":"a \\"quoted\\" 1.5","trace_id":"7","window_ns":${window},

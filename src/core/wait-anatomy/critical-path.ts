@@ -85,10 +85,13 @@ function spanDepths(spans: readonly Span[]): Map<string, number> {
 	return depths;
 }
 
-/** Check a trace the way the reference engine does: window, span bounds, parents, declared gaps. */
+/** Refuse what the walk cannot answer for: an empty window, spans outside it or their parent, cycles, repeated ids and
+ * overlapping gaps, and names that are blank. The reference engine is stricter about the file itself: it also refuses
+ * unknown fields, very long notes and repeated keys. Here, as in JSON.parse, the last of two equal keys wins. */
 export function validateTrace(trace: Trace): void {
 	const [lo, hi] = trace.window_ns;
 	if (lo >= hi) throw new Error("window interval");
+	if (!trace.trace_id.trim() || !trace.origin.trim()) throw new Error("empty trace id or origin");
 	for (const span of trace.spans) {
 		if (!span.id.trim() || !span.name.trim()) throw new Error("empty span id or name");
 		if (!CATEGORIES.includes(span.category)) throw new Error("span category");
@@ -97,6 +100,7 @@ export function validateTrace(trace: Trace): void {
 	spanDepths(trace.spans);
 	const gapIds = new Set<string>();
 	for (const gap of trace.declared_gaps) {
+		if (!gap.id.trim() || !gap.reason.trim()) throw new Error("empty gap id or reason");
 		if (gapIds.has(gap.id)) throw new Error("duplicate gap id");
 		gapIds.add(gap.id);
 		if (!(lo <= gap.start_ns && gap.start_ns < gap.end_ns && gap.end_ns <= hi)) throw new Error("gap outside window or reversed/empty");
@@ -267,7 +271,7 @@ export function analyze(trace: Trace): Analysis {
 		naive_span_sum_ns: sum(trace.spans.map((span) => span.end_ns - span.start_ns)),
 		critical_path: path, path_span_ids: [...pathIds], totals_ns: totals, attributed_ns: attributed,
 		unattributed: path.filter((part) => part.span_id === null).map((part) => ({
-			start_ns: part.start_ns, end_ns: part.end_ns, reason: part.reason ?? "unexplained", ...(part.gap_id ? { gap_id: part.gap_id } : {}),
+			start_ns: part.start_ns, end_ns: part.end_ns, reason: part.reason ?? "unexplained", ...(part.gap_id === undefined ? {} : { gap_id: part.gap_id }),
 		})),
 		declared_gap_overlaps: declaredGapOverlaps(segments, trace.declared_gaps),
 		declared_gaps: trace.declared_gaps, notes: trace.notes,
@@ -276,6 +280,7 @@ export function analyze(trace: Trace): Analysis {
 }
 
 /** In valid JSON, digits outside a string always belong to a number. */
+const MAX_DIGITS = 100; // far beyond any time in nanoseconds; longer literals only cost memory
 const STRING_OR_NUMBER = /"[^"\\]*(?:\\.[^"\\]*)*"|-?\d[\d.eE+-]*/g;
 
 /**
@@ -285,14 +290,24 @@ const STRING_OR_NUMBER = /"[^"\\]*(?:\\.[^"\\]*)*"|-?\d[\d.eE+-]*/g;
  * in the WebKit of every macOS version the desktop app supports. Shape errors throw.
  */
 export function parseTraceJson(text: string): Trace {
-	JSON.parse(text); // refuses bad syntax before the numbers are swapped out
-	const literals: string[] = [];
-	const numbered = text.replace(STRING_OR_NUMBER, (token) => (token.startsWith('"') ? token : String(literals.push(token) - 1)));
-	return traceFromObject(JSON.parse(numbered, (_key, value: unknown) => {
-		if (typeof value !== "number") return value;
-		const literal = literals[value]!;
-		return /^-?\d+$/.test(literal) ? BigInt(literal) : NaN;
-	}));
+	return traceFromObject(exactJson(text));
+}
+
+function exactJson(text: string): unknown {
+	try {
+		JSON.parse(text); // refuses bad syntax before the numbers are swapped out
+		const literals: string[] = [];
+		const numbered = text.replace(STRING_OR_NUMBER, (token) => (token.startsWith('"') ? token : String(literals.push(token) - 1)));
+		return JSON.parse(numbered, (_key, value: unknown) => {
+			if (typeof value !== "number") return value;
+			const literal = literals[value]!;
+			return literal.length <= MAX_DIGITS && /^-?\d+$/.test(literal) ? BigInt(literal) : NaN;
+		});
+	} catch (error) {
+		// The engine's own limits, on nesting or on the length of one value.
+		if (error instanceof RangeError) throw new Error("trace is nested too deeply or holds a value that is too long", { cause: error });
+		throw error;
+	}
 }
 
 /** Read an already parsed trace. Its times must be bigints or safe integers; use parseTraceJson for text. */
