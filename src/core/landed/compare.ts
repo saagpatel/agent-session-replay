@@ -6,29 +6,15 @@ export interface Version {
 	lines: ReadonlyMap<string, number>;
 	order: readonly string[];
 	text: string;
-	/** Lines the version before it did not have. */
-	fresh: readonly string[];
-	/** The part of the text that differs from the version before it. */
-	changed: readonly [from: number, to: number];
+	/** Where in the order the lines stand that the version before it did not have. */
+	fresh: readonly number[];
 }
 
 export function version(raw: string, older?: Version): Version {
-	const order = raw.split("\n").map(squash).filter(Boolean), text = order.join(""), lines = new Map<string, number>();
+	const order = raw.split("\n").map(squash).filter(Boolean), lines = new Map<string, number>();
 	for (const line of order) lines.set(line, (lines.get(line) ?? 0) + 1);
-	const before = older?.text ?? "";
-	let from = 0, to = text.length, end = before.length;
-	while (from < to && from < end && text[from] === before[from]) from++;
-	while (to > from && end > from && text[to - 1] === before[end - 1]) { to--; end--; }
-	return { lines, order, text, fresh: [...lines.keys()].filter((line) => !older?.lines.has(line)), changed: [from, to] };
+	return { lines, order, text: order.join(""), fresh: [...order.keys()].filter((i) => !older?.lines.has(order[i]!)) };
 }
-
-/** What a version may hold of a line that the version before it did not. */
-const news = ({ text, changed: [from, to] }: Version, line: string) => text.slice(Math.max(0, from - line.length), to + line.length);
-
-/** Shorter lines are only compared whole: inside another line they prove nothing. */
-const LONG = 40;
-/** Whether a formatter may have wrapped this line in one of these versions. */
-export const maybeWrapped = (line: string, versions: readonly Version[]) => line.length >= LONG && versions.some((v) => news(v, line).includes(line));
 
 /** Whether several whole lines of this version add up to exactly this one. */
 export function wrapped({ order, text }: Version, line: string): boolean {
@@ -40,14 +26,21 @@ export function wrapped({ order, text }: Version, line: string): boolean {
 	return false;
 }
 
-/** Shares of a line that make another one look like it. */
+/** Shorter lines are only compared whole: inside another line they prove nothing. */
+const LONG = 40;
+/** The share of a line that makes another one look like it. */
 const ALIKE = 0.6;
 const MIN_PIECE = 8;
-/** Character comparisons spent on one line, so that a file of one repeated sign cannot stall. */
+/** What one line may cost across all versions, in compared characters or lines. Beyond it nobody can tell. */
 const MAX_STEPS = 1_000_000;
+/** New text that one edit is compared with, in characters. */
+const MAX_NEWS = 8_000_000;
+
+/** For doubt only: a formatter may change the quote signs, and put in or leave out these two. */
+const loose = (text: string) => text.replace(/["'`]/g, '"').replace(/[;,]/g, "");
 
 /** The same start and end, with something put in or changed between them. */
-export function alike(line: string, other: string): boolean {
+function alike(line: string, other: string): boolean {
 	const most = Math.min(line.length, other.length);
 	let start = 0, end = 0;
 	while (start < most && line[start] === other[start]) start++;
@@ -55,8 +48,8 @@ export function alike(line: string, other: string): boolean {
 	return start + end >= Math.max(MIN_PIECE, line.length * ALIKE);
 }
 
-/** Most of a line in one piece that was not there before. True as well when the search gets too long to tell. */
-function piece(line: string, body: string, old: string): boolean {
+/** Most of a line in one piece that was not there before. Null when the search gets too long to tell. */
+function piece(line: string, body: string, old: string, limit: number): boolean | null {
 	const size = Math.min(line.length, Math.max(MIN_PIECE, Math.ceil(line.length * ALIKE)));
 	// A piece that long always covers the middle, so look only there and grow to both sides.
 	const from = line.length - size, middle = line.slice(from, size) || line;
@@ -67,15 +60,39 @@ function piece(line: string, body: string, old: string): boolean {
 		while (size + right < line.length && body[at + middle.length + right] === line[size + right]) right++;
 		if (left + middle.length + right >= size && !old.includes(line.slice(from - left, size + right))) return true;
 		steps += left + right + 1;
-		if (steps > MAX_STEPS) return true;
+		if (steps > limit) return null;
 	}
 	return false;
 }
 
-/** Whether something new in these versions looks like a reworked form of the line. It never proves that the line landed. */
-export function reworked(line: string, versions: readonly Version[], old: Version): boolean {
-	// Where the line itself still stands or stood, it is no other form of itself.
-	const without = (text: string, { lines }: Version) => (lines.has(line) ? text.replaceAll(line, "\n") : text);
-	const before = without(old.text, old);
-	return versions.some((v) => v.fresh.some((other) => other !== line && !old.lines.has(other) && alike(line, other)) || piece(line, without(news(v, line), v), before));
+/** Lines that something new in these versions looks like, and long ones that a formatter may have wrapped in one of them. */
+export function traces(own: readonly string[], versions: readonly Version[], old: Version): { reworked: Set<string>; maybeWrapped: Set<string> } {
+	const mine = new Set(own), margin = own.reduce((most, line) => Math.max(most, line.length), 0);
+	// Where a line itself still stands or stood, it is no other form of itself.
+	const text = (order: readonly string[]) => order.map((line) => (mine.has(line) ? "\n" : line)).join("");
+	const fresh = new Set<string>(), parts: string[] = [];
+	let size = 0;
+	for (const { order, fresh: places } of versions) {
+		// Each run of new lines, with as much around it as a wrapped line can reach.
+		let from = 0, to = 0;
+		const close = () => { parts.push(text(order.slice(from, to))); size += parts.at(-1)!.length; };
+		for (const at of places) {
+			if (size > MAX_NEWS) break;
+			if (!mine.has(order[at]!)) fresh.add(order[at]!);
+			let left = at;
+			for (let room = margin; left > to && room > 0;) room -= order[--left]!.length;
+			if (left > to) { close(); from = left; }
+			to = Math.max(to, at + 1);
+			for (let next = at + 1, room = margin; next < order.length && room > 0; next++) { room -= order[next]!.length; to = Math.max(to, next + 1); }
+		}
+		close();
+	}
+	const raw = parts.join("\n"), limit = (MAX_STEPS - fresh.size) / 2;
+	// As written and loosely: leaving a sign out can also hide what is new about a piece.
+	const forms = [(line: string) => line, loose].map((form) => {
+		const before = new Set(old.order.map(form)), others = [...new Set([...fresh].map(form))].filter((line) => !before.has(line)), news = form(raw), was = form(text(old.order));
+		return (line: string) => others.some((other) => alike(form(line), other)) || piece(form(line), news, was, limit) !== false;
+	});
+	const looks = (line: string) => size > MAX_NEWS || limit < 0 || forms.some((form) => form(line));
+	return { reworked: new Set(own.filter(looks)), maybeWrapped: new Set(own.filter((line) => line.length >= LONG && raw.includes(line))) };
 }

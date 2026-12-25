@@ -1,4 +1,4 @@
-import { maybeWrapped, reworked, version, wrapped, type Version } from "./compare.ts";
+import { traces, version, wrapped, type Version } from "./compare.ts";
 import type { SessionEdit } from "./edits.ts";
 
 /** Read-only view of one repository. Undefined always means: could not be read, so it proves nothing. */
@@ -46,18 +46,26 @@ export interface EditVerdict extends PlacedEdit {
 const HALF = 0.5;
 const NEARLY_ALL = 0.9;
 
-/** The later edit after which nearly all of these lines were gone from the same file, neither put back nor reworked anywhere. */
+/** The later edit after which the session had left no copy of nearly all these lines in the file, neither put elsewhere nor reworked. */
 function undoneBy(item: PlacedEdit, lines: readonly string[], placed: readonly PlacedEdit[], old: Version): number | null {
-	const later = placed.filter(({ edit }) => edit.number > item.edit.number), taken = new Map<string, number>();
-	for (const { edit } of later) for (const line of lines) {
-		const same = edit.file === item.edit.file;
-		if (edit.added.includes(line)) taken.delete(line);
-		else if (same && (edit.whole !== null || edit.removed.includes(line)) && !taken.has(line)) taken.set(line, edit.number);
+	const mine = new Set(lines), left = new Map<string, number>(), taken = new Map<string, number>(), elsewhere = new Set<string>(), later: string[] = [];
+	for (const { edit } of placed) {
+		const after = edit.number > item.edit.number;
+		if (after) later.push(...edit.added);
+		if (edit.file !== item.edit.file) { if (after) for (const line of edit.added) elsewhere.add(line); continue; }
+		const change = new Map(edit.copies);
+		for (const line of edit.whole === null ? change.keys() : mine) {
+			if (!mine.has(line)) continue;
+			const count = Math.max(0, (edit.whole === null ? (left.get(line) ?? 0) : 0) + (change.get(line) ?? 0));
+			left.set(line, count);
+			if (count > 0) taken.delete(line);
+			else if (after && !taken.has(line)) taken.set(line, edit.number);
+		}
 	}
+	for (const line of elsewhere) taken.delete(line);
 	const enough = () => taken.size > 0 && taken.size >= lines.length * NEARLY_ALL;
 	if (!enough()) return null;
-	const added = [version(later.flatMap(({ edit }) => edit.added).join("\n"))];
-	for (const line of taken.keys()) if (reworked(line, added, old)) taken.delete(line);
+	for (const line of traces([...taken.keys()], [version(later.join("\n"))], old).reworked) taken.delete(line);
 	return enough() ? Math.max(...taken.values()) : null;
 }
 
@@ -111,8 +119,7 @@ function collect(item: PlacedEdit, project: Project, placed: readonly PlacedEdit
 	if (!own.length) return edit.added.length + edit.removed.length ? "already-there" : "too-small";
 
 	const since = history.since(start, before), versions = (since ?? []).filter((v) => v !== null && v !== undefined);
-	const unsure = new Set(own.filter((line) => reworked(line, versions, old)));
-	const long = new Set(brought.filter((line) => maybeWrapped(line, versions)));
+	const { reworked: unsure, maybeWrapped: long } = traces(own, versions, old);
 	const arrived = (v: Version | null | undefined) => {
 		if (!v) return 0;
 		if (brought.length) return brought.filter((line) => v.lines.has(line) || (long.has(line) && wrapped(v, line))).length / own.length;
