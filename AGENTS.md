@@ -2,11 +2,11 @@
 
 ## Purpose
 
-Agent Session Replay is a local-first diagnostic viewer for coding-agent sessions. It parses Claude Code, Codex, and Agent Flight Recorder metadata into a shared trace model, then presents timelines, findings, and decision-oriented next steps. Transcript data is not uploaded.
+Agent Session Replay is a local-first diagnostic viewer for coding-agent sessions. It parses Claude Code and Codex transcripts into a shared trace model, then presents timelines and findings. Transcript data is not uploaded.
 
 ## Layout
 
-- `src/core/`: transcript and AFR parsers, trace model, detectors, and control-plane findings.
+- `src/core/`: transcript parsers, trace model, detectors, run comparison, and replay export.
 - `src/ui/`: Vite and React browser interface.
 - `src/watchdog/`: explicit local session scan, alert policy, adapter, and terminal result.
 - `src-tauri/`: Tauri desktop shell and Rust package.
@@ -20,7 +20,7 @@ Use the versions pinned by `.node-version`, `package.json`, and `rust-toolchain.
 ## Checks
 
 - `pnpm check`: type-check, tests, browser build, and deterministic render smoke.
-- `pnpm test:ui`: SSR checks for UI replay behavior and archive import grouping.
+- `pnpm test:ui`: SSR checks for the start screen, session import, and Run Diff.
 - `pnpm audit --audit-level high`: dependency advisory gate.
 - `cargo check --locked --manifest-path src-tauri/Cargo.toml`: Rust shell compile check.
 - `python3 -m unittest scripts.test_build_watchdog_release`: atomic release-builder tests.
@@ -29,7 +29,7 @@ There is no separate lint or format command configured. Keep changes focused and
 
 ## Boundaries
 
-- Parsing, findings, and rendering remain local. Do not commit real session or archive data.
+- Parsing, findings, and rendering remain local. Do not commit real session data.
 - Keep fixtures synthetic and free of personal identifiers and machine-specific paths.
 - The optional watchdog runs only when explicitly invoked. It reads recent session files and can call a local notification adapter; it does not stop, pause, or modify sessions.
 - Missing discovery roots and sidechain directories are expected. Permission and I/O discovery failures must remain visible as partial, operator-actionable results.
