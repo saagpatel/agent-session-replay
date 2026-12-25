@@ -94,6 +94,9 @@ test("the longest caption beside the longest heading stays inside the card limit
 	assert.deepEqual(shape(alone), [[true, 0, 0], [false, 0, 1]]);
 	const mixed = planScenePages({ ...scene, steps: scene.steps.slice(0, 2), captions: [caption] });
 	assert.deepEqual(shape(mixed), [[true, 2, 0], [false, 0, 1]]);
+	const early = planScenePages({ ...scene, captions: [caption, { ...caption, id: "short", text: "short" }] });
+	assert.deepEqual(shape(early).slice(0, 2), [[true, early[0]!.steps.length, 0], [false, 0, 1]], "a long caption does not wait behind all the steps");
+	assert.equal(early[2]!.captions[0]!.id, "short");
 	const several = planScenePages({ ...scene, steps: scene.steps.slice(0, 9), captions: [caption, { ...caption, id: "second" }] });
 	assert.deepEqual(several.flatMap((page) => page.captions.map(({ id }) => id)), [caption.id, "second"]);
 	for (const pages of [alone, mixed, several]) withinLimits(pages, scene.id);
@@ -530,6 +533,37 @@ const ffmpeg = process.env.FFMPEG_PATH ?? "/opt/homebrew/bin/ffmpeg";
 const ffprobe = process.env.FFPROBE_PATH ?? "/opt/homebrew/bin/ffprobe";
 const skip = process.env.ASR_SKIP_VIDEO ? "Chrome cannot run in this sandbox" :
 	![chrome, ffmpeg, ffprobe].every(existsSync) ? "Chrome, ffmpeg or ffprobe unavailable" : false;
+test("a caption of long words keeps every letter on a real card", { skip }, () => {
+	const dir = mkdtempSync(resolve(tmpdir(), "asr-words-test-"));
+	try {
+		const session = generateReplayFixtures().sessions[0]!;
+		const [id] = session.trace.steps.map((step) => step.step_id);
+		const path = "packages/warehouse/src/migrations/alpha/build-summary.ts";
+		const texts = [Array(5).fill(path).join(" "), "Short words wrap between the words, and none of them is lost on the way. ".repeat(4).trim()];
+		session.faithful.title = "A film title that is longer than a card can show, so the evidence has to keep all of it";
+		session.faithful.scenes = [{ id: "words", range: { from: id!, to: id! }, steps: [id!] }];
+		session.faithful.captions = texts.map((text, i) => ({ id: `caption-${i}`, sceneId: "words", kind: "shows", refs: [id!], text }));
+		// Keeps each measured page on its way from Chrome to the exporter.
+		const spy = resolve(dir, "chrome.cjs");
+		writeFileSync(spy, `#!${process.execPath}
+const { spawnSync } = require("node:child_process");
+const args = process.argv.slice(2);
+const run = spawnSync(${JSON.stringify(chrome)}, args, { encoding: "utf8" });
+if (args.includes("--dump-dom")) require("node:fs").appendFileSync(${JSON.stringify(resolve(dir, "measured.html"))}, run.stdout);
+process.stdout.write(run.stdout); process.stderr.write(run.stderr); process.exitCode = run.status ?? 1;
+`, { mode: 0o755 });
+		writeFileSync(resolve(dir, "trace.json"), JSON.stringify(session.trace));
+		writeFileSync(resolve(dir, "manifest.json"), JSON.stringify(session.faithful));
+		const run = spawnSync(process.execPath, ["--experimental-strip-types", "scripts/export-replay.ts", resolve(dir, "trace.json"), resolve(dir, "manifest.json"), "--out", dir, "--allow-invalid"], { encoding: "utf8", env: { ...process.env, CHROME_PATH: spy } });
+		assert.equal(run.status, 0, run.stderr);
+		const lines = [...readFileSync(resolve(dir, "measured.html"), "utf8").matchAll(/<div class="caption"><p>([^<]*)<\/p>/g)].map((match) => match[1]!.replace(/^[✓✗] /, "").split("\n"));
+		assert.deepEqual(lines.map((shown) => shown.join("").replace(/\s/g, "")), texts.map((text) => text.replace(/\s/g, "")));
+		assert.ok(lines.every((shown) => shown.length > 1 && shown.length <= 4));
+		assert.equal(lines[1]!.join(" "), texts[1], "short words are never broken");
+		assert.ok(readFileSync(resolve(dir, "evidence.md"), "utf8").replace(/\s+/g, " ").includes(session.faithful.title));
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("replay export produces an H.264 video with the expected duration", { skip }, () => {
 	const dir = mkdtempSync(resolve(tmpdir(), "asr-video-test-"));
 	try {

@@ -25,7 +25,8 @@ const FRAME_MS = 1000 / FPS;
 const FADE_MS = 10 * FRAME_MS;
 const MIN_PAGE_MS = 2000;
 const BOOKEND_MS = 3500;
-/** A card shows this much of a heading or step label. The evidence file keeps the text it was cut from. */
+/** A card shows at most this much of a heading or step label, less when the letters are wide. The evidence file keeps
+ * the text it was cut from. */
 const HEADING_CHARS = 64;
 const LABEL_CHARS = 60;
 const STATUS_CHARS = 24;
@@ -78,12 +79,15 @@ export function planScenePages(scene: EvidenceScene): ScenePage[] {
 		while (takeCaption()) { /* fill the rest of the page */ }
 		return { heading, steps, captions, neededMs: readingMs(letters) };
 	};
+	const needsWholeCard = () => {
+		const caption = scene.captions[nextCaption];
+		return caption !== undefined && readingMs(letterCount(clip(scene.id, HEADING_CHARS) + captionText(caption))) > MAX_CARD_MS;
+	};
 	do {
-		let page = fill(true);
-		const stuck = () => page.steps.length + page.captions.length === 0 && more();
-		// The next caption leaves no room for the heading. On page one the heading gets a card of its own first.
-		if (stuck() && pages.length > 0) page = fill(false);
-		if (stuck() && pages.length > 0) throw new Error(`Scene ${scene.id} has an item that cannot fit on a card; refusing to render.`);
+		// Page one shows the heading, alone or with steps when the first caption leaves no room beside it. Later on, such a
+		// caption takes its turn without the heading, so it never waits behind all the steps.
+		const page = fill(pages.length === 0 || !needsWholeCard());
+		if (pages.length > 0 && page.steps.length + page.captions.length === 0) throw new Error(`Scene ${scene.id} has an item that cannot fit on a card; refusing to render.`);
 		pages.push(page);
 	} while (more());
 	return pages.map((page, i) => ({
@@ -318,24 +322,31 @@ main{height:720px;padding:24px 72px;background:radial-gradient(circle at 95% 0%,
 .hero{margin:auto 0}.hero p{color:#b7c9e2}.badge,.pill,.lane{display:inline-block;border-radius:20px;padding:5px 12px;font-size:15px;white-space:nowrap}.badge{color:#75dfd2;border:1px solid #75dfd2;font-weight:700}.invalid{color:#ff9c9f;border-color:#ff9c9f}
 .steps{display:flex;flex-direction:column;border-left:2px solid #416b79;padding-left:16px;gap:2px}.step{display:flex;align-items:center;gap:10px;height:24px;flex-shrink:0;font-size:18px}.num{color:#75dfd2}.label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.pill{background:#ffffff16;color:#dbe9fa}.lane{background:#214b58;color:#a8f0e4}.captions{margin-top:12px;color:#f4f8ff;font:18px/22px monospace}.caption{margin:4px 0}.captions p{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}.caption-ref{color:#8eddd2;font:16px/18px monospace}footer{color:#9db0ca;font-size:16px;line-height:20px;margin-top:auto;padding-top:8px}.progress{position:absolute;bottom:0;left:0;height:5px;background:#75dfd2}
 </style></head><body><main>${body}</main><script>
-// Wrap measured glyphs at the caption font size, between words where there is a space. Fail closed if content cannot fit.
+// Wrap measured glyphs at the caption font size, between words when four lines are enough for that, anywhere when they
+// are not. Fail closed if content cannot fit.
 let fits = true;
-for (const element of document.querySelectorAll(".captions p")) {
-	const text = Array.from(element.textContent.replace(/\\s+/g, " ").trim());
+const wrap = (element, text, between) => {
 	const context = document.createElement("canvas").getContext("2d");
 	context.font = getComputedStyle(element).font;
 	const lines = []; let line = "";
 	for (const char of text) {
 		if (line && context.measureText(line + char).width > element.clientWidth) {
-			const space = char === " " ? -1 : line.lastIndexOf(" ");
+			const space = between && char !== " " ? line.lastIndexOf(" ") : -1;
 			lines.push(space > 0 ? line.slice(0, space) : line);
 			line = space > 0 ? line.slice(space + 1) : "";
 		}
 		if (line || char !== " ") line += char;
 	}
 	if (line) lines.push(line);
+	return lines;
+};
+for (const element of document.querySelectorAll(".captions p")) {
+	const text = Array.from(element.textContent.replace(/\\s+/g, " ").trim());
+	let lines = wrap(element, text, true);
+	if (lines.length > 4) lines = wrap(element, text, false);
 	element.textContent = lines.join("\\n");
-	if (lines.length > 4) fits = false;
+	const letters = (from) => Array.from(from).filter((char) => char.trim()).join("");
+	if (lines.length > 4 || letters(element.textContent) !== letters(text)) fits = false;
 }
 for (const element of document.querySelectorAll(".step, .caption, footer")) {
 	const bounds = element.getBoundingClientRect();
@@ -365,7 +376,7 @@ document.head.append(marker);
 				// Check the actual fixed-font layout before capturing; never encode a clipped VALID card.
 				const layout = spawnSync(chrome, ["--headless=new", `--user-data-dir=${resolve(temp, `chrome-layout-${i}`)}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--window-size=1280,720", "--dump-dom", pathToFileURL(html).href], { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
 				if (layout.error || layout.status !== 0 || !layout.stdout.includes('<meta name="replay-layout" content="ok">')) {
-					throw new Error(`Chrome layout check failed: card ${i}; captions must fit four lines at 18px and all rows must fit the page. ${layout.error?.message ?? layout.stderr}`);
+					throw new Error(`Chrome layout check failed: ${timeline[i]!.card}; captions must fit four lines at 18px and all rows must fit the page. ${layout.error?.message ?? layout.stderr}`);
 				}
 				// An isolated profile per attempt keeps headless Chrome from attaching to a running browser;
 				// headless screenshots occasionally hang under load, so retry once before failing.

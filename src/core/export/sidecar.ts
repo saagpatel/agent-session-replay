@@ -8,7 +8,7 @@ type Validation = ReturnType<typeof validateExport>;
 interface EvidenceStep { id: string; label: string; status: string; index: number; timestamp: string; lane?: string }
 interface CaptionRef { role?: "cause" | "effect"; id: string; step: EvidenceStep | null }
 export interface Sidecar {
-	version: 1; sourceDigest: string; verdict: "VALID" | "INVALID";
+	version: 1; title: string; sourceDigest: string; verdict: "VALID" | "INVALID";
 	counts: { sourceSteps: number; exportedSteps: number; scenes: number; captions: number };
 	failures: string[];
 	scenes: Array<{ id: string; positionMs: number; durationMs: number;
@@ -56,7 +56,7 @@ export function buildSidecar(manifest: Manifest, trace: Trace, validation: Valid
 		positionMs += durationMs;
 		return result;
 	});
-	return { version: 1, sourceDigest: manifest.source.digest, verdict: validation.ok ? "VALID" : "INVALID",
+	return { version: 1, title: manifest.title, sourceDigest: manifest.source.digest, verdict: validation.ok ? "VALID" : "INVALID",
 		counts: { sourceSteps: trace.steps.length, exportedSteps: manifest.scenes.reduce((n, scene) => n + scene.steps.length, 0), scenes: scenes.length, captions: manifest.captions.length },
 		failures: validation.failures.map((failure) => `${failure.reason}: ${failure.message}`), scenes };
 }
@@ -75,7 +75,7 @@ export function validateSidecar(value: unknown, manifest: Manifest, trace: Trace
 		if (!indices.has(v.id) || indices.get(v.id) !== v.index) errors.push(`Unknown or mismatched source step: ${v.id}`);
 		if (requirePlayed && !played.has(v.id)) errors.push(`Step is not exported: ${v.id}`);
 	};
-	if (!obj(value) || value.version !== 1 || typeof value.sourceDigest !== "string" ||
+	if (!obj(value) || value.version !== 1 || value.title !== manifest.title || typeof value.sourceDigest !== "string" ||
 		(value.verdict !== "VALID" && value.verdict !== "INVALID") || !obj(value.counts) ||
 		!["sourceSteps", "exportedSteps", "scenes", "captions"].every((key) => Number.isSafeInteger((value.counts as Record<string, unknown>)[key]) && Number((value.counts as Record<string, unknown>)[key]) >= 0) ||
 		!strings(value.failures) || !Array.isArray(value.scenes)) return { ok: false, errors: ["Invalid sidecar structure."] };
@@ -139,7 +139,7 @@ export function renderSidecarMarkdown(sidecar: Sidecar): string {
 	const number = (step: EvidenceStep | null) => step ? `#${step.index + 1}` : "unknown";
 	const time = (ms: number) => `${Math.floor(ms / 60000)}:${(ms % 60000 / 1000).toFixed(1).padStart(4, "0")}`;
 	const lines = ["# Replay evidence", "How to read this: source step numbers link the replay to its recorded evidence.",
-		`Verdict: ${sidecar.verdict}`, wrap(`Source digest: ${sidecar.sourceDigest}`),
+		wrap(`Title: ${sidecar.title}`), `Verdict: ${sidecar.verdict}`, wrap(`Source digest: ${sidecar.sourceDigest}`),
 		wrap(`Source steps: ${sidecar.counts.sourceSteps}; exported: ${sidecar.counts.exportedSteps}; scenes: ${sidecar.counts.scenes}; captions: ${sidecar.counts.captions}`)];
 	for (const failure of sidecar.failures) lines.push(wrap(`Failure: ${failure}`));
 	for (const [index, scene] of sidecar.scenes.entries()) {
