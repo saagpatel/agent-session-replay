@@ -5,13 +5,18 @@ import { test } from "node:test";
 const SMALLEST_PX = 11;
 const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
-/** Every text size written in a stylesheet or a component, in pixels. */
+/**
+ * Text sizes written as numbers in a stylesheet or a component, in pixels.
+ * React reads a bare number as pixels. A size worked out while the page runs
+ * is not seen here.
+ */
 function textSizes(source: string): { px: number; from: string }[] {
-	const found = source.matchAll(
+	const withUnit = source.matchAll(
 		/(?:font-size|fontSize|font)\s*[:=]\s*[^;}\n]*?([\d.]+)(px|rem|em|pt|%)/g,
 	);
+	const bare = source.matchAll(/fontSize\s*[:=]\s*["'{]*\s*([\d.]+)(?![\d.a-z%])/g);
 	const scale = { px: 1, pt: 4 / 3, rem: 16, em: 13, "%": 0.13 };
-	return [...found].map(([from, size, unit]) => ({
+	return [...withUnit, ...bare].map(([from, size, unit = "px"]) => ({
 		px: Number(size) * scale[unit as keyof typeof scale],
 		from,
 	}));
@@ -41,13 +46,11 @@ function color(name: string): string {
 }
 
 test("no text is smaller than 11 pixels", () => {
-	const components = readdirSync(new URL("./components/", import.meta.url));
-	const sources = [
-		css,
-		...components.map((name) =>
-			readFileSync(new URL(`./components/${name}`, import.meta.url), "utf8"),
-		),
-	];
+	const here = new URL("./", import.meta.url);
+	const names = readdirSync(here, { recursive: true, encoding: "utf8" });
+	const sources = names
+		.filter((name) => /\.(css|tsx?)$/.test(name) && !name.includes(".test."))
+		.map((name) => readFileSync(new URL(name, here), "utf8"));
 	const sizes = sources.flatMap(textSizes);
 	assert.ok(sizes.length > 40, `only found ${sizes.length} sizes`);
 	assert.deepEqual(
@@ -56,14 +59,21 @@ test("no text is smaller than 11 pixels", () => {
 	);
 });
 
-test("the size check sees every way of writing a small size", () => {
+test("the size check sees the usual ways of writing a small size", () => {
 	for (const small of [
 		"font-size: 10.5px;",
 		"font: 600 9px/1 monospace;",
 		"font-size: 0.6rem;",
 		"style={{ fontSize: \"10px\" }}",
+		"style={{ fontSize: 9 }}",
+		"style={{ fontSize: 10.5, color }}",
+		"<text fontSize={9}>",
+		"<text fontSize=\"9\">",
 	]) {
 		assert.ok(textSizes(small).some(({ px }) => px < SMALLEST_PX), small);
+	}
+	for (const fine of ["style={{ fontSize: 12 }}", "<text fontSize=\"11\">"]) {
+		assert.deepEqual(textSizes(fine).filter(({ px }) => px < SMALLEST_PX), []);
 	}
 });
 
