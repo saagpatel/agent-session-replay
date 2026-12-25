@@ -58,10 +58,10 @@ const ENOUGH = 3;
 /** What the lamps say together, in one sentence that is never surer than the tries. */
 export function outcome(lamps: readonly Lamp[]): string {
 	if (lamps.some(({ tries, stopped }) => tries - stopped < ENOUGH)) return `Not clear yet: at least one step has fewer than ${ENOUGH} usable tries, so luck could explain the lamps.`;
-	if (lamps.some(({ passes, tries }) => passes > 0 && passes < tries)) return "Not clear: restarts from the same step both passed and failed.";
+	if (lamps.some(({ passes, tries, stopped }) => passes > 0 && passes < tries - stopped)) return "Not clear: restarts from the same step both passed and failed.";
 	const greens = lamps.filter(({ passes }) => passes > 0).length, good = lamps[greens - 1], bad = lamps[greens];
-	if (!bad) return "The files were probably fine and only the conversation was stuck.";
-	if (!good) return `Every restart failed: the task may be too hard, or the damage ${bad.step === 0 ? "was there from the start" : `came earlier, by step ${bad.step}`}.`;
+	if (!bad) return `The files were probably fine up to step ${good!.step}, and only the conversation was stuck.`;
+	if (!good) return `Every restart failed: the task may be too hard, the tests may not work in a restored folder, or the damage ${bad.step === 0 ? "was there from the start" : `came earlier, by step ${bad.step}`}.`;
 	if (lamps.slice(0, greens).some(({ passes }) => !passes)) return "Not clear: restarts from a later step passed although those from an earlier one failed.";
 	return `Green turns red between step ${good.step} and step ${bad.step}: ${bad.step === good.step + 1 ? `step ${bad.step}` : `one of the steps ${good.step + 1} to ${bad.step}`} probably sank the run.`;
 }

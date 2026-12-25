@@ -33,9 +33,12 @@ test("one sentence says what the lamps show, and never more", () => {
 	const apart = report("GGG RRR");
 	apart.lamps[1]!.step = 5;
 	assert.equal(outcome(read(apart).lamps), "Green turns red between step 1 and step 5: one of the steps 2 to 5 probably sank the run.");
-	assert.equal(say("GGG GGG"), "The files were probably fine and only the conversation was stuck.");
-	assert.equal(say("RRR RRR", 3), "Every restart failed: the task may be too hard, or the damage came earlier, by step 3.");
-	assert.equal(say("RRR RRR", 0), "Every restart failed: the task may be too hard, or the damage was there from the start.");
+	assert.equal(say("GGG GGG"), "The files were probably fine up to step 2, and only the conversation was stuck.");
+	assert.equal(say("GGGS RRR"), "Green turns red between step 1 and step 2: step 2 probably sank the run.", "a restart that broke off did not fail");
+	assert.match(say("GGG GGGS"), /^The files were probably fine up to step 2/);
+	assert.match(say("GGRS RRR"), /^Not clear: restarts from the same step both/);
+	assert.equal(say("RRR RRR", 3), "Every restart failed: the task may be too hard, the tests may not work in a restored folder, or the damage came earlier, by step 3.");
+	assert.equal(say("RRR RRR", 0), "Every restart failed: the task may be too hard, the tests may not work in a restored folder, or the damage was there from the start.");
 	for (const colors of ["GGG GGR RRR", "GGG RRG RRR", "GGG GGG GGR"]) assert.match(say(colors), /^Not clear: restarts from the same step both/, colors);
 	for (const colors of ["RRR GGG", "GGG RRR GGG", "GGG RRR GGG RRR"]) assert.match(say(colors), /^Not clear: restarts from a later step passed/, colors);
 	for (const colors of ["G G", "GG RR", "RR RR", "GGG RR", "GGG -", "GGG RRS", "SSS SSS"]) assert.match(say(colors), /^Not clear yet: at least one step has fewer than 3 usable tries/, colors);
