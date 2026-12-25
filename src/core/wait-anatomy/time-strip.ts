@@ -66,12 +66,25 @@ export function fmtSpan(ms: number): string {
 	return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-function permissionMode(trace: Trace, atMs: number): string | undefined {
-	let mode: string | undefined;
-	for (const mark of trace.permission_marks ?? []) {
-		if (Date.parse(mark.at) <= atMs) mode = mark.mode; else break;
+/** How many of the sorted times lie before `at`, by halving, so long sessions stay fast. */
+function countBefore(times: readonly number[], at: number): number {
+	let low = 0, high = times.length;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if (times[middle]! < at) low = middle + 1; else high = middle;
 	}
-	return mode;
+	return low;
+}
+const lastBefore = (times: readonly number[], at: number): number | undefined => times[countBefore(times, at) - 1];
+
+function permissionMode(trace: Trace, atMs: number): string | undefined {
+	const marks = trace.permission_marks ?? [];
+	let low = 0, high = marks.length;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if (Date.parse(marks[middle]!.at) <= atMs) low = middle + 1; else high = middle;
+	}
+	return marks[low - 1]?.mode;
 }
 
 /** True when this tool call's time may include a permission prompt (see the rule above). */
@@ -142,7 +155,7 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 		if (step.kind !== "llm") continue;
 		const at = Date.parse(step.started_at);
 		const context = step.subagent_id ?? null;
-		let before = (marks.get(context) ?? []).filter((ms) => ms < at).pop();
+		let before = lastBefore(marks.get(context) ?? [], at);
 		const agent = context === null ? undefined : spawnedBy.get(context);
 		if (before === undefined && agent) before = Number(agent.start_ns / NS_PER_MS) + earliestMs;
 		if (before === undefined || !(before < at)) continue;
@@ -164,7 +177,7 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 	prompts.forEach((prompt, index) => {
 		// Needs an agent turn to have ended since the last prompt: the start of a file, or
 		// two prompts in a row with the agent silent between them, is not waiting on you.
-		const lastAgent = agentMoments.filter((ms) => ms < prompt).pop();
+		const lastAgent = lastBefore(agentMoments, prompt);
 		const from = lastAgent === undefined || lastAgent <= previousPrompt ? undefined : lastAgent;
 		previousPrompt = Math.max(previousPrompt, prompt);
 		if (from !== undefined) declared_gaps.push({ id: `wait-${index}`, start_ns: offset(from), end_ns: offset(prompt), reason: "waiting on you" });

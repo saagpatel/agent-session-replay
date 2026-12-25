@@ -24,6 +24,7 @@
 import { literalExecCalls } from "../diff/normalize.ts";
 import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
+import { byTime, modeChanges } from "./times.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import {
 	ATTR,
@@ -384,7 +385,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 
 		if (etype === "turn_context") {
 			const policy = str(p["approval_policy"]);
-			if (policy && permissionMarks[permissionMarks.length - 1]?.mode !== policy) permissionMarks.push({ at: ts, mode: policy });
+			if (policy) permissionMarks.push({ at: ts, mode: policy });
 			const m = str(p["model"]);
 			model ??= m;
 			if (m) currentModel = m;
@@ -592,8 +593,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	);
 	return { plumbline_version: PLUMBLINE_VERSION, run, steps,
 		...(unsupportedRecords ? { unsupported_records: unsupportedRecords } : {}),
-		...(promptTimes.length ? { human_prompt_times: promptTimes } : {}),
-		...(permissionMarks.length ? { permission_marks: permissionMarks } : {}),
+		...(promptTimes.length ? { human_prompt_times: promptTimes.sort(byTime) } : {}),
+		...(permissionMarks.length ? { permission_marks: modeChanges(permissionMarks) } : {}),
 	};
 }
 

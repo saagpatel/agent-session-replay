@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseTranscript } from "../parse.ts";
 import { isHumanPrompt } from "../parsers/claude-code.ts";
+import { modeChanges } from "../parsers/times.ts";
 import { ATTR, type Step, type Trace } from "../types.ts";
 import { BLOCKS, buildTimeStrip, fmtSpan, mayHavePrompted, measureSession } from "./time-strip.ts";
 
@@ -119,6 +120,28 @@ test("a tool still running when the person types keeps its time; nothing is call
 	].map((e) => JSON.stringify(e)).join("\n");
 	const strip = buildTimeStrip(parseTranscript(events).trace);
 	assert.deepEqual(ms(strip), { working: 2_000, tools: 58_000, helpers: 0, waiting_you: 0, tool_or_permission: 0, unexplained: 0 });
+});
+
+test("mode changes count by their time, also when the file is out of order", () => {
+	assert.deepEqual(modeChanges([
+		{ at: "2026-01-01T10:00:05.000Z", mode: "plan" }, { at: "2026-01-01T10:00:01.000Z", mode: "default" },
+		{ at: "2026-01-01T10:00:02.000Z", mode: "default" }, { at: "2026-01-01T10:00:07.000Z", mode: "plan" },
+	]), [{ at: "2026-01-01T10:00:01.000Z", mode: "default" }, { at: "2026-01-01T10:00:05.000Z", mode: "plan" }]);
+	const marks = withModes("default", "bypassPermissions", "default", "plan");
+	for (const [second, asks] of [[0, true], [1, false], [2, true], [3, false], [9, false]] as const) {
+		assert.equal(mayHavePrompted(marks, { ...toolStep("Bash"), started_at: `2026-01-01T10:00:0${second}.000Z` }), asks, `second ${second}`);
+	}
+});
+
+test("a long session with a prompt before every turn adds up, also without a run id", () => {
+	const turns = 6000;
+	const at = (ms: number) => new Date(Date.UTC(2026, 0, 1) + ms).toISOString();
+	const steps: Step[] = Array.from({ length: turns }, (_, i) => ({ step_id: `s${i}`, kind: "llm", started_at: at(i * 3000 + 1000), ended_at: at(i * 3000 + 1000), attributes: {} }));
+	const trace: Trace = {
+		plumbline_version: "1", run: { run_id: " ", harness: { name: "h" }, started_at: at(0), ended_at: at(turns * 3000) }, steps,
+		human_prompt_times: steps.map((_, i) => at(i * 3000)),
+	};
+	assert.deepEqual(ms(buildTimeStrip(trace)), { working: turns * 1000, tools: 0, helpers: 0, waiting_you: (turns - 1) * 2000, tool_or_permission: 0, unexplained: 2000 });
 });
 
 test("plain duration words", () => {

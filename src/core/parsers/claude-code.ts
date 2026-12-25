@@ -18,6 +18,7 @@
 
 import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
+import { byTime, modeChanges } from "./times.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import {
 	ATTR,
@@ -346,8 +347,6 @@ function systemStep(
 	return null;
 }
 
-const byTime = (a: string, b: string) => (Date.parse(a) - Date.parse(b)) || 0;
-
 function modeStep(
 	ev: Json,
 	etype: string,
@@ -484,7 +483,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	const inputTimes: string[] = [];
 	const permissionMarks: Array<{ at: string; mode: string }> = [];
 	const markPermission = (at: string, mode: string | undefined) => {
-		if (mode && permissionMarks[permissionMarks.length - 1]?.mode !== mode) permissionMarks.push({ at, mode });
+		if (mode) permissionMarks.push({ at, mode });
 	};
 
 	events.forEach((ev, idx) => {
@@ -562,7 +561,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 		...(externalParents.length ? { external_parent_ids: externalParents } : {}),
 		...(promptTimes.length ? { human_prompt_times: promptTimes } : {}),
 		...(inputTimes.length ? { input_times: inputTimes.sort(byTime) } : {}),
-		...(permissionMarks.length ? { permission_marks: permissionMarks } : {}),
+		...(permissionMarks.length ? { permission_marks: modeChanges(permissionMarks) } : {}),
 	};
 }
 

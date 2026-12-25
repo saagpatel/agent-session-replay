@@ -97,7 +97,7 @@ export interface Trace {
 	/** Timestamps of every main-thread user event, human or not (prompts, tool results,
 	 * injected messages). Each one can start a model turn. */
 	input_times?: string[];
-	/** Permission mode seen in the transcript over time, only where it changed. */
+	/** Permission mode seen in the transcript, oldest first, only where it changed. */
 	permission_marks?: Array<{ at: string; mode: string }>;
 }
 
