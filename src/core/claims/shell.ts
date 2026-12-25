@@ -193,7 +193,7 @@ export function readCommand(command: string, cwd: string | null, began: string |
 	// A variable set or exported in one stage reaches the later ones.
 	let envKnown = true;
 	const stages = texts.map((raw): Stage => {
-		const text = raw.replace(CONTROL_RE, ""), loop = /(?:^|\s)for\s+$/.test(raw.slice(0, raw.length - text.length)) && /^[A-Za-z_]\w* in\s/.test(text);
+		const text = raw.replace(CONTROL_RE, ""), loop = /\sfor\s+$/.test(` ${raw.slice(0, raw.length - text.length)}`) && /^[A-Za-z_]\w* in\s/.test(text);
 		const bare = raw.replace(/\$\([^()]*\)/g, "");
 		control ||= text !== raw || bare.startsWith("(") || bare.endsWith(")");
 		const parts = pipeline(text.replace(/^\(+/, "").replace(/>\|/g, ">")).map((part) => {
