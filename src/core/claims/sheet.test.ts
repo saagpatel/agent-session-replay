@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { groupOf, hideSecrets, sheetHtml, toItem } from "./sheet.ts";
 import type { ClaimResult } from "./types.ts";
 
-const result = (more: Partial<ClaimResult> = {}): ClaimResult => ({ kind: "tests", sentence: "All tests pass.", whole: true, mark: "unclear", basis: null, reason: "no-run", why: "No run.", deciding: null, later: null, ...more });
+const result = (more: Partial<ClaimResult> = {}): ClaimResult => ({ kind: "tests", sentence: "All tests pass.", whole: true, reserved: false, mark: "unclear", basis: null, reason: "no-run", why: "No run.", deciding: null, later: null, ...more });
 const token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0";
 
 test("keys and tokens are hidden, ordinary text stays", () => {
