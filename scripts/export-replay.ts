@@ -5,24 +5,92 @@ import { pathToFileURL } from "node:url";
 import { generateReplayFixtures } from "../src/core/export/fixtures/generate.ts";
 import { validateExport } from "../src/core/export/index.ts";
 import { parseManifest } from "../src/core/export/manifest.ts";
+import { FRAME_MS, letterCount, MAX_CAPTION_LETTERS, MAX_CARD_MS, readingMs, secondsText } from "../src/core/export/reading-time.ts";
 import { buildSidecar, formatCaptionRefs, renderSidecarMarkdown, validateSidecar, type Sidecar } from "../src/core/export/sidecar.ts";
 import type { Trace } from "../src/core/types.ts";
 
 type EvidenceScene = Sidecar["scenes"][number];
 export interface ScenePage {
+	/** Whether the card shows the scene's heading. A caption that needs the whole card pushes it off. */
+	heading: boolean;
 	steps: EvidenceScene["steps"]; captions: EvidenceScene["captions"];
-	page: number; pageCount: number; durationMs: number;
+	page: number; pageCount: number; neededMs: number; durationMs: number;
 }
 
-/** Every item appears once; pagination may extend a scene to preserve readable holds. */
+const STEPS_PER_PAGE = 8;
+const CAPTIONS_PER_PAGE = 3;
+/** The film runs at 25 frames a second, so every hold is a whole number of 40 ms frames. */
+const FPS = 1000 / FRAME_MS;
+const FADE_MS = 10 * FRAME_MS;
+const MIN_PAGE_MS = 2000;
+/** Without the last two, a Chrome with a fresh profile can put a keychain window on the user's screen. */
+const CHROME_FLAGS = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--window-size=1280,720", "--use-mock-keychain", "--password-store=basic"];
+/** A card shows at most this much of a heading or step label, less when the letters are wide. The evidence file keeps
+ * the text it was cut from. */
+const HEADING_CHARS = 64;
+const LABEL_CHARS = 60;
+const STATUS_CHARS = 24;
+const LANE_CHARS = 24;
+
+/** A long label is usually a shell command: its start says what ran, and the rest only costs reading time. */
+export function clip(text: string, limit: number): string {
+	const chars = Array.from(text.replace(/\s+/g, " ").trim());
+	return chars.length > limit ? `${chars.slice(0, limit - 1).join("").trimEnd()}…` : chars.join("");
+}
+/** What a card shows of a step and of a caption, written once for the timing and for the drawing. */
+const stepText = (step: EvidenceScene["steps"][number]) => ({
+	label: clip(step.label, LABEL_CHARS), status: clip(step.status, STATUS_CHARS), lane: clip(step.lane ?? "", LANE_CHARS).replaceAll("-", " "),
+});
+/** Parts stand apart on the card, so each is counted on a line of its own: no sign can join letters across a line break. */
+const lettersApart = (parts: string[]) => letterCount(parts.join("\n"));
+const stepLetters = (step: EvidenceScene["steps"][number]) => lettersApart(Object.values(stepText(step)));
+const captionText = (caption: EvidenceScene["captions"][number]) => `${caption.ok ? "✓" : "✗"} ${caption.text}`;
+/** Rounded up, so what the evidence file says a card gets is what the film gives it. */
+const wholeFrames = (ms: number) => Math.ceil(ms / FRAME_MS) * FRAME_MS;
+
+/** Every item appears once, in order. A page holds what can be read within the card limit, and lasts at least that long.
+ * The heading counts on every page that shows it, with step lines and captions. Scene and page counters, step numbers
+ * and caption references are there to look up, and do not count. */
 export function planScenePages(scene: EvidenceScene): ScenePage[] {
-	for (const caption of scene.captions) {
-		if (Array.from(caption.text).length > 400) throw new Error(`Caption ${caption.id} exceeds 400 characters; refusing to render.`);
+	const slow = scene.captions.filter((caption) => letterCount(caption.text) > MAX_CAPTION_LETTERS);
+	if (slow.length) {
+		throw new Error(slow.map((caption) => `Caption ${caption.id} needs ${secondsText(readingMs(letterCount(captionText(caption))))} to read, and a card lasts ${secondsText(MAX_CARD_MS)} at most. Shorten it to ${MAX_CAPTION_LETTERS} letters.`).join("\n"));
 	}
-	const pageCount = Math.max(1, Math.ceil(scene.steps.length / 8), Math.ceil(scene.captions.length / 3));
-	return Array.from({ length: pageCount }, (_, i) => ({
-		steps: scene.steps.slice(i * 8, (i + 1) * 8), captions: scene.captions.slice(i * 3, (i + 1) * 3),
-		page: i + 1, pageCount, durationMs: Math.max(2000, scene.durationMs / pageCount),
+	const pages: Array<Pick<ScenePage, "heading" | "steps" | "captions" | "neededMs">> = [];
+	let nextStep = 0, nextCaption = 0;
+	const more = () => nextStep < scene.steps.length || nextCaption < scene.captions.length;
+	/** Takes as many of the next items as one card can hold. */
+	const fill = (heading: boolean) => {
+		const steps: EvidenceScene["steps"] = [], captions: EvidenceScene["captions"] = [];
+		let letters = heading ? letterCount(clip(scene.id, HEADING_CHARS)) : 0;
+		const fits = (extra: number) => readingMs(letters + extra) <= MAX_CARD_MS;
+		const takeCaption = (): boolean => {
+			const caption = scene.captions[nextCaption];
+			if (!caption || captions.length === CAPTIONS_PER_PAGE || !fits(letterCount(captionText(caption)))) return false;
+			captions.push(caption); letters += letterCount(captionText(caption)); nextCaption++;
+			return true;
+		};
+		takeCaption();
+		for (let step = scene.steps[nextStep]; step && steps.length < STEPS_PER_PAGE && fits(stepLetters(step)); step = scene.steps[nextStep]) {
+			steps.push(step); letters += stepLetters(step); nextStep++;
+		}
+		while (takeCaption()) { /* fill the rest of the page */ }
+		return { heading, steps, captions, neededMs: readingMs(letters) };
+	};
+	const needsWholeCard = () => {
+		const caption = scene.captions[nextCaption];
+		return caption !== undefined && readingMs(letterCount(clip(scene.id, HEADING_CHARS)) + letterCount(captionText(caption))) > MAX_CARD_MS;
+	};
+	do {
+		// Page one shows the heading, alone or with steps when the first caption leaves no room beside it. Later on, such a
+		// caption takes its turn without the heading, so it never waits behind all the steps.
+		const page = fill(pages.length === 0 || !needsWholeCard());
+		if (pages.length > 0 && page.steps.length + page.captions.length === 0) throw new Error(`Scene ${scene.id} has an item that cannot fit on a card; refusing to render.`);
+		pages.push(page);
+	} while (more());
+	return pages.map((page, i) => ({
+		...page, page: i + 1, pageCount: pages.length,
+		durationMs: wholeFrames(Math.max(MIN_PAGE_MS, page.neededMs + FADE_MS, scene.durationMs / pages.length)),
 	}));
 }
 
@@ -208,12 +276,34 @@ export function main(args = process.argv.slice(2)): void {
 		if (!validation.ok && !allowInvalid) throw new Error(`Invalid manifest; refusing to render: ${validation.failures.map((f) => f.reason).join(", ")}`);
 		if (!sidecarValidation.ok && validation.ok) throw new Error(`Invalid sidecar: ${sidecarValidation.errors.join("; ")}`);
 		const pages = sidecar.scenes.map(planScenePages);
-		let positionMs = 3500;
+		const { counts } = sidecar;
+		const opening = {
+			eyebrow: "Agent Session Replay · Local export", heading: clip(parsed.title, HEADING_CHARS),
+			lines: [`Source run ${parsed.source.runId.slice(0, 12)}`, `Shortened replay: ${counts.exportedSteps} of ${counts.sourceSteps} source steps, ${counts.scenes} scenes`],
+		};
+		const closing = {
+			eyebrow: "Replay complete", heading: "Evidence summary",
+			lines: [`${counts.exportedSteps} of ${counts.sourceSteps} source steps · ${counts.scenes} scenes · ${counts.captions} captions`, "Evidence: evidence.md"],
+		};
+		const bookend = ({ eyebrow, heading, lines }: typeof opening) => readingMs(lettersApart([eyebrow, heading, sidecar.verdict, ...lines]));
+		const openingNeed = bookend(opening), closingNeed = bookend(closing);
+		const timeline = [
+			{ card: "title", neededMs: openingNeed, durationMs: wholeFrames(openingNeed) },
+			...sidecar.scenes.flatMap((scene, i) => pages[i]!.map((page) => ({
+				card: `scene ${scene.id}, page ${page.page} of ${page.pageCount}`, neededMs: page.neededMs, durationMs: page.durationMs,
+			}))),
+			{ card: "evidence summary", neededMs: closingNeed, durationMs: wholeFrames(closingNeed + FADE_MS) },
+		];
+		// Every card but the first fades in, and only counts as readable once the fade is over.
+		sidecar.cards = timeline.map(({ card, neededMs, durationMs }, i) => ({ card, neededMs, givenMs: durationMs - (i === 0 ? 0 : FADE_MS) }));
+		let positionMs = timeline[0]!.durationMs;
 		sidecar.scenes.forEach((scene, i) => {
 			scene.positionMs = positionMs;
 			scene.durationMs = pages[i]!.reduce((sum, page) => sum + page.durationMs, 0);
 			positionMs += scene.durationMs;
 		});
+		const finished = validateSidecar(sidecar, parsed, trace);
+		if (!finished.ok && validation.ok) throw new Error(`Invalid sidecar: ${finished.errors.join("; ")}`);
 		markdown = renderSidecarMarkdown(sidecar);
 		writeFileSync(resolve(staging, "evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`);
 		writeFileSync(resolve(staging, "evidence.md"), markdown);
@@ -230,20 +320,31 @@ main{height:720px;padding:24px 72px;background:radial-gradient(circle at 95% 0%,
 .hero{margin:auto 0}.hero p{color:#b7c9e2}.badge,.pill,.lane{display:inline-block;border-radius:20px;padding:5px 12px;font-size:15px;white-space:nowrap}.badge{color:#75dfd2;border:1px solid #75dfd2;font-weight:700}.invalid{color:#ff9c9f;border-color:#ff9c9f}
 .steps{display:flex;flex-direction:column;border-left:2px solid #416b79;padding-left:16px;gap:2px}.step{display:flex;align-items:center;gap:10px;height:24px;flex-shrink:0;font-size:18px}.num{color:#75dfd2}.label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.pill{background:#ffffff16;color:#dbe9fa}.lane{background:#214b58;color:#a8f0e4}.captions{margin-top:12px;color:#f4f8ff;font:18px/22px monospace}.caption{margin:4px 0}.captions p{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}.caption-ref{color:#8eddd2;font:16px/18px monospace}footer{color:#9db0ca;font-size:16px;line-height:20px;margin-top:auto;padding-top:8px}.progress{position:absolute;bottom:0;left:0;height:5px;background:#75dfd2}
 </style></head><body><main>${body}</main><script>
-// Wrap measured glyphs at the caption font size. Fail closed if content cannot fit.
+// Wrap measured glyphs at the caption font size, between words when four lines are enough for that, anywhere when they
+// are not. Fail closed if content cannot fit.
 let fits = true;
-for (const element of document.querySelectorAll(".captions p")) {
-	const text = Array.from(element.textContent.replace(/\\s+/g, " ").trim());
+const wrap = (element, text, between) => {
 	const context = document.createElement("canvas").getContext("2d");
 	context.font = getComputedStyle(element).font;
 	const lines = []; let line = "";
 	for (const char of text) {
-		if (line && context.measureText(line + char).width > element.clientWidth) { lines.push(line); line = ""; }
-		line += char;
+		if (line && context.measureText(line + char).width > element.clientWidth) {
+			const space = between && char !== " " ? line.lastIndexOf(" ") : -1;
+			lines.push(space > 0 ? line.slice(0, space) : line);
+			line = space > 0 ? line.slice(space + 1) : "";
+		}
+		if (line || char !== " ") line += char;
 	}
 	if (line) lines.push(line);
+	return lines;
+};
+for (const element of document.querySelectorAll(".captions p")) {
+	const text = Array.from(element.textContent.replace(/\\s+/g, " ").trim());
+	let lines = wrap(element, text, true);
+	if (lines.length > 4) lines = wrap(element, text, false);
 	element.textContent = lines.join("\\n");
-	if (lines.length > 4) fits = false;
+	const letters = (from) => Array.from(from).filter((char) => char.trim()).join("");
+	if (lines.length > 4 || letters(element.textContent) !== letters(text)) fits = false;
 }
 for (const element of document.querySelectorAll(".step, .caption, footer")) {
 	const bounds = element.getBoundingClientRect();
@@ -254,24 +355,30 @@ marker.name = "replay-layout"; marker.content = fits ? "ok" : "overflow";
 document.head.append(marker);
 </script></body></html>`;
 		const number = (step: { index: number } | undefined) => step ? `#${step.index + 1}` : "unknown";
-		const cards = [card(`<div class="eyebrow">Agent Session Replay · Local export</div><div class="hero"><h1>${escape(parsed.title)}</h1><p>Source run ${escape(parsed.source.runId.slice(0, 12))}</p><p>Shortened replay: ${sidecar.counts.exportedSteps} of ${sidecar.counts.sourceSteps} source steps, ${sidecar.counts.scenes} scenes</p>${badge}</div>`),
-			...sidecar.scenes.flatMap((scene, i) => pages[i]!.map((page) => card(`<div class="eyebrow">Scene ${i + 1} of ${sidecar.counts.scenes}</div><h1>${escape(scene.id)}</h1><div class="steps">${page.steps.map((step) => `<div class="step"><span class="num">${number(step)}</span><span class="label">${escape(step.label)}</span><span class="pill">${escape(step.status)}</span>${step.lane ? `<span class="lane">${escape(step.lane.replaceAll("-", " "))}</span>` : ""}</div>`).join("")}</div><div class="captions">${page.captions.map((caption) => `<div class="caption"><p>${caption.ok ? "✓" : "✗"} ${escape(caption.text)}</p><div class="caption-ref">${escape(formatCaptionRefs(caption))}</div></div>`).join("")}</div><footer>page ${page.page} of ${page.pageCount} · steps ${scene.range.from ? scene.range.from.index + 1 : "?"}–${scene.range.to ? scene.range.to.index + 1 : "?"} of ${trace.steps.length}</footer><div class="progress" style="width:${(i + 1) / sidecar.counts.scenes * 100}%"></div>`))),
-			card(`<div class="eyebrow">Replay complete</div><div class="hero"><h1>Evidence summary</h1>${badge}<p>${sidecar.counts.exportedSteps} of ${sidecar.counts.sourceSteps} source steps · ${sidecar.counts.scenes} scenes · ${sidecar.counts.captions} captions</p><p>Evidence: evidence.md</p></div><footer>Source digest: ${escape(sidecar.sourceDigest)}</footer>`)];
-		const durations = [3500, ...pages.flatMap((scene) => scene.map((page) => page.durationMs)), 3500];
-		if (durations.some((d) => d < 400)) throw new Error("Scene durations must be at least 400 ms for crossfades.");
+		const stepLine = (step: EvidenceScene["steps"][number]) => {
+			const { label, status, lane } = stepText(step);
+			return `<div class="step"><span class="num">${number(step)}</span><span class="label">${escape(label)}</span><span class="pill">${escape(status)}</span>${lane ? `<span class="lane">${escape(lane)}</span>` : ""}</div>`;
+		};
+		const captionLine = (caption: EvidenceScene["captions"][number]) => `<div class="caption"><p>${escape(captionText(caption))}</p><div class="caption-ref">${escape(formatCaptionRefs(caption))}</div></div>`;
+		const eyebrow = (text: string) => `<div class="eyebrow">${escape(text)}</div>`;
+		const paragraphs = (lines: string[]) => lines.map((line) => `<p>${escape(line)}</p>`).join("");
+		const cards = [card(`${eyebrow(opening.eyebrow)}<div class="hero"><h1>${escape(opening.heading)}</h1>${paragraphs(opening.lines)}${badge}</div>`),
+			...sidecar.scenes.flatMap((scene, i) => pages[i]!.map((page) => card(`${eyebrow(`Scene ${i + 1} of ${sidecar.counts.scenes}`)}${page.heading ? `<h1>${escape(clip(scene.id, HEADING_CHARS))}</h1>` : ""}<div class="steps">${page.steps.map(stepLine).join("")}</div><div class="captions">${page.captions.map(captionLine).join("")}</div><footer>page ${page.page} of ${page.pageCount} · steps ${scene.range.from ? scene.range.from.index + 1 : "?"}–${scene.range.to ? scene.range.to.index + 1 : "?"} of ${trace.steps.length}</footer><div class="progress" style="width:${(i + 1) / sidecar.counts.scenes * 100}%"></div>`))),
+			card(`${eyebrow(closing.eyebrow)}<div class="hero"><h1>${escape(closing.heading)}</h1>${badge}${paragraphs(closing.lines)}</div><footer>Source digest: ${escape(sidecar.sourceDigest)}</footer>`)];
+		const durations = timeline.map((card) => card.durationMs);
 		const temp = mkdtempSync(resolve(staging, "cards-"));
 		try {
 			for (let i = 0; i < cards.length; i++) {
 				const html = resolve(temp, `${i}.html`); const png = resolve(temp, `${i}.png`);
 				writeFileSync(html, cards[i]!);
 				// Check the actual fixed-font layout before capturing; never encode a clipped VALID card.
-				const layout = spawnSync(chrome, ["--headless=new", `--user-data-dir=${resolve(temp, `chrome-layout-${i}`)}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--window-size=1280,720", "--dump-dom", pathToFileURL(html).href], { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
+				const layout = spawnSync(chrome, [...CHROME_FLAGS, `--user-data-dir=${resolve(temp, `chrome-layout-${i}`)}`, "--dump-dom", pathToFileURL(html).href], { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
 				if (layout.error || layout.status !== 0 || !layout.stdout.includes('<meta name="replay-layout" content="ok">')) {
-					throw new Error(`Chrome layout check failed: card ${i}; captions must fit four lines at 18px and all rows must fit the page. ${layout.error?.message ?? layout.stderr}`);
+					throw new Error(`Chrome layout check failed: ${timeline[i]!.card}; captions must fit four lines at 18px and all rows must fit the page. ${layout.error?.message ?? layout.stderr}`);
 				}
 				// An isolated profile per attempt keeps headless Chrome from attaching to a running browser;
 				// headless screenshots occasionally hang under load, so retry once before failing.
-				const shoot = (attempt: number) => spawnSync(chrome, ["--headless=new", `--user-data-dir=${resolve(temp, `chrome-profile-${i}-${attempt}`)}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars", "--window-size=1280,720", `--screenshot=${png}`, pathToFileURL(html).href], { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
+				const shoot = (attempt: number) => spawnSync(chrome, [...CHROME_FLAGS, `--user-data-dir=${resolve(temp, `chrome-profile-${i}-${attempt}`)}`, "--hide-scrollbars", `--screenshot=${png}`, pathToFileURL(html).href], { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
 				// Headless Chrome sometimes writes the screenshot and then fails to exit; a complete PNG is the evidence.
 				const written = () => {
 					try {
@@ -285,11 +392,12 @@ document.head.append(marker);
 				if (!written()) result = shoot(2);
 				if (!written()) throw new Error(`Chrome screenshot failed: ${result.error?.message ?? result.stderr}`);
 			}
-			const input = cards.flatMap((_, i) => ["-loop", "1", "-framerate", "25", "-t", String((durations[i]! + (i < cards.length - 1 ? 400 : 0)) / 1000), "-i", resolve(temp, `${i}.png`)]);
-			let offset = 0; const filters: string[] = [];
+			const inSeconds = (ms: number) => (ms / 1000).toFixed(3);
+			const input = cards.flatMap((_, i) => ["-loop", "1", "-framerate", String(FPS), "-t", inSeconds(durations[i]! + (i < cards.length - 1 ? FADE_MS : 0)), "-i", resolve(temp, `${i}.png`)]);
+			let offsetMs = 0; const filters: string[] = [];
 			for (let i = 1; i < cards.length; i++) {
-				offset += durations[i - 1]! / 1000;
-				filters.push(`${i === 1 ? "[0:v]" : `[v${i - 1}]`}[${i}:v]xfade=transition=fade:duration=0.4:offset=${offset}[v${i}]`);
+				offsetMs += durations[i - 1]!;
+				filters.push(`${i === 1 ? "[0:v]" : `[v${i - 1}]`}[${i}:v]xfade=transition=fade:duration=${inSeconds(FADE_MS)}:offset=${inSeconds(offsetMs)}[v${i}]`);
 			}
 			const filterArgs = filters.length ? ["-filter_complex", filters.join(";"), "-map", `[v${cards.length - 1}]`] : [];
 			const result = spawnSync(ffmpeg, ["-hide_banner", "-loglevel", "error", ...input, ...filterArgs, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", resolve(staging, "replay.mp4")], { encoding: "utf8" });
