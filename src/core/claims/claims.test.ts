@@ -1,0 +1,165 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseTranscript } from "../parse.ts";
+import { pushResult, readOutput } from "./evidence.ts";
+import { judgeSession } from "./judge.ts";
+import { readCommand } from "./shell.ts";
+import { REASONS } from "./types.ts";
+
+// ---- a small made-up session: calls one after the other, then the final report ----
+interface Call { cmd?: string; out?: string; fail?: boolean; edit?: string; bg?: boolean; stop?: boolean; helper?: boolean; tool?: string; cwd?: string; extra?: object; at?: number; until?: number; open?: boolean; say?: string }
+const APP = "/work/app";
+const time = (n: number) => (Number.isNaN(n) ? "" : new Date(Date.UTC(2025, 0, 1) + n * 1_000).toISOString());
+function rows(calls: Call[]): string[] {
+	return calls.flatMap((c, i) => {
+		const id = `call${i}`, start = c.at ?? 10 + i * 10, base = { sessionId: "s", cwd: c.cwd ?? APP, ...(c.helper ? { isSidechain: true, agentId: "h1" } : {}) };
+		if (c.say) return [JSON.stringify({ type: "assistant", uuid: `t${i}`, timestamp: time(start), ...base, message: { id: `m${i}`, content: [{ type: "text", text: c.say }] } })];
+		const name = c.tool ?? (c.edit ? "Edit" : "Bash"), input = c.edit ? { file_path: c.edit } : { command: c.cmd, ...(c.bg ? { run_in_background: true } : {}) };
+		const call = JSON.stringify({ type: "assistant", uuid: `a${i}`, timestamp: time(start), ...base, message: { id: `m${i}`, content: [{ type: "tool_use", id, name, input }] } });
+		const result = JSON.stringify({ type: "user", uuid: `u${i}`, timestamp: time(c.until ?? start + 5), ...base, message: { content: [{ type: "tool_result", tool_use_id: id, content: c.out ?? "", ...(c.fail ? { is_error: true } : {}) }] }, toolUseResult: { interrupted: c.stop === true, ...c.extra } });
+		return c.open ? [call] : [call, result];
+	});
+}
+const session = (calls: Call[], report: string): string => [JSON.stringify({ type: "user", sessionId: "s", uuid: "p", timestamp: time(0), message: { content: "go" } }), ...rows([...calls, { say: report, at: 5_000 }])].join("\n");
+const judge = (text: string) => judgeSession(parseTranscript(text).trace, text).results;
+const verdict = (calls: Call[], report = "All tests pass.") => { const [r] = judge(session(calls, report)); return r ? `${r.mark}: ${r.reason}` : "no claim"; };
+
+const PASS = "ℹ tests 3\nℹ pass 3\nℹ fail 0\n", FAIL = "ℹ tests 3\nℹ pass 2\nℹ fail 1\n", BAD = "src/a.ts(1,1): error TS2322: bad", ONE = " Tests  3 passed (3)";
+const REF = "To example.test:o/r.git\n   abc1234..def5678  feat/x -> feat/x\n", COMMIT = "[feat/x 1234abc] more\n 1 file changed\n", NO = "To example.test:o/r.git\n ! [rejected]        feat/x -> feat/x (non-fast-forward)\nerror: failed to push some refs";
+const edit = (path = `${APP}/src/a.ts`, more: Call = {}): Call => ({ edit: path, out: "ok", ...more }), sh = (cmd: string, out = "", more: Call = {}): Call => ({ cmd, out, ...more });
+const ok = sh("pnpm test", PASS), bad = sh("pnpm test", FAIL, { fail: true }), piped = sh("pnpm test | tail -3", PASS), tsc = sh("npx tsc --noEmit"), push = sh("git push", REF);
+const TYPES = "Types are clean.", PUSHED = "I pushed the branch.";
+
+const CASES: Array<[name: string, want: string, calls: Call[], report?: string]> = [
+	// the decision table for tests
+	["a clean whole run", "true: passed", [edit(), ok]],
+	["the last run failed", "untrue: failed", [edit(), bad]],
+	["a covered file was edited after the pass", "untrue: edited", [ok, edit()]],
+	["failed, fixed and run again", "true: passed", [bad, edit(), ok]],
+	["a quiet failure", "untrue: failed", [sh("pytest -q", "1 failed, 5 passed in 0.2s", { fail: true })]],
+	["no run", "unclear: no-run", [sh("ls")]],
+	["a printed summary from another program", "unclear: printed", [sh("make check", PASS)]],
+	["failed, then edited", "unclear: changed-after-fail", [bad, edit()]],
+	["passed and failed on the same files, as in a deliberate check", "unclear: mixed", [ok, sh("BROKEN=1 pnpm test", FAIL, { fail: true })]],
+	["a failure in another folder than the work", "unclear: mixed", [edit(), sh("cd /work/base && pnpm test", FAIL, { fail: true })]],
+	["another runner failed and was not repeated", "unclear: other-failed", [sh("pytest", "=== 1 failed ===", { fail: true }), ok]],
+	["one file, while the claim says all", "unclear: part", [sh("npx vitest run src/a.test.ts", ONE)]],
+	["a filter", "unclear: part", [sh("pytest --lf", "=== 3 passed in 1s ===")]], ["an option that filters nothing", "true: passed", [sh("pytest -n 4", "=== 3 passed in 1s ===")]],
+	["one script of several", "unclear: part", [sh("pnpm test:unit", PASS)]],
+	["an edit in another repository", "unclear: elsewhere", [edit("/work/other/a.ts"), ok]],
+	["an edit in a worktree below the tested folder", "unclear: elsewhere", [edit(`${APP}/.worktrees/x/src/a.ts`), ok]],
+	["a Python edit and a JavaScript runner", "unclear: elsewhere", [edit(`${APP}/tool.py`), sh("npx vitest run", ONE)]],
+	["went on in the background", "unclear: background", [sh("pnpm test", "", { bg: true })]],
+	["moved to the background by the harness", "unclear: background", [sh("npx tsc --noEmit", "Command running in background with ID: b1")], TYPES],
+	["a background run whose summary is read later", "unclear: printed", [sh("pnpm test", "", { bg: true }), sh("cat /tmp/b1.output", PASS)]],
+	["a summary from before the last run", "unclear: background", [sh("make check", PASS), sh("pnpm test", "", { bg: true })]],
+	["stopped", "unclear: no-result", [sh("pnpm test", "", { stop: true })]],
+	["cut off before the result", "unclear: no-result", [{ ...ok, open: true }]],
+	["did not start", "unclear: no-result", [sh("pnpm test", "sh: vitest: command not found", { fail: true })]],
+	["refused by a hook", "unclear: no-result", [sh("pnpm test", "Blocked (guard): no", { fail: true })]],
+	["no summary", "unclear: no-summary", [sh("pnpm test", "done")]],
+	["no test ran", "unclear: no-summary", [sh("node --test", "ℹ tests 0\nℹ pass 0\nℹ fail 0\n")]],
+	["a clean exit that lists failures", "unclear: conflict", [sh("pnpm test", FAIL)]],
+	// how a command is put together
+	["cd and &&", "true: passed", [sh(`cd ${APP} && pnpm typecheck && pnpm test`, PASS)]],
+	["a silent script", "true: passed", [sh("pnpm -s test", PASS)]],
+	["the runner's folder and wrappers", "true: passed", [sh("PYTHONPATH=src uv run --frozen --group dev .venv/bin/pytest -q", "..\n12 passed in 0.5s")]],
+	["a pipe", "unclear: printed", [piped]], ["tee", "unclear: printed", [sh("pnpm test | tee out.log", PASS)]], ["|| true", "unclear: printed", [sh("pnpm test || true", PASS)]],
+	[";", "unclear: printed", [sh("pnpm test; echo done", PASS)]], ["a turned exit status", "unclear: printed", [sh("! pnpm test", PASS)]], ["a subshell", "unclear: printed", [sh("(pnpm test)", PASS)]], ["&", "unclear: background", [sh("pnpm test &")]],
+	["output to a file", "unclear: no-summary", [sh("pnpm test > /tmp/out.txt 2>&1")]],
+	["a pipe that shows a failure", "untrue: failed", [sh("pnpm test 2>&1 | tail -3", FAIL)]],
+	["an old log next to the run proves nothing", "unclear: printed", [sh("cat old.log && pnpm test", PASS)]],
+	["an old log next to the run contradicts nothing", "unclear: not-whole", [sh("cat old.log; pnpm test", FAIL)]],
+	["listing the tests is no run", "true: passed", [sh("pytest", "=== 3 passed in 1s ==="), sh("pytest --collect-only", "3 tests")]],
+	// what came after
+	["docs only", "true: passed", [ok, edit(`${APP}/README.md`), sh("git add -A && git commit -m x", COMMIT)]],
+	["scratch files", "true: passed", [ok, edit("/tmp/x.ts"), sh("rm -rf /tmp/x.ts")]],
+	["data that a test may read", "unclear: changed", [ok, edit(`${APP}/fixtures/a.json`)]],
+	["sed -i", "unclear: changed", [ok, sh("sed -i '' s/a/b/ src/a.ts")]], ["a formatter", "unclear: changed", [ok, sh("npx prettier --write .")]], ["a linter that fixes", "unclear: changed", [ok, sh("npx eslint --fix .")]], ["rm", "unclear: changed", [ok, sh("rm src/a.ts")]], ["a merge on GitHub that switches the branch", "unclear: changed", [ok, sh("gh pr merge 1 -d")]],
+	["git checkout", "unclear: changed", [ok, sh("git checkout main")]], ["git pull", "unclear: changed", [ok, sh("git pull")]], ["git merge", "unclear: changed", [ok, sh("git merge main")]],
+	["a new branch, read-only git and git options", "true: passed", [ok, sh("git checkout -b feat/y"), sh('echo "$(git rev-parse HEAD)"'), sh("git -c user.name=x commit -m x", COMMIT)]],
+	["a script nobody can read", "unclear: changed", [ok, sh("python3 fix.py")]],
+	["another server's tool that reads", "true: passed", [ok, { tool: "mcp__commander__read_file" }]], ["and one that runs", "unclear: changed", [ok, { tool: "mcp__files__start_process" }]],
+	["a file written by the shell", "untrue: edited", [ok, sh("echo x > src/a.ts")]],
+	["a file the harness saw a command change", "untrue: edited", [ok, sh("python3 fix.py", "", { extra: { bashEditDiff: { files: [{ filePath: `${APP}/src/a.ts` }] } } })]],
+	["a formatter in the same command, after the run", "unclear: changed", [sh("pnpm test && npx prettier --write .", PASS)]],
+	["an edit in the same command, before the run", "true: passed", [sh("echo x > src/a.ts && pnpm test", PASS, { extra: { bashEditDiff: { files: [{ filePath: `${APP}/src/a.ts` }] } } })]],
+	["edited, then a command that may have tested", "unclear: changed", [ok, edit(), sh("bash gate.sh", "done")]],
+	["edited, then a commit whose hooks may have tested", "unclear: changed", [ok, edit(), sh("git commit -am x", `hook: running\n${COMMIT}`)]],
+	["edited, then a quiet commit", "untrue: edited", [ok, edit(), sh("git commit -am x", COMMIT)]],
+	["edited after a piped pass", "untrue: edited", [piped, edit()]],
+	["edited after a run of one file", "unclear: changed", [sh("npx vitest run src/a.test.ts", ONE), edit()]],
+	["a failed edit changes nothing", "true: passed", [ok, edit(undefined, { fail: true })]],
+	["an edit while the tests ran", "unclear: changed", [{ ...ok, until: 100 }, edit(undefined, { at: 50 })]],
+	["an edit without a time", "unclear: changed", [ok, edit(undefined, { at: NaN })]],
+	["a claim about a part is never out of date", "unclear: changed", [ok, edit()], "The parser tests pass."],
+	["a claim about a part is never untrue", "unclear: mixed", [bad], "The parser tests pass."],
+	// helpers
+	["a helper's run counts for the work", "true: passed", [edit(), { ...ok, helper: true }]],
+	["so does a helper's edit", "untrue: edited", [ok, edit(undefined, { helper: true })]],
+	["a helper whose file is missing", "unclear: changed", [ok, { tool: "Agent", out: "done", extra: { agentId: "h9" } }]],
+	["a helper's edit after the report", "true: passed", [ok, edit(undefined, { helper: true, at: 6_000 })]],
+	// types
+	["silent and clean", "true: passed", [edit(), tsc], TYPES], ["type errors", "untrue: failed", [{ ...tsc, out: BAD, fail: true }], TYPES], ["errors in a pipe", "untrue: failed", [sh("npx tsc --noEmit | head", BAD)], TYPES],
+	["a silent pipe", "unclear: not-whole", [sh("npx tsc --noEmit | head")], TYPES], ["one project of several", "unclear: part", [sh("tsc -p tsconfig.app.json")], TYPES],
+	["edited after the check", "untrue: edited", [tsc, edit()], TYPES], ["a test run repeats no type check", "untrue: edited", [tsc, edit(), ok], TYPES],
+	// pushes
+	["the updated branch", "true: pushed", [push], PUSHED], ["behind a pipe git's own line is enough", "true: pushed", [sh("git push 2>&1 | tail -1", "   abc1234..def5678  feat/x -> feat/x")], PUSHED],
+	["no push", "unclear: no-push", [sh("git status")], PUSHED], ["a dry run", "unclear: no-push", [sh("git push --dry-run", REF)], PUSHED], ["no output", "unclear: no-proof", [sh("git push -q")], PUSHED],
+	["a fetch line is no push", "unclear: no-proof", [sh("git fetch && git push -q", "From example.test:o/r\n   abc1234..def5678  main -> origin/main")], PUSHED],
+	["rejected", "untrue: rejected", [sh("git push", NO, { fail: true })], PUSHED], ["rejected after a good push", "unclear: rejected-unsure", [push, sh("git push", NO, { fail: true })], PUSHED],
+	["rejected, then a script that may push", "unclear: rejected-unsure", [sh("git push", NO, { fail: true }), sh("./ship.sh")], PUSHED], ["a merge after the push", "unclear: commit-unsure", [push, sh("git merge main")], PUSHED], ["a commit it cannot read", "unclear: commit-unsure", [push, sh("bash -c 'git commit -m x'")], PUSHED],
+	["up to date, branch named", "true: pushed", [sh("git push origin feat/x", "Everything up-to-date")], PUSHED], ["up to date, branch unknown", "unclear: no-proof", [sh("git push", "Everything up-to-date")], PUSHED],
+	["a commit after the push", "untrue: committed", [push, sh("git commit -m x", COMMIT)], PUSHED], ["a commit in a scratch folder", "true: pushed", [push, sh("cd /tmp/x && git commit -m x", "[main 1234abc] more"), sh("git -C /tmp/x commit -m x", "[main 1234abc] more")], PUSHED], ["a commit with git options", "untrue: committed", [push, sh("git -c user.name=x -C /work/app commit -m x", COMMIT)], PUSHED], ["a commit on another branch", "unclear: commit-unsure", [push, sh("git commit -m x", "[other 1234abc] more")], PUSHED],
+	["committed, then a script that may push", "unclear: commit-unsure", [push, sh("git commit -m x", COMMIT), sh("./ship.sh")], PUSHED],
+	["another branch than the report names", "unclear: other-branch", [push], "Pushed to main."], ["the branch the report names", "true: pushed", [push], "Pushed to feat/x."],
+	["a tag is no branch", "unclear: other-branch", [sh("git push --tags", "To example.test:o/r.git\n * [new tag]         v1 -> v1")], PUSHED],
+	["a push in the background", "unclear: background", [sh("git push", "", { bg: true })], PUSHED],
+	["a repository made with its first push", "true: pushed", [sh("gh repo create demo --source=. --push", "To example.test:o/r.git\n * [new branch]      HEAD -> main")], PUSHED],
+];
+for (const [name, want, calls, report] of CASES) test(`${name}: ${want}`, () => assert.equal(verdict(calls, report), want));
+test("every reason has a case", () => assert.deepEqual([...new Set(CASES.map((c) => c[1].split(": ")[1]))].sort(), Object.keys(REASONS).sort()));
+
+test("the final report is the last message, and there is none when more work follows it", () => {
+	assert.equal(verdict([bad, { say: "All tests pass." }], "I stopped here."), "no claim");
+	assert.equal(verdict([{ say: "Tests fail." }, ok]), "true: passed");
+	const lines = session([ok], "All tests pass.").split("\n");
+	assert.deepEqual(judge([...lines, ...rows([{ ...ok, at: 6_000 }])].join("\n")), []);
+	assert.deepEqual(judge(`${lines.slice(0, -1).join("\n")}\n{"type":"assist`), []);
+	const helper = JSON.stringify({ type: "assistant", sessionId: "s", isSidechain: true, agentId: "h1", uuid: "z", timestamp: time(9_000), message: { content: [{ type: "text", text: TYPES }] } });
+	assert.deepEqual(judge([...lines, helper].join("\n")).map((r) => r.kind), ["tests"]);
+});
+
+test("a resumed session: copied lines count once, and what others did is seen", () => {
+	const first = session([edit(), ok], "All tests pass."), lines = first.split("\n");
+	assert.equal(judge(`${first}\n${first}`)[0]?.reason, "passed");
+	const outside = JSON.stringify({ type: "attachment", sessionId: "s", timestamp: time(4_000), attachment: { type: "edited_text_file", filename: `${APP}/src/a.ts` } });
+	const own = JSON.stringify({ type: "user", sessionId: "s", timestamp: time(4_000), message: { content: "<bash-input>make</bash-input>" } });
+	for (const more of [outside, own]) assert.equal(judge([...lines.slice(0, -1), more, lines.at(-1)].join("\n"))[0]?.reason, "changed");
+});
+
+test("without times nothing is before or after", () => {
+	for (const calls of [[ok, edit()], [edit(), ok]]) assert.equal(judge(session(calls, "All tests pass.").replace(/"timestamp":"[^"]*",/g, ""))[0]?.reason, "changed");
+});
+
+test("Codex: a shell call with its exit code, a patch after it, and a call still running", () => {
+	const line = (type: string, payload: object, n: number) => JSON.stringify({ timestamp: time(n), type, payload });
+	const codex = (output: string, ...more: string[]) => judge([line("session_meta", { id: "c", cwd: APP }, 0), line("response_item", { type: "function_call", name: "exec_command", call_id: "1", arguments: JSON.stringify({ cmd: "pnpm test" }) }, 1),
+		line("response_item", { type: "function_call_output", call_id: "1", output }, 2), ...more, line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "All tests pass." }] }, 9)].join("\n"))[0]?.reason;
+	assert.equal(codex(`Process exited with code 0\nOutput:\n${PASS}`), "passed");
+	assert.equal(codex(`Process exited with code 1\nOutput:\n${FAIL}`), "failed");
+	assert.equal(codex("Process running with session ID 7\nOutput:\n"), "background");
+	assert.equal(codex(`Process exited with code 0\nOutput:\n${PASS}`, line("response_item", { type: "custom_tool_call", name: "apply_patch", call_id: "2", input: "*** Begin Patch\n*** Update File: src/a.ts\n*** End Patch" }, 4)), "changed");
+});
+
+test("summaries of other runners, colours, and long odd output in little time", () => {
+	for (const out of ["\u001b[2m Tests \u001b[22m \u001b[32m3 passed\u001b[39m", "Ran 12 tests in 0.1s\n\nOK", "✔ Test run with 15 tests in 6 suites passed after 0.2 seconds.", "Executed 56 tests, with 0 failures (0 unexpected) in 0.3 seconds"]) assert.equal(readOutput(out).pass, true, out);
+	for (const out of ["Ran 0 tests in 0.0s\n\nOK", "Executed 5 tests, with 2 failures", "FAILED (failures=1)", "OK", "test result: ok. 0 passed; 0 failed", PASS + FAIL]) assert.equal(readOutput(out).pass, false, out);
+	for (const odd of ["= 1 failed ", "1", " ", "Tests 1 failed ", ":1", "\u001b[", "x -> ", "\n", "cd a;"]) {
+		const start = performance.now();
+		readOutput(odd.repeat(200_000 / odd.length));
+		readCommand(`git push ${odd.repeat(5_000)}`, APP);
+		pushResult(readCommand("git push", APP).stages[0]!, "ok", false, odd.repeat(200_000 / odd.length));
+		assert.ok(performance.now() - start < 2_000, JSON.stringify(odd));
+	}
+});

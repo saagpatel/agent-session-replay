@@ -43,10 +43,10 @@ function clip(s: string, n: number): string {
  * The match itself becomes the target, so flags and redirects never split two
  * runs of the same suite.
  */
-const TEST_RE =
+export const TEST_RE =
 	/^(?:(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?test(?:[:\w-]*\b)?|node\s+--test\b|python3?\s+-m\s+(?:pytest|unittest)\b|pytest\b|cargo\s+(?:test|nextest)\b|go\s+test\b|vitest\b|jest\b|swift\s+test\b|make\s+test\b|xcodebuild\b.*\btest\b)/;
 /** Wrappers that run the real command: stripped before the test check. */
-const RUNNER_PREFIX =
+export const RUNNER_PREFIX =
 	/^(?:(?:npx|bunx|pnpm\s+(?:exec|dlx)|yarn\s+exec|uv\s+run|poetry\s+run|timeout\s+\S+|time)\s+)+/;
 /** Commands that only orient the shell; dropped so they never misalign runs. */
 const NOISE_CMDS = new Set([
@@ -72,7 +72,7 @@ const BARE_OPERAND_OP = /^(?:\d+|&)?(?:>>?|>\||>&)$|^<<<?-?$/;
  * `npm run build`). A spaced input redirect's file is kept only when asked
  * (`cat < src/a.ts` reads src/a.ts); otherwise it is dropped too.
  */
-function commandWords(toks: Array<{ text: string; quoted: boolean }>, keepInput = false): string[] {
+export function commandWords(toks: Array<{ text: string; quoted: boolean }>, keepInput = false): string[] {
 	const out: string[] = [];
 	for (let i = 0; i < toks.length; i++) {
 		const t = toks[i] as { text: string; quoted: boolean };
@@ -103,7 +103,7 @@ function commandWords(toks: Array<{ text: string; quoted: boolean }>, keepInput 
 }
 
 /** Tokens after any leading `NAME=value` env assignments. */
-function withoutLeadingEnv(toks: Array<{ text: string; quoted: boolean }>): Array<{ text: string; quoted: boolean }> {
+export function withoutLeadingEnv(toks: Array<{ text: string; quoted: boolean }>): Array<{ text: string; quoted: boolean }> {
 	let i = 0;
 	while (i < toks.length - 1 && !toks[i]?.quoted && /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i]?.text ?? "")) i++;
 	return toks.slice(i);
@@ -208,7 +208,7 @@ function words(cmd: string): string[] {
 }
 
 /** Shell words, remembering which were quoted (and so are data, not syntax). */
-function tokens(cmd: string): Array<{ text: string; quoted: boolean }> {
+export function tokens(cmd: string): Array<{ text: string; quoted: boolean }> {
 	const out: Array<{ text: string; quoted: boolean }> = [];
 	const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
 	let m: RegExpExecArray | null;
@@ -218,7 +218,7 @@ function tokens(cmd: string): Array<{ text: string; quoted: boolean }> {
 }
 
 /** Split a stage into pipeline commands on `|` outside quotes. */
-function pipeline(stage: string): string[] {
+export function pipeline(stage: string): string[] {
 	const out: string[] = [];
 	let quote: string | null = null;
 	let cur = "";
@@ -248,7 +248,7 @@ interface Where {
 }
 
 /** Join and normalize an absolute directory with a relative path (`.`, `..`). */
-function joinPath(dir: string, rel: string): string {
+export function joinPath(dir: string, rel: string): string {
 	const parts = dir.split("/").filter(Boolean);
 	for (const seg of rel.split("/")) {
 		if (!seg || seg === ".") continue;
@@ -406,7 +406,7 @@ function classifyFirst(stage: string, where: Where, coverage?: NormalizationCove
 }
 
 /** Shell keywords that start or end control flow; stripped from a stage's head. */
-const CONTROL_RE = /^(?:(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|!|\{|\}|\(|\))(?:\s+|$))+/;
+export const CONTROL_RE = /^(?:(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|!|\{|\}|\(|\))(?:\s+|$))+/;
 
 /** How a compound command's stages were chained. */
 type Chain = "single" | "seq" | "and" | "mixed";
@@ -417,7 +417,7 @@ type Chain = "single" | "seq" | "and" | "mixed";
  * separates like `;`. Heredoc bodies are skipped, line continuations joined,
  * and comment lines dropped.
  */
-function splitWithSeps(script: string): { stages: string[]; seps: string[] } {
+export function splitWithSeps(script: string): { stages: string[]; seps: string[] } {
 	const text = script.replace(/\\\r?\n/g, " ");
 	const stages: string[] = [];
 	const seps: string[] = [];

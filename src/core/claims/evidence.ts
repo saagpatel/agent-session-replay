@@ -1,0 +1,223 @@
+import { literalExecCalls } from "../diff/normalize.ts";
+import { parseJsonl } from "../jsonl.ts";
+import { commitHeader, shellCommand } from "../shell-evidence.ts";
+import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
+import { ATTR, type ExecResult, type Step, type Trace } from "../types.ts";
+import { isScratch, type Lang, readCommand, resolvePath, type Stage, type Tool } from "./shell.ts";
+import type { ReasonCode, StepRef } from "./types.ts";
+
+type Json = Record<string, unknown>;
+const obj = (v: unknown): Json => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Json) : {});
+const list = (v: unknown): Json[] => (Array.isArray(v) ? v.map(obj) : []);
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const textOf = (content: unknown): string => (typeof content === "string" ? content : list(content).map((b) => str(b["text"])).filter(Boolean).join("\n"));
+
+export interface Run extends Tool {
+	result: "pass" | "fail" | "unknown";
+	why: ReasonCode;
+	/** It printed a good result, whether or not its exit status is known. */
+	good: boolean;
+}
+/** One thing that happened: a stage of a command, an edit, or work this session does not show. */
+export interface Act {
+	ref: StepRef;
+	/** Order inside one step. */
+	sub: number;
+	/** Milliseconds. Without a time of its own a step may have happened at any time: 0 to Infinity. */
+	from: number;
+	to: number;
+	effect: Stage["effect"];
+	folder: string | null;
+	/** An edited file; `sure` when the session shows that it was written. */
+	edit?: { path: string; sure: boolean };
+	run?: Run;
+	push?: { result: "ok" | "rejected" | "unknown"; why: ReasonCode; refs: Array<{ from: string; to: string; tag: boolean }> };
+	/** `branch` is null when git did not print it. */
+	commit?: { branch: string | null };
+	/** A good result somewhere in the output, whoever printed it. */
+	shows: { tests: boolean; types: boolean };
+}
+export interface Evidence { report: string | null; acts: Act[] }
+
+interface Raw { cwd: string; text: string; answered: boolean; failed: boolean; background: boolean; files: string[] }
+
+/** What the trace does not keep: tool output, the folder of each call, the last message, and what others did: files that the harness saw change, and commands a person ran (no path). */
+function readRaw(transcript: string): { raw: Map<string, Raw>; report: { text: string; at: number } | null; seen: Array<{ path: string | null; at: number }> } {
+	const raw = new Map<string, Raw>();
+	const of = (id: string): Raw => { const r = raw.get(id) ?? { cwd: "", text: "", answered: false, failed: false, background: false, files: [] }; raw.set(id, r); return r; };
+	const seen: Array<{ path: string | null; at: number }> = [];
+	let report: { text: string; at: number; id: string } | null = null;
+	for (const line of parseJsonl(transcript)) {
+		const ev = obj(line), msg = obj(ev["message"]), main = ev["isSidechain"] !== true, time = Date.parse(str(ev["timestamp"])), at = Number.isFinite(time) ? time : Infinity;
+		const say = (text: string, id: string) => { if (text.trim()) report = { text: report?.id === id && id ? `${report.text}\n${text}` : text, at, id }; };
+		if (ev["type"] === "assistant" && !ev["isApiErrorMessage"] && msg["model"] !== "<synthetic>") {
+			if (main) say(textOf(list(msg["content"]).filter((b) => b["type"] === "text")), str(msg["id"]));
+			for (const b of list(msg["content"])) {
+				if (b["type"] !== "tool_use") continue;
+				of(str(b["id"])).cwd ||= str(ev["cwd"]);
+				// Words that more work follows are no final report.
+				if (main && /^(?:Bash|Agent|Edit|Write|MultiEdit|NotebookEdit)$/.test(str(b["name"]))) report = null;
+			}
+		} else if (ev["type"] === "user") {
+			const extra = obj(ev["toolUseResult"]);
+			if (/^<bash-input>/.test(textOf(msg["content"]))) seen.push({ path: null, at });
+			for (const b of list(msg["content"])) {
+				if (b["type"] !== "tool_result") continue;
+				const text = (textOf(b["content"]) || [str(extra["stdout"]), str(extra["stderr"])].filter(Boolean).join("\n")).slice(-200_000);
+				Object.assign(of(str(b["tool_use_id"])), { text, answered: true, failed: b["is_error"] === true, files: list(obj(extra["bashEditDiff"])["files"]).map((f) => str(f["filePath"])).filter(Boolean),
+					background: !!extra["backgroundTaskId"] || /^Command (?:is )?running in background\b|\bwas (?:manually )?(?:moved to the background|backgrounded)\b/.test(text) });
+			}
+		} else if (ev["type"] === "attachment" && obj(ev["attachment"])["type"] === "edited_text_file") seen.push({ path: str(obj(ev["attachment"])["filename"]), at });
+		// Codex
+		const p = obj(ev["payload"]), kind = str(p["type"]);
+		if (ev["type"] === "event_msg" && kind === "turn_aborted") report = null;
+		if (ev["type"] !== "response_item") continue;
+		if (kind === "message" && p["role"] === "assistant") { if (p["phase"] !== "commentary") say(textOf(p["content"]), ""); }
+		else if (kind.endsWith("_call")) report = null;
+		else if (kind.endsWith("_output")) {
+			const output = textOf(p["output"]), split = /\nOutput:\n?/.exec(output), exit = /Process exited with code (\d+)/.exec(output.slice(0, split?.index ?? 0))?.[1];
+			Object.assign(of(str(p["call_id"]) || str(p["id"])), { text: (split && exit ? output.slice(split.index + split[0].length) : output).slice(-200_000), answered: exit !== undefined });
+		}
+	}
+	return { raw, report, seen };
+}
+
+const clean = (text: string): string => text.replace(/\u001b\[[\d;?]*[A-Za-z]/g, "");
+/** Summaries the shared reader does not know: quiet pytest, unittest, Swift and Xcode. */
+const MORE_PASS = /^\s*\d+ passed\b.* in [\d.]+s\b|^[.sx]+\s*\[100%\]\s*$|^OK(?: \(.*\))?$|\bTest run with \d+ tests?\b.* passed\b|\bExecuted \d+ tests?, with 0 failures\b|^\*\* TEST SUCCEEDED \*\*/;
+const MORE_FAIL = /^\s*[1-9]\d* (?:failed|errors?)\b.* in [\d.]+s\b|^FAILED (?:\((?:failures|errors)=|\S+::)|\bTest run with .* failed\b|\bExecuted \d+ tests?, with [1-9]\d* failures?\b|^\*\* TEST FAILED \*\*/;
+/** At least one test passed: "0 passed" is not a passing run. */
+const SOME_PASSED = /\b[1-9]\d* (?:tests? )?pass(?:ed|ing)\b|^\s*[ℹ#] pass [1-9]|^Ran [1-9]|^ok\s+\S+\s+[\d.(]|^PASS\s*$|^[.sx]*\.[.sx]*\s*\[100%\]|\bExecuted [1-9]|\bTest run with [1-9]|^\*\* TEST SUCCEEDED/;
+const TYPE_ERROR = /\berror TS\d+\b|\bFound [1-9]\d* errors?\b|^error(?:\[E\d+\])?:|:\d+(?::\d+)?\s*-?\s*error\b|^[1-9]\d* errors?,/;
+const TYPES_CLEAN = /^\s*(?:Found 0 errors\b|0 errors, 0 warnings\b|Success: no issues found\b)/;
+
+/** Every line that one of the patterns can match holds one of these. */
+const TELLING = /pass|fail|error|ok|succe|issues|100%|^Ran /i;
+/** Reads an output line by line: what it lists, and which kind of test summary came last. */
+export function readOutput(output: string): { pass: boolean; fail: boolean; failLast: boolean; typeErrors: boolean; typesClean: boolean } {
+	const out = { pass: false, fail: false, failLast: false, typeErrors: false, typesClean: false };
+	let some = false, passed = false;
+	for (const long of clean(output).split(/\r?\n/)) {
+		const line = long.slice(0, 1_000);
+		if (!TELLING.test(line)) continue;
+		some ||= SOME_PASSED.test(line);
+		if (hasTestFailures(line) || MORE_FAIL.test(line)) out.fail = out.failLast = true;
+		else if (hasTestPasses(line) || MORE_PASS.test(line)) { passed = true; out.failLast = false; }
+		out.typeErrors ||= TYPE_ERROR.test(line);
+		out.typesClean ||= TYPES_CLEAN.test(line);
+	}
+	return { ...out, pass: some && passed && !out.fail, typesClean: out.typesClean && !out.typeErrors };
+}
+
+type Exit = "ok" | "error" | "background" | "none";
+/** The result of one test run or type check. A pass needs the whole command and a clean exit; a failure needs a listed failure. */
+function runResult(tool: Tool, exit: Exit, whole: boolean, muddled: boolean, out: ReturnType<typeof readOutput>): Omit<Run, keyof Tool> {
+	const bad = tool.kind === "tests" ? out.fail : out.typeErrors, good = tool.kind === "tests" ? out.pass : out.typesClean;
+	const unknown = (why: ReasonCode) => ({ result: "unknown" as const, why, good: why === "not-whole" && good && !muddled });
+	if (exit === "background") return unknown("background");
+	if (exit === "none") return unknown("no-result");
+	if (muddled) return unknown("not-whole");
+	if (exit === "error" && bad) return { result: "fail", why: "failed", good: false };
+	if (!whole) return bad && (tool.kind === "types" || out.failLast) ? { result: "fail", why: "failed", good: false } : unknown("not-whole");
+	if (exit === "error") return unknown("no-result");
+	if (bad) return unknown("conflict");
+	return tool.kind === "types" || out.pass ? { result: "pass", why: "passed", good: true } : unknown("no-summary");
+}
+
+const REF = /^[ \t]*[+* ]?[ \t]*(?:[0-9a-f]{6,40}\.{2,3}[0-9a-f]{6,40}|\[new (branch|tag|reference)\])[ \t]+(\S+)[ \t]+->[ \t]+(\S+)/;
+const REJECTED = /^[ \t]*![ \t]+\[(?:remote )?rejected\]|^error: failed to push some refs/m;
+/** A push is proven by git's own line for the updated branch, so a pipe after it does not matter. */
+export function pushResult(stage: Stage, exit: Exit, fetches: boolean, output: string): NonNullable<Act["push"]> {
+	const at = output.lastIndexOf("\nTo ") + 1;
+	const own = at || output.startsWith("To ") ? output.slice(at) : fetches ? "" : output;
+	const refs = own.split("\n").flatMap((line) => { const m = REF.exec(line.slice(0, 1_000)); return m ? [{ from: m[2]!, to: m[3]!, tag: m[1] === "tag" }] : []; });
+	const named = stage.words.slice(2).filter((w) => !w.startsWith("-"))[1];
+	if (exit === "background") return { result: "unknown", why: "background", refs };
+	if (REJECTED.test(own || output)) return { result: refs.length ? "unknown" : "rejected", why: refs.length ? "no-proof" : "rejected", refs };
+	if (refs.length) return { result: "ok", why: "pushed", refs };
+	// Up to date says that the remote already has the branch; which one is known only when the command names it.
+	const branch = named?.split(":");
+	return exit === "ok" && branch && /^Everything up-to-date[ \t]*$/m.test(own || output) ? { result: "ok", why: "pushed", refs: [{ from: branch[0]!, to: branch.at(-1)!, tag: false }] } : { result: "unknown", why: "no-proof", refs };
+}
+
+/** Tools that change nothing here. Other servers' tools count only when their own name says that they run or write something. */
+const QUIET_TOOL = /^(?:Read|Grep|Glob|LS|Web\w+|Todo\w+|Task\w+|ToolSearch|AskUserQuestion|\w+PlanMode|\w+Worktree|BashOutput|KillShell|Skill|ListAgents|ReadNotifications|ScheduleWakeup|MarkChapter|StructuredOutput|update_plan|web_search|view_image)$/;
+const RUNS_OR_WRITES = /exec|run|start|shell|command|process|write|edit|create_file|replace|insert|delete|rename|push|commit|apply|patch|codex|terminal|batch|build/;
+const isQuiet = (tool: string): boolean => (tool.startsWith("mcp__") ? !RUNS_OR_WRITES.test(tool.split("__").slice(2).join("__")) : QUIET_TOOL.test(tool));
+const EDIT_TOOL = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/;
+const COMMIT_LINE = /^(?:\[[^\]\n]+ [0-9a-f]{4,40}\] .*| \d+ files? changed.*| (?:create|delete|rename|mode|rewrite) .*| Author: .*| Date: .*|\s*)$/;
+
+/** Everything the session shows up to its final report, in order. */
+export function collectEvidence(trace: Trace, transcript: string): Evidence {
+	const { raw, report, seen } = readRaw(transcript);
+	const acts: Act[] = [];
+	if (!report) return { report: null, acts };
+	const loaded = new Set(trace.steps.map((s) => s.subagent_id).filter(Boolean));
+	// A resumed session can hold a call twice; the copy with a result counts.
+	const calls = new Map<string, Step>();
+	for (const step of trace.steps) if ((step.kind === "tool_call" || step.kind === "agent") && !calls.get(step.step_id)?.ended_at) calls.set(step.step_id, step);
+	trace.steps.forEach((step, index) => {
+		if (calls.get(step.step_id) !== step) return;
+		const a = step.attributes, name = str(a[ATTR.TOOL_NAME]), r = raw.get(step.step_id), timed = !a[ATTR.CLAUDE_TIMESTAMP_INFERRED];
+		const from = timed ? Date.parse(step.started_at) : 0;
+		if (from > report.at) return;
+		const cell = name === "exec" ? literalExecCalls(str(obj(a[ATTR.TOOL_ARGS])["input"])) : null, results = (a[ATTR.EXEC_RESULTS] ?? []) as ExecResult[];
+		const one = cell?.length === 1 && cell[0]!.name === "exec_command" && results.length === 1 ? cell[0]! : null;
+		const args = one ? { cmd: one.command, workdir: one.workdir } : obj(a[ATTR.TOOL_ARGS]);
+		const command = one || /^(?:Bash|shell|local_shell(?:_call)?|exec_command|bash)$/.test(name) ? shellCommand(args) : undefined;
+		const cwd = str(obj(args)["workdir"]) || r?.cwd || trace.run.workspace?.cwd || null;
+		const output = r?.text ?? "", background = r?.background === true || obj(args)["run_in_background"] === true || results.some((x) => x.exit_code === null);
+		const out = readOutput(one ? output.replace(/\\n/g, "\n") : output);
+		const add = (sub: number, act: Partial<Act>, text = command ?? name) => acts.push({ ref: { stepId: step.step_id, index, command: text, outputTail: clean(output).slice(-1_200) }, sub, from,
+			to: background || !step.ended_at ? Infinity : Date.parse(step.ended_at), effect: "quiet", folder: null, shows: { tests: out.pass, types: out.typesClean }, ...act });
+		const edit = (sub: number, path: string, sure: boolean) => add(sub, { edit: { path, sure }, shows: { tests: false, types: false } }, path);
+		if (step.kind === "agent") {
+			// A helper whose own steps are here speaks for itself. Another one may have done anything while it ran.
+			if (!loaded.has(str(a[ATTR.AGENT_SPAWNS]))) add(0, { effect: "other", ...(a[ATTR.CLAUDE_AGENT_RESULT_KIND] === "completed" ? {} : { to: Infinity }) }, "helper agent");
+		} else if (EDIT_TOOL.test(name)) {
+			const path = resolvePath(str(args["file_path"]) || str(args["notebook_path"]), cwd);
+			if (step.status !== "error") edit(0, path ?? "?", path !== null && r?.answered === true && !r.failed);
+		} else if (command === undefined) {
+			add(0, { effect: isQuiet(name) ? "quiet" : "other" });
+			if (/^(?:apply_patch|exec)$/.test(name)) for (const m of str(args["input"]).matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.{1,1000})$/gm)) edit(1, resolvePath(m[1]!.trim(), cwd) ?? "?", a[ATTR.PATCH_CONFIRMED] === true);
+		}
+		else {
+			const { stages, plain, background: amp } = readCommand(command, cwd);
+			const exit: Exit = background || amp ? "background" : step.status === "interrupted" || !(one || r?.answered) ? "none" : step.status === "error" || r?.failed && !one ? "error" : "ok";
+			const sure = plain && exit === "ok";
+			stages.forEach((stage, i) => {
+				const muddled = stages.some((s, k) => k !== i && (s.prints || (s.effect === "other" && k < i))) || (exit !== "ok" && stages.filter((s) => s.tool?.kind === stage.tool?.kind).length > 1);
+				const header = commitHeader(clean(output)), commits = stage.git === "commit" && !stage.words.includes("--dry-run") && (header || exit === "ok");
+				const push = stage.git === "push" && !stage.words.some((w) => /^(?:-n|--dry-run|-d|--delete|--help)$|^:/.test(w));
+				// More output than git's own means that hooks ran, and hooks can test and change files.
+				const hooks = stage.git === "commit" && stages.every((s) => s.words[0] === "cd" || /^(?:add|commit)$/.test(s.git ?? "")) && clean(output).split("\n").some((l) => !COMMIT_LINE.test(l));
+				add(i * 10, { effect: hooks ? "other" : stage.effect, folder: stage.folder,
+					...(stage.tool ? { run: { ...stage.tool, ...runResult(stage.tool, exit, plain && !stage.piped, muddled, out) } } : {}),
+					...(commits ? { commit: { branch: header?.branch ?? null } } : {}),
+					...(push ? { push: pushResult(stage, exit, stages.some((s) => /^(?:fetch|pull|remote)$/.test(s.git ?? "")), clean(output)) } : {}) });
+				for (const path of stage.writes) edit(i * 10 + 1, path, sure && path !== "?");
+			});
+			// Files the harness saw this command change. In a command with a run they come first: a stage after the run that may write counts by itself.
+			for (const path of r?.files ?? []) edit(stages.some((s) => s.tool) ? -1 : 9_999, resolvePath(path, cwd) ?? "?", true);
+		}
+	});
+	for (const { path, at } of seen) if (at <= report.at) acts.push({ ref: { stepId: "", index: -1, command: path ?? "a person's command", outputTail: "" }, sub: 0, from: 0, to: at, effect: "quiet", folder: null, ...(path === null ? { from: at, effect: "other" as const } : { edit: { path: resolvePath(path, null) ?? "?", sure: false } }), shows: { tests: false, types: false } });
+	return { report: report.text, acts };
+}
+
+/** Certainly after: it began when the other had ended. */
+export const isAfter = (a: Act, b: Act): boolean => (a.ref.index === b.ref.index ? a.sub > b.sub : a.from >= b.to);
+/** Certainly before. */
+export const isBefore = (a: Act, b: Act): boolean => (a.ref.index === b.ref.index ? a.sub < b.sub : a.to <= b.from);
+
+const DOCS = /\.(?:md|markdown|rst|adoc|png|jpe?g|gif|pdf|log)$|(?:^|\/)(?:LICENSE|CHANGELOG)$/i;
+const LANG: ReadonlyArray<[Lang, RegExp]> = [["js", /\.(?:[cm]?[jt]sx?|vue|svelte)$/], ["py", /\.pyi?$/], ["rs", /\.rs$/], ["go", /\.go$/], ["swift", /\.swift$/]];
+/** How an edited file relates to a run: "code" it covers, a file that "may" matter to it, code "outside" its reach, or "none". */
+export function reach(path: string, run: Act): "code" | "may" | "outside" | "none" {
+	if (DOCS.test(path)) return "none";
+	const inside = run.folder !== null && path.startsWith(run.folder === "/" ? "/" : `${run.folder}/`) && !/worktrees\//.test(path.slice(run.folder.length));
+	const lang = LANG.find(([, re]) => re.test(path))?.[0];
+	// Next to a run that is itself in a scratch folder, only code can be a second project.
+	if (!inside) return isScratch(path) && !(lang && isScratch(`${run.folder}/`)) ? "none" : "outside";
+	return !lang ? "may" : run.run!.lang === "any" || run.run!.lang === lang ? "code" : "outside";
+}
