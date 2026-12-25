@@ -64,6 +64,10 @@ test("only helper transcripts are read, at any depth, and links are not followed
 		symlinkSync(join(dir, "s"), join(flow, "loop"));
 		symlinkSync(join(dir, "s.jsonl"), join(flow, "agent-link.jsonl"));
 		assert.deepEqual(readSession(join(dir, "s.jsonl")), { main: "main", helpers: ["flat", "", '{"type":"assis', "deep agent-b.jsonl"] });
+		for (const name of ["linked", "odd"]) { put(join(dir, `${name}.jsonl`), "main"); mkdirSync(join(dir, name)); }
+		symlinkSync(join(dir, "s/subagents"), join(dir, "linked/subagents"));
+		put(join(dir, "odd/subagents"), "a file");
+		for (const name of ["linked", "odd"]) assert.deepEqual(readSession(join(dir, `${name}.jsonl`)), { main: "main", helpers: [] });
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

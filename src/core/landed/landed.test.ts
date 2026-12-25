@@ -197,6 +197,7 @@ test("wherever the limit cuts the search off, the answer is the full one or none
 			assert.deepEqual([now.mark, now.reason], ["unknown", "reworked"], `${full}, ${steps} steps`);
 		}
 		assert.ok(cuts < 2_000, `${full} is found within the steps`);
+		assert.ok(cuts > 0 || full === "reworked", `${full} is not given with no steps at all`);
 	}
 });
 
