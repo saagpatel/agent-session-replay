@@ -11,8 +11,7 @@ export interface Stage {
 	/** Where it ran; null when the command does not say it plainly. */
 	folder: string | null;
 	effect: Effect;
-	/** It feeds a pipe, so its exit status is lost. */
-	piped: boolean;
+	/** It feeds a pipe, so its exit status is lost. */ piped: boolean;
 	tool?: Tool;
 	/** The git verb, `push` also for `gh repo create --push`. */
 	git?: string;
@@ -20,11 +19,9 @@ export interface Stage {
 	writes: string[];
 	/** Files or folders that it may change: what `rm`, `mv` and the like name. */
 	touches: string[];
-	/** It prints nothing that can look like a test result. */
-	silent: boolean;
+	/** It prints nothing that can look like a test result. */ silent: boolean;
 	lint: boolean;
-	/** It may have changed files, but it surely made no commit. */
-	noCommit: boolean;
+	/** It may have changed files, but it surely made no commit. */ noCommit: boolean;
 }
 export interface Command { stages: Stage[]; plain: boolean; background: boolean }
 
