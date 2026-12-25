@@ -41,3 +41,6 @@ exports/
 *.key
 id_ed25519
 *.mobileprovision
+
+# swift packages
+.build/
