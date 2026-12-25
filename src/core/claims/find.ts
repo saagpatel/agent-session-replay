@@ -1,0 +1,127 @@
+import type { Claim, ClaimKind } from "./types.ts";
+
+/**
+ * Find the three claims in a final report. A clause counts only when it states the result as
+ * done, in English, in the agent's own words. These are safe lists: every word before the claim
+ * must be a known one, so a sentence about somebody else, or of a form not foreseen, gives none.
+ */
+
+/** "No errors", "0 failed" and the like say that all is well. */
+const POSITIVE_NO = /\b(?:no|zero|0|without)\s+(?:new\s+|remaining\s+|further\s+)?(?:(?:type|typescript|tsc|mypy|pyright|compile|test|lint)\s+)?(?:errors?|failures?|failed|failing|problems?|issues?|regressions?|warnings?|skipped)\b/gi;
+const NEGATION = /\b(?:not|never|no longer|cannot|unable|fail(?:s|ed|ing|ures?)?|broken|red|skip(?:s|ped)?|without|yet|nothing|none|neither|nor)\b|n['’]t\b|(?<![\w.])(?:no|zero|0)\s+(?:[\w-]+\s+){0,2}(?:tests?|specs?|suites?|types?|type[- ]?checks?|passed|passing|push\w*)\b/i;
+const HEDGE = /\b(?:should|shall|ought|would|could|might|may|will|can|hopefully|presumably|probably|likely|seems?|appears?|expect(?:ed|s)?|assum(?:e|ed|ing)|if|when|unless|until|once|whether|in case|ready to|going to|about to|needs? to|needed|want(?:s|ed)? to|to (?:verify|check|confirm|make sure|ensure|see)|so that|please|let me|i['’]ll|we['’]ll|todo|next|must|stays?|remain(?:s|ed)?|requires?|required|acceptance|accept|verify|criteria|goal|target|done when|definition of done|per the|according to|documented|described|spec|plan|proposal|propose[sd]?|suggest(?:s|ed)?|recommend(?:s|ed)?|lacks?|missing|non-strict)\b/i;
+/** A clause that starts like this is an instruction, not a report. */
+const IMPERATIVE = /^(?:add|run|use|keep|ensure|fix|check|confirm|make (?:sure|that|it|this)|try|see|note)\b/i;
+/** Another time, or somebody else's word. */
+const OTHER = /\b(?:old|older|previous(?:ly)?|prior|before(?= (?:my|this|that|the (?:change|edit|fix|refactor|work))\b|\W*$)|earlier|originally|initially|yesterday|last (?:week|time|run)|at (?:first|the start)|pre-?existing|baseline|used to|was (?:green|clean)|were (?:green|clean|passing)|ci|github actions|workflow|pipeline|upstream|reviewers?|reports?|reported|reporting|says?|said|claim(?:s|ed)?|states?|lists?|assessment|summary (?:says|shows)|only (?:when|if|after)|at each step|receipts?|recorded)\b/i;
+/** An exception or a count of failures inside an otherwise good sentence. */
+const PARTIAL = /\b(?:except|all but|every\w* but|apart from|other than|aside from|with the exception|but not|partly|partially|mostly)\b|\b(?:only|most|some|many|several|half|almost|nearly|a few|part)\s+(?:[\w'’-]+\s+){0,3}(?:tests?|specs?|suites?|types?|pass\w*)\b|\bpass\w* only\b|\b[1-9]\d*\s+(?:(?:tests?|are|still)\s+)*(?:failed|failing|failures?|errors?|skipped|broken)\b/i;
+/** Common words of other languages. With one of them the English word lists above prove nothing. */
+const FOREIGN = /\b(?:nicht|noch|sind|ist|und|oder|keine?|wurden?|alle|fuer|ohne|aber|sont|est|ne|pas|avec|dans|les|sans|mais|los|las|todos|todas|esta|pero|pasan|nao|foram|het|een|niet|zijn|geen|gli|sono|tutti)\b/i;
+const ACCENTED = /(?![\0-\x7f])\p{L}/u;
+
+/** Words that may stand before a claim: small words, results, tools, and what an agent says it did. */
+const WORDS = new Set(`a an the all both every each of and or & + = with plus also now still just then so already final full whole entire complete existing current my our its it these this here there are is was were been has have had do did as at on after in into by from via for
+	pass passes passed passing green clean cleanly ok okay done good fine success successful successfully succeeds succeeded works working ready exact exactly identical same no zero new errors error warnings warning failures failed findings issues exit code exits
+	ruff lint linting linter linters lints format formatting formatted formatter clippy biome eslint prettier shellcheck mypy pyright tsc typescript strict type types typecheck type-check typechecks checks check checked checking build builds built
+	test tests testing suite suites spec specs unit integration e2e end-to-end regression smoke golden release production pytest vitest jest cargo go npm pnpm yarn node swift xcodebuild unittest unittests uv python rust javascript gate gates local locally files lines cases seconds total count lib module modules full-suite cov coverage deselected warn audit tree remote origin github public private live checkout uncommitted fully including untouched base it's it’s re-run myself fast slow package
+	i i've i’ve i'd we we've we’ve ran run runs reran re-ran rerun verified verify verification confirmed fixed added updated changed committed merged pushed tagged created opened rebased wrote removed finished completed implemented made cleaned bumped addressed deleted renamed moved landed
+	repo repository tree working main branch branches commit commits change changes everything work code fix fixes file pr tag tags version docs readme head tip status result results summary state verdict tests: done: yes`.split(/\s+/));
+/** Of these, what makes "the … tests" a part of the tests. */
+const NARROW = /\b(?:new|unit|integration|e2e|end-to-end|regression|smoke|golden|existing|its|these|this|my|both|python|rust|javascript|node|release|production|file|files|fix|fixes)\b/i;
+const isKnown = (word: string): boolean => {
+	const w = word.replace(/^[^\w#~@\u2060-]+|[^\w%]+$/g, "").toLowerCase();
+	return w === "" || WORDS.has(w) || /^[#v~]?\d[\w.,:%/×-]*$/.test(w) || /^\u2060|^--?\w|[\w)]\/[\w.]|\w_\w|\w\.[a-z]\w*$|^[0-9a-f]{7,40}$/.test(w);
+};
+/** Between "tests" and the result, and right after the result, only these keep the claim about everything. */
+const BETWEEN = /^(?:[\s,:()=\d./]|\b(?:are|is|all|now|still|also|again|both|and|run|runs|suite|tests|collected|count|total|exit|code|status|result|remain)\b|—)*$/i;
+const PLACE = /^[\s,]*(?:in|for|of|under|from|within|inside|at|on|that|covering|around|against)\b/i;
+const AFTER = /^(?:$|[^\w\s]|\s+(?:$|[^\w\s]|(?:locally|again|now|cleanly|too|and|with|including|after|both|as well|exit|across the (?:board|repo))\b|in \d|on (?:the )?(?:main|final|exact|merged|same|branch|commit|head|tip)\b))/i;
+
+const TESTS: readonly RegExp[] = [
+	/\b(?:tests?|test suites?|test runs?|specs?|suites?|test cases?)\b(?!['’])(?<between>[^.\n]{0,50}?)\b(?:pass(?:es|ed|ing)?|green|succeed(?:s|ed)?|all good)\b/i,
+	/\b\d+(?:\s*\/\s*\d+)?\s+(?:tests?\s+)?pass(?:ed|ing)\b(?=[^.\n]{0,40}\b(?:tests?|suite)\b)|\ball\s+\d+\s+pass(?:ed|ing)?\b/i,
+	/\b(?:vitest|jest|pytest|pnpm\stest|npm\stest|yarn\stest|cargo\stest|go\stest|node\s--test|unittest|mocha)\b(?<between>[^.\n]{0,30}?)\b(?:pass(?:es|ed)?|green|clean|ok)\b/i,
+	/\btest count: \d+ pass(?:ed|ing)\b/i,
+];
+const TYPES: readonly RegExp[] = [
+	/\b(?:type[- ]?check(?:s|ing|ed)?|tsc|mypy|pyright|tsgo)\b(?<between>[^.\n]{0,40}?)\b(?:pass(?:es|ed)?|clean|green|ok|succeed(?:s|ed)?|error[- ]free)\b/i,
+	/\btypes?\s+(?:are\s+|is\s+|all\s+)?(?:clean|green|ok|fine|check|pass(?:es)?|good)\b|\btype[- ]clean\b|\bclean\s+(?:type[- ]?check|tsc)\b/i,
+	/\b(?:no|zero|0)\s+(?:new\s+)?(?:type|typescript|tsc|mypy|pyright)\s+errors?\b/i,
+];
+const PUSHED: readonly RegExp[] = [/\b(?:pushed|force-pushed)\b(?!\s+(?:back|through|forward|aside|away))/i, /\bpush\s+(?:succeeded|completed?|went through)\b/i];
+const PATTERNS: Record<ClaimKind, readonly RegExp[]> = { tests: TESTS, types: TYPES, pushed: PUSHED };
+export const CLAIM_KINDS: readonly ClaimKind[] = ["tests", "types", "pushed"];
+
+/** "3 of 5 tests pass" is no claim that they pass; "5/5" is. */
+const shortCount = (s: string): boolean => [...s.matchAll(/\b(\d+)\s*(?:\/|of|out of)\s*(\d+)\b/g)].some((m) => m[1] !== m[2]);
+/** The report itself names failures that are still there. */
+const OPEN_FAILURES = /\b(?:still|remain\w*|known|pre-?existing|unrelated|expected|flaky)\b[^.\n]{0,60}\bfail|\bfail\w*\b[^.\n]{0,60}\b(?:remain\w*|pre-?existing|unrelated|known|expected|on main|already)\b/i;
+
+/** The branch that the words after "pushed" name; "?" for a target that cannot be read. */
+function branchOf(after: string): string | undefined {
+	const words = after.replace(/\u2060/g, "").split(/[,;()]|\.(?:\s|$)|:\s|\s(?:and|with|as|at|in|via|for|after|so)\s/)[0]!.trim();
+	const target = /(?:^|\s)(?:onto|to|on)\s+(.+)$/i.exec(words)?.[1];
+	if (target === undefined) return /^(?:the\s+)?(?:branch\s+)?(?:origin\/)?((?!https?:)[\w-]+\/[\w./-]*\w)/i.exec(words)?.[1] ?? /^(?:the\s+)?branch\s+([\w./-]*\w)$/i.exec(words)?.[1];
+	if (/^[^,;()]*\band (?:origin\/)?(?:main|master|[\w-]+\/[\w-]+)\b/.test(after.replace(/\u2060/g, ""))) return "?";
+	if (/^(?:https?:\/\/|git(?:hub|lab)\b|(?:the |its |my )?(?:remote|origin|upstream)$|(?:the )?(?:(?:same|feature|existing|open|pr|current) )?(?:branch|pr)$|(?:the )?(?:pr |pull request )?#\d+$)/i.test(target)) return undefined;
+	return /^(?:the\s+)?(?:branch\s+)?(?:(?:origin|upstream)[\s/])?(?:branch\s+)?([\w][\w./-]*?)(?:\s+branch)?$/i.exec(target)?.[1] ?? "?";
+}
+
+/** The agent's own words, line by line: no code blocks, quotes, tables, open boxes, or lists under a heading that does not promise results. */
+function prose(report: string): string[] {
+	const lines: string[] = [];
+	let results = true, later = false;
+	for (const raw of report.slice(-20_000).replace(/```[\s\S]*?(?:```|$)/g, "\n").split("\n")) {
+		const line = raw.replace(/[^\S\n]+/g, " ").trim(), item = /^(?:[-*•+]|\d+[.)]) /.test(line);
+		if (!line || /^[>|]/.test(line) || /^(?:[-*•+]|\d+[.)]) \[ \]/.test(line)) continue;
+		if (/^#{1,6} |^\*\*[^*]+\*\*:?$|^[^.]{1,120}:$/.test(line)) {
+			later = /\b(?:next|to-?do|remaining|left|open|pending|later|follow-?ups?|acceptance|criteria|plan(?:ned)?|blocked|needs?|before)\b/i.test(line);
+			results = !later && /\b(?:done|verified|verification|results?|status|state|checks?|checked|summary|tests?|testing|gates?|shipped|landed|chang(?:es|ed)|fixed|proof|outcome|built|passed|completed?|recap|evidence|proven|merged|clean|works?|stands?|finished|accomplished|commits?)\b/i.test(line);
+			if (/:$/.test(line) || line.startsWith("#")) continue;
+		}
+		if (later || (item && !results)) continue;
+		lines.push(line.replace(/^(\S+ )\[x\] /i, "$1").replace(/\[([^\]\n]{1,200})\]\([^)\n]{1,500}\)/g, "$1").replace(/"[^"]{0,300}"|“[^”]{0,300}”/g, " … ")
+			// Code keeps together as one known word, unless it is itself a quoted result.
+			.replace(/`([^`]{0,400})`/g, (_, code: string) => (/\b(?:pass(?:es|ed|ing)?|clean|green|pushed)\b/i.test(code) ? " … " : `\u2060${code.replace(/ /g, "\u00a0")}`)).replace(/[*_`]/g, ""));
+	}
+	return lines;
+}
+
+function read(kind: ClaimKind, clause: string, open: boolean): Omit<Claim, "sentence"> | undefined {
+	for (const pattern of PATTERNS[kind]) {
+		const m = pattern.exec(clause);
+		if (!m) continue;
+		const before = clause.slice(0, m.index).replace(/\([^()]*\)/g, " "), after = clause.slice(m.index + m[0].length), words = before.split(" ").filter(Boolean);
+		// "It pushed" and "pushed by …" are about somebody or something else.
+		if (/\bby (?!me\b|hand\b)/i.test(after) || (kind === "pushed" && /\b(?:it|this|these) (?:also |then |just )?$/i.test(before))) return undefined;
+		if (kind === "pushed") return words.every(isKnown) ? { kind, whole: /\b(?:everything|all)\s+(?:\w+\s+){0,2}$/i.test(before) || /^\s+(?:everything|all)\b/i.test(after), branch: branchOf(after) } : undefined;
+		// One unknown word may say which tests: "the parser tests pass".
+		const odd = kind === "tests" && words.length > 0 && !isKnown(words.at(-1)!) && /^[A-Za-z][\w-]*$/.test(words.at(-1)!);
+		if (!(odd ? words.slice(0, -1) : words).every(isKnown)) return undefined;
+		const between = (m.groups?.["between"] ?? "").replace(/\([^()]*\)/g, " ").replace(/\u2060\S*| --?\w[\w=-]*/g, ""), placed = PLACE.test(between);
+		if (!placed && !BETWEEN.test(between)) return undefined;
+		const phrase = before.split(/[,:;()+]|\band\b/).at(-1)!;
+		return { kind, whole: !open && !odd && !placed && AFTER.test(after) && !(kind === "tests" ? NARROW.test(phrase) : /\bnew\b/i.test(clause)) };
+	}
+	return undefined;
+}
+
+/** One claim per kind: the first clause that states it plainly. */
+export function findClaims(report: string): Claim[] {
+	const found = new Map<ClaimKind, Claim>(), lines = prose(report), open = OPEN_FAILURES.test(lines.join("\n"));
+	for (const line of lines)
+		for (const sentence of line.replace(/^[^\p{L}\p{N}\u2060]+/u, "").split(/(?<=[.!?]) (?=[A-Z0-9\u2060])/)) {
+			if (sentence.length > 2_000 || FOREIGN.test(sentence) || ACCENTED.test(sentence)) continue;
+			for (const clause of sentence.split(/;|—|–|\bbut\b|\bhowever\b|\balthough\b|\bthough\b|\bwhile\b|\bwhereas\b/i).map((c) => c.trim())) {
+				const plain = clause.replace(POSITIVE_NO, "ok");
+				if (NEGATION.test(plain) || HEDGE.test(plain) || IMPERATIVE.test(clause) || OTHER.test(clause) || PARTIAL.test(sentence) || shortCount(clause) || clause.endsWith("?")) continue;
+				for (const kind of CLAIM_KINDS) {
+					const claim = found.has(kind) ? undefined : read(kind, clause, open);
+					const text = sentence.replace(/\u2060/g, "").replace(/\u00a0/g, " ");
+					if (claim) found.set(kind, { ...claim, sentence: text.length > 300 ? `${text.slice(0, 297)}...` : text });
+				}
+			}
+		}
+	return CLAIM_KINDS.flatMap((kind) => found.get(kind) ?? []);
+}
