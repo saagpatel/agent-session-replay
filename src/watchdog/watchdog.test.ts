@@ -631,9 +631,13 @@ for (const oversize of [false, true]) {
 }
 
 const MINUTE = 60_000;
-/** Offers so far; the stand-in adapter writes one line for each. */
+/** Offers of single alerts, without the summary; the stand-in adapter writes one line for each. */
+function singleAlerts(config: WatchdogConfig): string[] {
+	if (!existsSync(config.localReceiptStore + ".attempts")) return [];
+	return attemptedPayloads(config).filter(payload => !payload.includes("agent_watchdog.summary"));
+}
 function offers(config: WatchdogConfig): number {
-	return existsSync(config.localReceiptStore + ".attempts") ? attemptedPayloads(config).length : 0;
+	return singleAlerts(config).length;
 }
 /** Ticks at the given minutes after `start` and says how many offers had been made after each. */
 async function offersAt(config: WatchdogConfig, start: number, minutes: number[]): Promise<number[]> {
@@ -679,7 +683,7 @@ for (const oversize of [false, true]) {
 		assert.ok(hasAlerted(loadState(config.statePath), path, key));
 		assert.equal(loadState(config.statePath).sessions[path]?.retries, undefined);
 		assert.deepEqual(await offersAt(config, start, [2000]), [6]);
-		assert.equal(new Set(attemptedPayloads(config)).size, 1, "always the same event, so the adapter can tell");
+		assert.equal(new Set(singleAlerts(config)).size, 1, "always the same event, so the adapter can tell");
 	});
 
 	test(`${kind} alert is shown once when notifications work again`, async (t) => {
