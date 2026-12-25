@@ -458,7 +458,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 				} else if (role === "user") {
 					planText ??= text;
 					// Newer files hold what a person typed only here, beside context that opens with a tag or a heading of its own.
-					if (!INJECTED.test(text ?? "")) turns.push({ at: ts, kind: "prompt" });
+					turns.push({ at: ts, kind: INJECTED.test(text ?? "") ? "input" : "prompt" });
 				}
 			} else if (ptype === "reasoning") {
 				pendingReasoning = true;

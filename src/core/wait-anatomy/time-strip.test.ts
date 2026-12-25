@@ -139,6 +139,7 @@ test("Codex: a prompt that is only a user message ends a wait, and added context
 		expectBlocks(next(msg(66, "task_started"), user(66, text)), { working: 8_000, unexplained: 62_000 }, text);
 	}
 	expectBlocks(next(user(66, "go on"), msg(66, "user_message")), waited, "both records of one prompt");
+	expectBlocks(codex(user(0, "go"), said(10), user(100, "<environment_context>\n"), said(105)), { working: 15_000, unexplained: 90_000 }, "added context starts new work");
 });
 
 test("Codex: an aborted turn ends a wait's start, like a completed one", () => {
