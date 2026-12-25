@@ -107,7 +107,7 @@ function openOwn(path: string): number {
  * replaced or removed. A process that writes after the check is not guarded
  * against. If the state file is a link, there is no heartbeat. A failure is
  * reported once, then retried quietly every round: the watchdog keeps watching,
- * and the old beat ages.
+ * and the old beat ages, or the file is empty if a write broke off.
  */
 export function heartbeatWriter(
 	statePath: string,
@@ -115,7 +115,8 @@ export function heartbeatWriter(
 	bootId: () => string = readBootId,
 	pid: number = process.pid,
 ): (now: Date) => void {
-	const path = heartbeatPath(statePath);
+	const state = resolve(statePath); // the same reading of the path as everywhere else
+	const path = heartbeatPath(state);
 	let boot: string | undefined;
 	let warned = false;
 	return (now) => {
@@ -123,7 +124,7 @@ export function heartbeatWriter(
 			boot ??= bootId();
 			mkdirSync(dirname(path), { recursive: true });
 			// A link could lead to the heartbeat itself. Without one the two names always differ.
-			if (ifThere(() => lstatSync(statePath))?.isSymbolicLink()) throw new Error(`${statePath} is a link`);
+			if (ifThere(() => lstatSync(state))?.isSymbolicLink()) throw new Error(`${state} is a link`);
 			const file = openOwn(path);
 			try {
 				const beat: Heartbeat = { observed_at: now.toISOString(), pid, boot_id: boot };

@@ -146,6 +146,15 @@ test("no heartbeat when the state file is a link, wherever it leads", () => {
 			assert.deepEqual(readdirSync(root), ["state.json"], target);
 			rmSync(state);
 		}
+		// The path is read as the state file's own code reads it, however it is spelled.
+		mkdirSync(join(root, "real", "deep"), { recursive: true });
+		symlinkSync(join(root, "real", "deep"), join(root, "alias"));
+		symlinkSync(path, state);
+		for (const spelling of [`${state}/`, `${root}/alias/../state.json`, `${root}/./state.json`]) {
+			assert.match(beatOnce(spelling).join(), /is a link/, spelling);
+			assert.equal(existsSync(path), false, spelling);
+		}
+		rmSync(state);
 		writeFileSync(path, "");
 		linkSync(path, state);
 		assert.match(beatOnce(state).join(), /left alone/);
