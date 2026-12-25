@@ -65,7 +65,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
         run: |
           if git diff --quiet --no-renames HEAD^1 HEAD -- src-tauri rust-toolchain.toml .cargo \
-            .github/workflows/ci.yml ':(glob)**/.gitattributes'; then
+            ':(glob)**/.gitattributes'; then
             echo "rust=false" >> "$GITHUB_OUTPUT"
           fi
 
