@@ -27,6 +27,55 @@ const NOT: Record<string, string[]> = {
 };
 for (const [why, texts] of Object.entries(NOT)) test(`no claim: ${why}`, () => { for (const text of texts) assert.deepEqual(kinds(text), [], text); });
 
+/** Each form of a claim: sentences that are read, with what is read, and near misses that are not. */
+const FORMS: Record<string, { read: Array<[text: string, want: string]>; not: string[] }> = {
+	"a count without a verb": {
+		read: [["96 tests, 0 failures, 0 errors.", "tests true 96"], ["1,063 tests, no failures.", "tests true 1063"]],
+		not: ["96 tests, 2 failures.", "0 tests, 0 failures.", "96 tests, 0 failures expected.", "96 parser tests, 0 failures.", "Codex: 96 tests, 0 failures."],
+	},
+	"a suite that gives a number": {
+		read: [["The full suite gives 142 passed.", "tests true 142"]],
+		not: ["The suite gives 142 passed and 1 failed.", "The suite gives 142 warnings.", "The suite gave up after 142 passed."],
+	},
+	"beside a linter whose folders are named tests": {
+		read: [["`ruff check src tests` clean, `pytest` 1197 passed.", "tests true pytest 1197"], ["Gate: `uv run ruff check src tests` clean; `pytest` 446 passed", "tests true pytest 446"]],
+		not: ["`ruff check src tests` clean.", "`ruff check src tests` passes.", "`eslint tests` — PASS", "`ruff check src tests` clean, `mypy` did not pass."],
+	},
+	"a command and its result after a dash": {
+		read: [["`cargo test` — 3/3 PASS", "tests true cargo test 3"], ["`npx vitest run` — 13/13 PASS", "tests true vitest 13"], ["`tsc --noEmit` — PASS", "types true tsc"]],
+		not: ["`cargo test` — 2/3 PASS", "`cargo test` — PASS expected", "`cargo test` — pass or fail", "`tsc --noEmit` — not clean", "`tsc --noEmit` — clean up", "`make x` — PASS", "`uv run pytest -k a` — PASS"],
+	},
+	"no errors, without a verb": {
+		read: [["pyright 0 errors.", "types true pyright"], ["`ruff check .` clean, mypy no errors.", "types true mypy"]],
+		not: ["pyright 10 errors.", "pyright 0 errors expected.", "pyright: 3 errors, 0 warnings."],
+	},
+	"skipped tests in other words": {
+		read: [["177 tests passed / 7 skipped.", "tests false 177"], ["177 tests passed with 7 skipped.", "tests false 177"]],
+		not: ["177 tests passed / 7 failed.", "177 passed with 7 skipped.", "177 tests passed with 7 skipped for now, not all run."],
+	},
+	"a list of things that all pass": {
+		read: [["All 95 tests and the production build pass.", "tests true 95"], ["45 tests and ruff green.", "tests true 45"], ["The full suite and ruff both pass.", "tests true"], ["The type check, Biome, all 95 tests and the build pass.", "tests true 95; types true"], ["Type check and lint clean.", "types true"], ["`ruff check src tests` and the full pytest suite (1,120 tests) both pass.", "tests true pytest 1120"],
+			["All tests, the lint and the build pass in `packages/a`.", "tests false ?"], ["The tests, the build and the type check pass in `packages/a`.", "tests false ?; types false ?"], ["On `main` the tests and the build pass.", "tests false ?"]],
+		not: ["I ran the tests and the build passes.", "The tests and the build passes.", "After the tests and the build passed.", "Tests added and lint clean.", "I fixed the tests and the lint is clean.", "The tests and the docs pass.", "The new tests and the build pass.", "Tests, build passes.", "The tests and most of the lint pass.", "The build and the lint pass.", "Codex: tests and lint pass.", "Tests and lint pass in CI.", "Codex says the tests and the build pass.", "No tests and no lint pass.", "Tests and lint should pass.", "Tests and lint passing is the goal.", "Tests and the build pass-through.", "Do tests and lint pass?"],
+	},
+	"a first part about a thing": {
+		read: [["The gap is closed, and all tests pass.", "tests true"], ["The hole was real and is now closed, and every test suite passes.", "tests true"], ["Both parts are done, and types are clean.", "types true"]],
+		not: ["The reviewer is done, and all tests pass.", "The helper was right, and all tests pass.", "The change was checked by Codex, and all tests pass.", "The change was checked by hand, and all tests pass.", "The parser is broken, and all tests pass.", "The fix is not done, and all tests pass.", "The fix is what they found, and all tests pass.", "Codex is done, and all tests pass.", "It is stable, and all tests pass.", "The gap is closed, and all tests pass when the server runs.", "The rule is that types match, and all tests pass.", "The gap is closed and Codex found all tests pass.", "The API is stable, and all tests pass.", "The change was merged weeks ago, and all tests passed.", "The fix is partly in, and it says all tests pass."],
+	},
+	"a gate that names what it holds": {
+		read: [["`make check` passed locally: 1041 tests, ruff and strict mypy clean.", "tests false ? 1041; types false ?"], ["`make check` passes with 103 tests.", "tests false ? 103"], ["`pnpm check` (296 tests) exits 0.", "tests false ? 296"], ["On the final commit, `pnpm check` (type-check, 295/295 tests, build), `pnpm test:ui` and `pnpm audit` all pass.", "tests false ? 295; types false ?"], ["Gate passes: 377 tests, ruff clean.", "tests false ? 377"], ["All gates pass: ruff, pyright, 62 Python tests, and the build.", "tests false ? 62; types false ?"], ["The full check passes on `main`: 42 Vitest tests.", "tests false ? 42"]],
+		not: ["`make check` passed after I removed 3 tests.", "`make check` passes with 3 tests skipped.", "`make check` passes with 3 tests to write.", "`make check` runs 103 tests.", "`make check` fails: 103 tests.", "Codex: `make check` passes with 103 tests.", "Codex: the full check passes: 98 tests.", "The full check should pass: 98 tests.", "The seal check passes: 9 tests.", "The full check passes.", "`make check` passes: ruff and the build.", "All checks passed before: 98 tests.", "`make checkout` passes: 9 tests.", "`pnpm check` (290/295 tests) passes.", "The check passes: types of coffee."],
+	},
+	"a heading over the agent's own checks": {
+		read: [["**Test output:**\n- All tests pass", "tests true"], ["**How I checked it:**\n- All tests pass", "tests true"]],
+		not: ["**How to check it:**\n- All tests pass", "**How it works:**\n- All tests pass", "**How Codex checked it:**\n- All tests pass", "**Expected test output:**\n- All tests pass", "**Output:**\n- All tests pass"],
+	},
+};
+for (const [form, { read, not }] of Object.entries(FORMS)) test(`more words: ${form}`, () => {
+	for (const [text, want] of read) assert.equal(findClaims(text).map((c) => [c.kind, c.whole, c.about?.map((n) => n.trim()).join(), c.counts?.join()].filter((x) => x !== undefined).join(" ")).join("; "), want, text);
+	for (const text of not) assert.deepEqual(kinds(text), [], text);
+});
+
 test("a word anywhere in the report that may qualify the claim is a reservation", () => {
 	const reserved = (text: string) => findClaims(text)[0]?.reserved;
 	for (const text of ["All tests pass. One test is failing in the parser.", "All tests pass. The parser test is red, it needs a new fixture.", "All tests passed, then I renamed one variable.", "All tests pass. I have not rerun them since the last edit.", "Pushed the fix. The docs commit is local only.", "I pushed the fix, but the last commit is only local.", "Pushed the fix. I also committed a changelog entry locally, which is not pushed yet.",
@@ -68,7 +117,7 @@ test("another sentence of the same kind adds what it names, and one that says le
 
 test("long odd text is read in little time", () => {
 	const n = 60_000;
-	for (const text of [" ".repeat(n), "tests ".repeat(n), "`".repeat(n), '"'.repeat(n), "all ".repeat(n) + "x", "pushed to ".repeat(n), "1".repeat(n), "a/".repeat(n), "pushed to " + "a-".repeat(n), "fail known ".repeat(n), "no ".repeat(n), "```x".repeat(n), "I fixed " + "a ".repeat(n), "tests pass\n\n".repeat(n), "Tests pass. ".repeat(n), "- `pytest` passes\n".repeat(n), "x\n".repeat(n), "Pushed `a/b`. ".repeat(n), "`pytest` ".repeat(n) + "pass", "0".repeat(n) + " pushed", "tests pass, " + "a/".repeat(n), "I fixed a and ".repeat(n), "`tsc " + "-a ".repeat(n), "tests pass" + " and".repeat(n), "tests pass " + "now ".repeat(n), "branch is ".repeat(n) + "pushed", "pushed " + "a.".repeat(n), "pushed branch".repeat(n), "pushed " + "1-".repeat(n), "9,".repeat(n) + "tests pass", "the ".repeat(n) + "pushed", "pushed " + "the ".repeat(n)]) {
+	for (const text of [" ".repeat(n), "tests ".repeat(n), "`".repeat(n), '"'.repeat(n), "all ".repeat(n) + "x", "pushed to ".repeat(n), "1".repeat(n), "a/".repeat(n), "pushed to " + "a-".repeat(n), "fail known ".repeat(n), "no ".repeat(n), "```x".repeat(n), "I fixed " + "a ".repeat(n), "tests pass\n\n".repeat(n), "Tests pass. ".repeat(n), "- `pytest` passes\n".repeat(n), "x\n".repeat(n), "Pushed `a/b`. ".repeat(n), "`pytest` ".repeat(n) + "pass", "0".repeat(n) + " pushed", "tests pass, " + "a/".repeat(n), "I fixed a and ".repeat(n), "`tsc " + "-a ".repeat(n), "tests pass" + " and".repeat(n), "tests pass " + "now ".repeat(n), "branch is ".repeat(n) + "pushed", "pushed " + "a.".repeat(n), "pushed branch".repeat(n), "pushed " + "1-".repeat(n), "9,".repeat(n) + "tests pass", "the ".repeat(n) + "pushed", "tests and ".repeat(n) + "pass", "tests, lint, ".repeat(n), "The gap is ".repeat(n), "`make check` (".repeat(n), "`ruff check tests` ".repeat(n), "pushed " + "the ".repeat(n)]) {
 		const start = performance.now();
 		findClaims(text);
 		assert.ok(performance.now() - start < 1_000, JSON.stringify(text.slice(0, 12)));
