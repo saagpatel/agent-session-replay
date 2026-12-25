@@ -417,7 +417,7 @@ type Chain = "single" | "seq" | "and" | "mixed";
  * separates like `;`. Heredoc bodies are skipped, line continuations joined,
  * and comment lines dropped.
  */
-function splitWithSeps(script: string): { stages: string[]; seps: string[] } {
+export function splitWithSeps(script: string): { stages: string[]; seps: string[] } {
 	const text = script.replace(/\\\r?\n/g, " ");
 	const stages: string[] = [];
 	const seps: string[] = [];
