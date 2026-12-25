@@ -292,7 +292,7 @@ export function dropPendingPayload(state: WatchdogState, sessionPath: string, ke
 
 /**
  * Plan the next offer of a retained alert. "failed" showed nothing, so it gets MAX_RETRIES with
- * doubling pauses. "unknown" may have been shown, so it gets one more offer and never a third.
+ * doubling pauses. "unknown" may have been shown, so a second "unknown" ends it.
  * Returns undefined when no offer is left, or when an older version made the first one.
  */
 export function planRetry(
