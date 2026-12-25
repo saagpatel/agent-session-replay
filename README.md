@@ -27,12 +27,11 @@ Run `pnpm check` before changing parser or detector behavior. Use the desktop re
 ## Features
 
 - Drop a Claude Code or Codex transcript to inspect a proportional timeline, findings, tool calls, and session integrity.
-- See where the hours went: every opened session shows one strip and one sentence, for example "Longest block: waiting on you, 41 min" (see below).
 - Compare two runs of the same task with Run Diff, for example one by Claude Code and one by Codex (see below).
 
 ## Where the time went
 
-Every opened session shows one strip under the run header. Its six blocks add up exactly to wall clock time (first event to last event). The strip is built in `src/core/wait-anatomy/`: a pure TypeScript critical-path engine (`critical-path.ts`, bigint nanoseconds, so epoch-scale times stay exact) and the session rules in `time-strip.ts`. Run `node --experimental-strip-types scripts/wait-anatomy.ts <session.jsonl> --out <dir>` to print the blocks and write them as JSON.
+`scripts/wait-anatomy.ts` says where the time of a session went, in one strip of six blocks and one sentence, for example "Longest block: waiting on you, 41 min". The blocks add up exactly to wall clock time (first event to last event). The strip is built in `src/core/wait-anatomy/`: a pure TypeScript critical-path engine (`critical-path.ts`, bigint nanoseconds, so epoch-scale times stay exact) and the session rules in `time-strip.ts`. Run `node --experimental-strip-types scripts/wait-anatomy.ts <session.jsonl> --out <dir>` to print the blocks and write them as JSON.
 
 The engine walks back from the end of the run and always picks the span that finished last, so overlapping work is never counted twice. It matches the 25 synthetic worked examples in `fixtures/wait-anatomy/` to the nanosecond.
 
@@ -53,9 +52,9 @@ The strip never claims more than the file shows. When the file does not say, the
 
 **Tool or permission.** A permission prompt sits inside a tool call's own time and the file cannot separate the two. A tool call is shown as "tool or permission" when the permission mode in force at its start may have asked a person, or when the file does not say which mode was in force (a Codex approval policy that is not a word counts as not said). It is shown as "tools" only when the mode usually does not ask (`bypassPermissions`, `dontAsk`, or Codex approval policy `never`), when the tool never asks in any mode (for example `ToolSearch`), or when the mode is `acceptEdits` and the tool edits files. Those modes can still ask in rare cases. `bypassPermissions` still asks for a few risky commands, and `acceptEdits` asks for protected paths. Such a prompt cannot be told apart from the tool run and counts as tools. `plan` is not in the list, because it can ask. There is no duration cutoff, because nothing in the file tells a short prompt from a short run. Allow rules in your settings are not in the transcript, so a default-mode session over-reports this block rather than guessing. Time inside a helper agent stays "helper agents" even if a permission prompt happened there.
 
-**Limits.** A model, tool or helper step with no time of its own is left out and counted in a note. A line repeated with the same id counts once. A session whose first and last events are more than 104 days apart cannot be measured exactly and says so. When the app and the script read the same files, they put the main transcript first.
+**Limits.** A model, tool or helper step with no time of its own is left out and counted in a note. A line repeated with the same id counts once. A session whose first and last events are more than 104 days apart cannot be measured exactly and says so. With several files the main transcript is read first.
 
-A session with no measurable time says so instead of drawing a strip. Blocks too thin to see in the bar still appear in the legend with their time.
+A session with no measurable time says so instead of drawing a strip.
 
 ## Run Diff (experimental)
 
