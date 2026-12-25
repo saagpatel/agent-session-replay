@@ -46,6 +46,11 @@ final class RenderTests: XCTestCase {
     }
 
     @MainActor
+    func testRenderJustBelowTheMergePoint() throws {
+        try render(session(calls: 230, failEvery: 40, noResult: [100, 101, 229]), name: "session-230", dark: false)
+    }
+
+    @MainActor
     func testRenderNotASession() throws {
         var s = SessionScan()
         s.kind = .otherJSONL

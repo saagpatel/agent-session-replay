@@ -121,6 +121,15 @@ final class ScannerTests: XCTestCase {
         }
     }
 
+    func testACutBetweenTheHalvesOfAnEscapedCharacterLeavesNoHalf() throws {
+        for shift in 0..<12 {
+            let words = String(repeating: "a", count: shift) + String(repeating: "\\ud83d\\ude00", count: 400)
+            let raw = Synth.assistantCalls([], at: 1).replacingOccurrences(of: "\"content\":[]", with: "\"content\":[{\"type\":\"text\",\"text\":\"\(words)\"}]")
+            let message = try XCTUnwrap(try SessionStrip.scan(fileAt: Synth.write([raw])).lastMessage)
+            XCTAssertTrue(message.hasSuffix("\u{1F600}\u{2026}") && !message.contains("\u{FFFD}"), "shift \(shift)")
+        }
+    }
+
     func testAnAPIErrorIsMarkedAsOne() throws {
         let error = Synth.assistantCalls([], at: 2, text: "API Error: 529").replacingOccurrences(of: "\"sessionId\"", with: "\"isApiErrorMessage\":true,\"sessionId\"")
         let first = Synth.assistantCalls([], at: 1, text: "Hello")
