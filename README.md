@@ -137,6 +137,24 @@ Each live tick exclusively locks the normalized absolute state path for its full
 
 Parsing and rendering happen locally. The app does not upload transcripts. Keep test fixtures synthetic and never commit session data. Use the repository's maintained macOS release process for signing, notarization, packaging, and publication; this repository's checks do not perform those actions.
 
+## Which edits landed
+
+After a long run, this says which of a Claude Code session's edits reached the project:
+
+```sh
+node --experimental-strip-types scripts/landed.ts <session.jsonl>
+# 41 kept, 6 dropped, 3 unknown. Still in the project today: 38.
+```
+
+It reads the session, `git show` and `gh pr view`, and changes nothing. It never checks anything out. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
+
+- **Kept:** lines the edit brought, and the file did not have before the session, are in the merged commit or on the default branch. Squashed pull requests are found by the number Claude Code records in the session. Spaces do not count, and a line that was reworked still counts when most of it arrived in one piece.
+- **Dropped:** a later edit in the same session undid it, its pull request was closed, or the merged pull request touched the file without these lines.
+- **Unknown:** no pull request or commit proves either way, or the edit is too small to recognize.
+- **Outside:** files outside every project, and files git ignores.
+
+Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell command wrote. If someone else brought the same lines after the session began, the edit reads as kept.
+
 ## Export Equivalence
 
 A replay is equivalent when it preserves evidenced causal order and its caption references; this is not frame equality. A version 1 manifest identifies the source by run ID, step count and digest, then lists scenes with inclusive source ranges, played step IDs and optional `durationMs`, plus `shows` captions with references or `because` captions with a cause and effect. The digest detects changes but is not a security hash.
