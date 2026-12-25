@@ -10,7 +10,7 @@
 		"dev": "vite",
 		"build": "vite build",
 		"preview": "vite preview",
-		"test": "node --test --experimental-strip-types \"src/**/*.test.ts\"",
+		"test": "node --test --experimental-strip-types --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/tests-ran.mjs --test-reporter-destination=stdout \"src/**/*.test.ts\"",
 		"test:ui": "node scripts/ssr-ui-run.mjs",
 		"typecheck": "tsc -p tsconfig.app.json && tsc -p tsconfig.watchdog.json && tsc -p tsconfig.node.json",
 		"check": "node scripts/check.mjs",
@@ -26,7 +26,8 @@
 		"render:smoke": "node scripts/ssr-run.mjs",
 		"tauri": "tauri",
 		"export:replay": "node --experimental-strip-types scripts/export-replay.ts",
-		"test:video": "node --test --experimental-strip-types scripts/export-replay.test.ts"
+		"test:scripts": "node --test --experimental-strip-types --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/tests-ran.mjs --test-reporter-destination=stdout \"scripts/**/*.test.ts\"",
+		"test:video": "node --test --experimental-strip-types --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/tests-ran.mjs --test-reporter-destination=stdout scripts/export-replay.test.ts"
 	},
 	"engines": {
 		"node": ">=22.12"
