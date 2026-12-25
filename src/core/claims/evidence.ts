@@ -54,6 +54,8 @@ export interface Act {
 export interface Evidence {
 	report: string | null;
 	acts: Act[];
+	/** When the report was written, in milliseconds. */
+	at: number;
 	/** Where the session began. */
 	folder: string | null;
 }
@@ -191,7 +193,7 @@ const doubtOf = (text: string, failed: boolean) => ({ tests: failed || /test|spe
 export function collectEvidence(trace: Trace, transcript: string): Evidence {
 	const { raw, report, seen } = readRaw(transcript);
 	const acts: Act[] = [], folder = resolvePath(trace.run.workspace?.cwd ?? "", null);
-	if (!report) return { report: null, acts, folder };
+	if (!report) return { report: null, acts, at: 0, folder };
 	const loaded = new Set(trace.steps.map((s) => s.subagent_id).filter(Boolean));
 	// A resumed session can hold a call twice; the copy with a result counts.
 	const calls = new Map<string, Step>();
@@ -250,7 +252,7 @@ export function collectEvidence(trace: Trace, transcript: string): Evidence {
 		}
 	});
 	for (const { path, at } of seen) if (at <= report.at) acts.push({ ref: { stepId: "", index: -1, command: path ?? "a person's command", outputTail: "" }, sub: 0, from: 0, to: at, effect: "quiet", ...(path === null ? { from: at, effect: "other" as const } : { edit: { path: resolvePath(path, null) ?? "?", sure: false } }), shows: { tests: false, types: false } });
-	return { report: report.text, acts, folder };
+	return { report: report.text, acts, at: report.at, folder };
 }
 
 /** Certainly after: it began when the other had ended. */

@@ -19,6 +19,7 @@ import {
 	pendingPayloadFor,
 	pendingPayloadError,
 	planRetry,
+	resumeRetry,
 	pruneState,
 	retainPendingPayload,
 	retainedPayloadStats,
@@ -262,14 +263,14 @@ test("a retry plan round-trips, damaged plans are left out, and a clock set back
 	const state = make();
 	assert.equal(planRetry(state, "/other.jsonl", key, "failed", 1000), undefined);
 	assert.deepEqual(planRetry(state, "/s.jsonl", key, "failed", 1000),
-		{ attempts: 1, nextMs: 1000 + FIRST_RETRY_PAUSE_MS, unknown: false });
+		{ attempts: 1, nextMs: 1000 + FIRST_RETRY_PAUSE_MS, unknown: false, sinceMs: 1000 });
 	saveState(statePath, state);
 	assert.deepEqual(loadState(statePath), state);
 	assert.equal(retryWaits(state, "/s.jsonl", key, 1000), true);
 	assert.equal(retryWaits(state, "/s.jsonl", key, 1000 + FIRST_RETRY_PAUSE_MS), false);
 	const fine = state.sessions["/s.jsonl"]!.retries![key]!;
 	for (const retries of [[], "x", { other: fine }, { [key]: null }, { [key]: { ...fine, attempts: -1 } },
-		{ [key]: { ...fine, nextMs: "soon" } }, { [key]: { ...fine, unknown: 1 } }, { [key]: { ...fine, untried: "x" } }, { [key]: { ...fine, gone: 1 } }]) {
+		{ [key]: { ...fine, nextMs: "soon" } }, { [key]: { ...fine, unknown: 1 } }, { [key]: { ...fine, untried: "x" } }, { [key]: { ...fine, gone: 1 } }, { [key]: { ...fine, sinceMs: "x" } }]) {
 		const damaged = make();
 		(damaged.sessions["/s.jsonl"] as { retries: unknown }).retries = retries;
 		saveState(statePath, damaged);
@@ -280,6 +281,20 @@ test("a retry plan round-trips, damaged plans are left out, and a clock set back
 	}
 	fine.nextMs = 1e12;
 	assert.equal(retryWaits(state, "/s.jsonl", key, 1000), false);
+});
+
+test("repeated answers keep the doubt and stay counted, and a plan that starts again stands again", () => {
+	const key = "grind_loop@warning";
+	const state: WatchdogState = { sessions: {} };
+	retainPendingPayload(state, "/s.jsonl", key, payloadFor("/s.jsonl", key), 1000);
+	const repeated = planRetry(state, "/s.jsonl", key, "unknown", 1000, true)!;
+	assert.deepEqual([repeated.attempts, repeated.untried, repeated.unknown], [0, 1, true]);
+	const counted = planRetry(state, "/s.jsonl", key, "failed", 2000)!;
+	assert.deepEqual([counted.attempts, counted.untried, counted.unknown], [1, 1, true]);
+	assert.equal(resumeRetry(state, "/s.jsonl", key), false, "it was never set aside");
+	counted.gone = true;
+	assert.equal(resumeRetry(state, "/s.jsonl", key), true);
+	assert.deepEqual([counted.attempts, counted.gone], [0, undefined]);
 });
 
 test("weekly pruning keeps a session that holds an unacknowledged payload", () => {

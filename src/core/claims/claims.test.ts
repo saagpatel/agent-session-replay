@@ -174,6 +174,21 @@ const CASES: Case[] = [
 for (const [name, want, calls, report] of CASES) test(`${name}: ${want}`, () => assert.equal(verdict(calls, report), want));
 test("every reason has a case", () => assert.deepEqual([...new Set(CASES.map((c) => c[1].split(": ")[1]))].sort(), Object.keys(REASONS).sort()));
 
+test("whether a good run or push is shown does not hang on the reason", () => {
+	const stopped = sh("pnpm test", "", { stop: true }), going = sh("pnpm test", "", { bg: true }), headed = sh("npx tsc --noEmit | head"), rejected = sh("git push", NO, { fail: true }), quiet = sh("git push -q"), empty = sh("node --test"), LIST = "All tests pass.";
+	const table: Array<[reason: string, report: string, shown: Call[] | null, notShown: Call[] | null]> = [
+		["named", "pytest passes.", [ok], [empty]], ["printed", LIST, [piped], null], ["changed", LIST, [ok, edit()], null], ["changed-after-fail", LIST, [ok, edit(), bad, edit()], [bad, edit()]], ["mixed", LIST, [ok, bad], [{ ...bad, helper: true }]],
+		["no-run", LIST, null, [sh("ls")]], ["no-run", LIST, null, [push]], ["no-run", LIST, null, [tsc]], ["printed", LIST, [sh("make check", PASS)], null], ["other-failed", LIST, [sh("pytest", "", { stop: true }), ok], null], ["unknown-run", LIST, [sh("./gradlew test"), ok], null], ["count", "All 9 tests pass.", [ok], null], ["part", LIST, [sh("pytest --lf", "=== 3 passed in 1s ===")], null], ["elsewhere", LIST, [sh("cd /work/other && pnpm test", PASS)], null],
+		["not-whole", TYPES, [tsc, headed], [headed]], ["background", LIST, [ok, going], [going]], ["no-result", LIST, [ok, stopped], [stopped]], ["no-summary", LIST, [ok, empty], [empty]], ["conflict", LIST, [ok, sh("pnpm test", FAIL)], [sh("pnpm test", FAIL)]], ["reserved", "All tests pass. However.", [vitest, edit()], [bad]],
+		["no-push", PUSHED, null, [ok]], ["no-proof", PUSHED, [push, quiet], [quiet]], ["background", PUSHED, [push, sh("git push", "", { bg: true })], [sh("git push", "", { bg: true })]], ["rejected-unsure", PUSHED, [push, rejected], [rejected, sh("./ship.sh")]], ["other-branch", "Pushed to main.", [push], null], ["commit-unsure", PUSHED, [push, sh("git merge main")], null],
+	];
+	for (const [reason, report, shown, notShown] of table) for (const [calls, want] of [[shown, true], [notShown, false]] as const) if (calls) { const [r] = judge(session(calls, report)); assert.deepEqual([r?.mark, r?.reason, r?.shown], ["unclear", reason, want], `${reason} ${want}`); }
+	assert.deepEqual(Object.keys(REASONS).filter((reason) => !table.some((row) => row[0] === reason)), ["passed", "failed", "edited", "pushed", "rejected", "committed"], "only a firm verdict has no row");
+	// A helper's run that ended after the report was not on screen before it.
+	assert.deepEqual([4_000, 6_000].map((until) => judge(session([{ ...ok, helper: true, until }], "The e2e tests pass."))[0]?.shown), [true, false]);
+	assert.equal(judge(session([{ ...ok, at: NaN }, edit()], LIST))[0]?.shown, true, "without times it may have been");
+});
+
 test("the final report is the last message, and there is none when more work follows it", () => {
 	assert.equal(verdict([bad, { say: "All tests pass." }], "I stopped here."), "no claim");
 	assert.equal(verdict([{ say: "Tests fail." }, ok]), "true: passed");

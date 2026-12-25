@@ -159,6 +159,12 @@ test("a receipt older than the request is marked as stored, a fresh or undated o
 	}
 });
 
+test("an alert that was handled earlier is not marked as stored", async (t) => {
+	const { adapter, store } = fixture(t,
+		'console.log(JSON.stringify({state: "accepted_by_os", stable_event_id: payload.event_id, updated_at: 1}));');
+	assert.deepEqual(await postEvent(adapter, event, store), { ok: true, status: 0, state: "accepted_by_os", eventId: event.event_id });
+});
+
 test("status queries use the exact ID and accept the adapter's not_found response", async (t) => {
 	const { adapter, store } = fixture(t, "");
 	writeFileSync(adapter, `#!/usr/bin/env node
