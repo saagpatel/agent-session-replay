@@ -330,12 +330,16 @@ export const ALL_DETECTORS: readonly Detector[] = [
 ];
 
 /** Run every detector and rank: severity tier first, magnitude next, id last (stable). */
-export function detect(trace: Trace): Finding[] {
-	const findings = ALL_DETECTORS.flatMap((d) => d(trace));
-	return findings.sort(
+/** Severity first, then size, then id, so the order never depends on who found it. */
+export function rankFindings(findings: readonly Finding[]): Finding[] {
+	return [...findings].sort(
 		(a, b) =>
 			SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] ||
 			b.score - a.score ||
 			(a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
 	);
+}
+
+export function detect(trace: Trace): Finding[] {
+	return rankFindings(ALL_DETECTORS.flatMap((d) => d(trace)));
 }

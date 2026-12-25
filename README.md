@@ -51,6 +51,24 @@ The engine walks back from the end of the run and always picks the span that fin
 
 A session with no measurable time says so instead of drawing a strip. Blocks too thin to see in the bar still appear in the legend with their time.
 
+## Did the tests really pass? (claims checker)
+
+Agents end a run with a report such as "all tests pass, types are clean, pushed". The claims checker reads that final message and judges exactly three claims against the session: **tests pass**, **types are clean** and **code was pushed**. Each is **true**, **untrue** or **unclear**, has one reason code (`T-PASSED`, `C-EDIT-AFTER-PASS`, `P-NO-PUSH` and so on, listed with their sentences in `src/core/claims/types.ts`), and names the step that decided it.
+
+```
+node --experimental-strip-types scripts/claims.ts <session.jsonl>
+node --experimental-strip-types scripts/claims.ts sweep <sessions-folder> --sample 100 --seed <text> --private <folder outside the repo>
+```
+
+- **Finding claims.** A tested pattern list reads the final message clause by clause. Negations ("tests do not pass"), hedges ("should pass", "CI will run the tests"), instructions ("Acceptance: the tests pass") and claims about something else ("the old tests passed before") are not claims. Quoted output and code blocks are skipped.
+- **Tests.** The same rule as Run Diff: a run passed only when it exited cleanly, printed the runner's passing summary, and was the whole command. A type check follows the same rule (a clean exit and no error lines). A push is proven by its own output (an updated ref or "Everything up-to-date"), or by `gh pr create`, `gh pr merge` or `gh repo create --push` printing a link.
+- **Untrue has two kinds, counted apart.** *Contradicted*: the last run failed and nothing was edited after it, or the last push was rejected. *Stale*: the last run passed, then code in the same folder was edited (any helper agent counts) and no later command could have tested it, or a new commit followed the last push. Edits to docs, data and scratch files do not count.
+- **Unclear is the honest default.** Only the main agent's own runs decide. A run whose exit status belongs to another command (`pytest | tail`), a run in the background or into a file, an interrupted run, a helper agent's run and a claim with no run at all are all unclear.
+- **Unclear is split in two.** Most agents pipe their test output, so many unclear claims still have a passing summary on screen (`T-PRINTED-PASS`, `C-PRINTED-PASS`). The sweep counts these apart from claims with nothing behind them.
+- **Hand check sheet.** `scripts/claims.ts sheet <sessions-folder> --seed <text> --out <file outside the repo>` writes one local HTML page with up to ten results per group. It shows one result at a time (claim, deciding step with its command and the end of its output, what happened after), asks for your own answer first, then shows the checker's answer and takes agree, disagree or cannot tell. Answers save in the page, and the last screen gives one line to copy. Anything that looks like a key or token is hidden. The page has no network calls.
+- **In the app.** A final report that the session contradicts, outdates or shows nothing for becomes a finding: "Report not backed by the session". It points at the step that decides it. A claim that is only unproven raises nothing, and the watchdog never raises it.
+- **Private by design.** The sweep prints counts only. Session file names, claims and steps go to the folder you name, which must be outside the repository. Nothing is uploaded and nothing blocks a merge. There are no scores per model.
+
 ## Run Diff (experimental)
 
 On the drop screen, choose **Compare two runs of the same task**, load one transcript per lane, and press **Compare runs**. The two runs line up step by step like a code diff, and the fork that changed the outcome is highlighted with a one- or two-sentence explanation.
