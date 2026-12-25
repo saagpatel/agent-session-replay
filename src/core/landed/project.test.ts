@@ -1,20 +1,19 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { defaultBranch, gitSnapshot, judgeSession, Projects, pullRequest, sessionPullRequests } from "../../../scripts/landed.ts";
+import { defaultBranch, gitSnapshot, judgeSession, Projects } from "../../../scripts/landed.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "landed-")));
 after(() => rmSync(root, { recursive: true, force: true }));
-Object.assign(process.env, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GH_ANSWERS: join(root, "answers"), PATH: `${join(root, "bin")}${delimiter}${process.env.PATH}` });
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", PATH: `${join(root, "bin")}${delimiter}${process.env.PATH}` });
 
 const put = (path: string, text: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
-/** A stand-in for gh: "pr view 7" prints answers/7 and fails without one. */
-put(join(root, "bin", "gh"), '#!/bin/sh\ncat "$GH_ANSWERS/$3"\n');
-chmodSync(join(root, "bin", "gh"), 0o755);
-const answer = (number: number, view: object) => put(join(root, "answers", String(number)), JSON.stringify({ state: "MERGED", mergedAt: at(30), closedAt: at(30), mergeCommit: null, files: [{ path: "src/a.ts" }], changedFiles: 1, ...view }));
+/** Nothing here may ask GitHub, or run a program that a repository's settings name. */
+const ran = join(root, "ran");
+for (const name of ["gh", "loud"]) { put(join(root, "bin", name), `#!/bin/sh\ntouch "${ran}"\nexit 1\n`); chmodSync(join(root, "bin", name), 0o755); }
 
 const at = (minute: number) => `2026-06-20T10:${String(minute).padStart(2, "0")}:00Z`;
 function git(dir: string, args: string[], minute = 0): string {
@@ -41,14 +40,14 @@ function repo(path: string, remote = true): string {
 const fetched = (dir: string, branch = "main") => git(dir, ["update-ref", `refs/remotes/origin/${branch}`, "HEAD"]);
 
 const OLD = "const first = 1;\n", LINE = "const second = 22222;";
-/** A session that adds one line to each file, at minute 10, and links pull requests of someone/app. */
-function session(files: string[], links: number[] = [], time: string | undefined = at(10)): string {
-	const rows: object[] = files.flatMap((file_path, i) => [
+/** A session that adds one line to each file, at minute 10. */
+function session(files: string[], time: string | undefined = at(10)): string {
+	const rows = files.flatMap((file_path, i) => [
 		{ type: "assistant", uuid: `a${i}`, sessionId: "s", timestamp: time, message: { content: [{ type: "tool_use", id: `t${i}`, name: "Edit", input: { file_path, old_string: "", new_string: LINE } }] } },
 		{ type: "user", uuid: `r${i}`, sessionId: "s", timestamp: time, message: { content: [{ type: "tool_result", tool_use_id: `t${i}`, content: "done" }] } },
 	]);
 	const path = join(mkdtempSync(join(root, "session-")), "s.jsonl");
-	writeFileSync(path, [...rows, ...links.map((prNumber) => ({ type: "pr-link", prNumber, prRepository: "Someone/App" }))].map((row) => JSON.stringify(row)).join("\n"));
+	writeFileSync(path, rows.map((row) => JSON.stringify(row)).join("\n"));
 	return path;
 }
 function judge(path: string, checkouts = root) {
@@ -57,55 +56,31 @@ function judge(path: string, checkouts = root) {
 }
 const script = (args: string[], file = "scripts/landed.ts", env = {}) => spawnSync(process.execPath, ["--experimental-strip-types", file, ...args], { encoding: "utf8", env: { ...process.env, ...env } });
 
-test("a session is judged from git and GitHub: landed, left out, and merged after the edit only", () => {
+test("a session is judged by the versions on the default branch since the edit", () => {
 	const dir = repo("whole/app"), file = join(dir, "src/a.ts");
 	commit(dir, 3, { "src/a.ts": OLD + LINE });
 	commit(dir, 4, { "src/a.ts": OLD });
-	const without = commit(dir, 20, { "src/a.ts": `${OLD}// other work\n` });
+	commit(dir, 20, { "src/a.ts": `${OLD}// other work\n` });
 	fetched(dir);
-	answer(1, { mergeCommit: { oid: without } });
-	assert.deepEqual(judge(session([file], [1])).reasons, ["not-in-merge"]);
-	answer(1, { mergeCommit: { oid: without }, mergedAt: at(5) });
-	assert.deepEqual(judge(session([file], [1])).reasons, ["no-landing-found"]);
-	answer(2, { state: "CLOSED" });
-	assert.deepEqual(judge(session([file], [2])).reasons, ["pull-request-closed"]);
-	commit(dir, 25, { "src/a.ts": OLD + LINE });
-	fetched(dir);
-	assert.deepEqual(judge(session([file], [1])).marks, ["kept"]);
-	assert.deepEqual(judge(session([file], [], at(40))).reasons, ["already-there"], "the lines were there before the edit");
-	assert.deepEqual(judge(session([file], [], undefined)).marks, ["kept"]);
-	const untimed = session([file]);
-	writeFileSync(untimed, spawnSync("sed", ["s/\"timestamp\":\"[^\"]*\",//g", untimed], { encoding: "utf8" }).stdout);
-	assert.deepEqual(judge(untimed).reasons, ["before-unknown"], "a session without times");
-});
-
-test("a pull request that gh or git cannot read is noted, and proves nothing", () => {
-	const dir = repo("unread/app"), file = join(dir, "src/a.ts");
-	const without = commit(dir, 20, { "src/a.ts": `${OLD}// other work\n` });
-	fetched(dir);
-	answer(3, { mergeCommit: { oid: without } });
-	answer(5, { mergeCommit: { oid: "1".repeat(40) } });
-	const failed = judge(session([file], [3, 4])), missing = judge(session([file], [3, 5]));
-	assert.deepEqual([failed.reasons, missing.reasons], [["not-readable"], ["not-readable"]]);
-	assert.match(failed.notes, /app 4: gh could not read/);
-	assert.match(missing.notes, /app 5: git here does not have the merge commit/);
-});
-
-test("pull requests: when they ended, where they went, and whether every file is listed", () => {
-	const dir = repo("requests/app"), main = git(dir, ["rev-parse", "HEAD"]);
+	assert.deepEqual(judge(session([file])).marks, ["absent"], "what was there before the edit is no proof");
 	git(dir, ["checkout", "-qb", "side"]);
-	const side = commit(dir, 5, { "src/b.ts": LINE });
-	const read = (view: object) => { answer(6, view); return pullRequest("someone/app", 6, dir, main); };
-	assert.deepEqual(read({ mergeCommit: { oid: main } }), { number: 6, endedAt: at(30), merge: main, state: "merged", onDefault: true, files: ["src/a.ts"] });
-	assert.equal(read({ mergeCommit: { oid: side } }).onDefault, false);
-	assert.equal(read({ changedFiles: 101 }).files, null);
-	assert.deepEqual([read({ state: "OPEN" }).state, read({ state: "OPEN" }).endedAt], ["open", null]);
-	assert.equal(read({ mergedAt: null }).state, "unreadable");
-});
-
-test("links come from whole records with a real number", () => {
-	const link = (prNumber: unknown, prRepository: unknown = "Someone/App") => JSON.stringify({ type: "pr-link", prNumber, prRepository });
-	assert.deepEqual(sessionPullRequests([link(7), link(7), link(8), link(-1), link("9"), link(9, null), link(10).slice(0, -3)].join("\n")), new Map([["someone/app", new Set([7, 8])]]));
+	commit(dir, 21, { "src/a.ts": OLD + LINE });
+	commit(dir, 22, { "src/a.ts": `${OLD}// other work\n` });
+	git(dir, ["checkout", "-q", "main"]);
+	git(dir, ["merge", "-q", "--no-ff", "-m", "merge", "side"], 23);
+	fetched(dir);
+	assert.deepEqual(judge(session([file])).marks, ["absent"], "a branch that had it for a while is not the default branch");
+	assert.deepEqual(judge(session([file], at(21))).marks, ["absent"], "nor is it what was there before");
+	assert.deepEqual(judge(session([file], "2026-06-19T00:00:00Z")).marks, ["kept"], "before the first commit nothing was");
+	commit(dir, 25, { "src/a.ts": OLD + LINE });
+	assert.deepEqual(judge(session([file])).marks, ["absent"], "not fetched yet");
+	fetched(dir);
+	assert.deepEqual(judge(session([file, file])).marks, ["kept", "kept"]);
+	assert.deepEqual(judge(session([file], at(40))).reasons, ["already-there"]);
+	const untimed = session([file]);
+	writeFileSync(untimed, readFileSync(untimed, "utf8").replaceAll(/"timestamp":"[^"]*",/g, ""));
+	assert.deepEqual(judge(untimed).reasons, ["before-unknown"], "a session without times");
+	assert.equal(existsSync(ran), false, "gh was called");
 });
 
 test("the default branch is the remote's, never just what is checked out", () => {
@@ -126,28 +101,50 @@ test("the default branch is the remote's, never just what is checked out", () =>
 	assert.match(local.notes, /no remote.*the branch work\./);
 });
 
-test("a file is absent only when git can read the commit", () => {
-	const dir = repo("absent/app"), main = git(dir, ["rev-parse", "HEAD"]), snapshot = gitSnapshot(dir, main);
-	assert.deepEqual([snapshot.read(main, "src/a.ts"), snapshot.read(main, "none.ts"), snapshot.read("1".repeat(40), "src/a.ts"), snapshot.read(main, "src")], [OLD, null, undefined, undefined]);
-	assert.deepEqual([snapshot.before(at(1)), snapshot.before("2026-06-19T00:00:00Z")], [main, null]);
+test("a snapshot reads files at every commit it names, and tells absent from unreadable", () => {
+	const dir = repo("snapshot/app"), odd = "src/:(x)*\n\u00e9.ts", paths = ["src/a.ts", odd, "none.ts"];
+	const [one, two, three] = [commit(dir, 10, { [odd]: "one" }), commit(dir, 20, { "src/a.ts": "two" }), commit(dir, 30, { [odd]: "" })];
+	git(dir, ["config", "log.showRoot", "false"]);
+	git(dir, ["mv", "src/a.ts", "src/moved.ts"]);
+	git(dir, ["commit", "-qm", "gone"], 40);
+	const today = git(dir, ["rev-parse", "HEAD"]), snapshot = gitSnapshot(dir, today, [25, 15].flatMap((minute) => paths.map((path) => ({ at: at(minute), path }))));
+	assert.deepEqual([snapshot.before(at(15)), snapshot.before("2026-06-19T00:00:00Z"), snapshot.before(at(20))], [one, null, two]);
+	assert.deepEqual([snapshot.since(one!, "src/a.ts"), snapshot.since(two!, "src/a.ts"), snapshot.since(one!, odd)], [[today, two], [today], [three]]);
+	assert.deepEqual([one, two, today].map((ref) => snapshot.read(ref!, "src/a.ts")), [OLD, "two", null]);
+	assert.deepEqual([snapshot.read(two!, odd), snapshot.read(three!, odd), snapshot.read(one!, "none.ts")], ["one", "", null]);
+	const early = gitSnapshot(dir, today, [at(15), "2026-06-19T00:00:00Z"].map((time) => ({ at: time, path: "src/a.ts" })));
+	assert.equal(early.since(null, "src/a.ts")!.length, 3, "a project without a commit yet: all of them");
+	assert.equal(gitSnapshot(dir, "1".repeat(40), [{ at: at(15), path: "src/a.ts" }]).before(at(15)), undefined);
 });
 
 test("what a partial or shallow clone lacks is unknown, and nothing is fetched or run", () => {
-	const source = repo("source/app", false), marker = join(root, "ran");
+	const source = repo("source/app", false), loud = join(root, "bin", "loud");
 	for (const minute of [5, 20]) commit(source, minute, { "src/a.ts": `${OLD}// ${minute}\n`, ".gitattributes": "*.ts diff=loud\n" });
+	const signed = git(source, ["cat-file", "commit", "HEAD"]).replace("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----\n\n");
+	put(join(root, "signed"), `${signed}\n`);
+	git(source, ["reset", "-q", "--soft", git(source, ["hash-object", "-t", "commit", "-w", join(root, "signed")])]);
 	git(source, ["config", "uploadpack.allowFilter", "true"]);
 	const partial = join(root, "partial/app"), shallow = join(root, "shallow/app");
 	git(root, ["clone", "-q", "--no-checkout", "--filter=blob:none", `file://${source}`, partial]);
-	put(join(root, "bin", "loud"), `#!/bin/sh\ntouch "${marker}"\nexit 1\n`);
-	chmodSync(join(root, "bin", "loud"), 0o755);
-	git(partial, ["config", "remote.origin.uploadpack", join(root, "bin", "loud")]);
+	git(partial, ["config", "remote.origin.uploadpack", loud]);
 	put(join(partial, "src/a.ts"), OLD);
 	assert.deepEqual(judge(session([join(partial, "src/a.ts")])).reasons, ["before-unknown"]);
-	for (const key of ["diff.loud.textconv", "core.fsmonitor"]) git(source, ["config", key, join(root, "bin", "loud")]);
-	assert.deepEqual(judge(session([join(source, "src/a.ts")])).reasons, ["no-landing-found"]);
-	assert.equal(existsSync(marker), false, "a program from the settings ran");
+	for (const [key, value] of [["diff.loud.textconv", loud], ["diff.external", loud], ["core.fsmonitor", loud], ["gpg.program", loud], ["log.showSignature", "true"], ["log.showRoot", "false"], ["diff.orderFile", "none"]]) git(source, ["config", key!, value!]);
+	assert.deepEqual(judge(session([join(source, "src/a.ts")])).marks, ["absent"]);
+	assert.equal(existsSync(ran), false, "a program from the settings ran");
 	git(root, ["clone", "-q", "--depth=1", `file://${source}`, shallow]);
 	assert.deepEqual(judge(session([join(shallow, "src/a.ts")])).reasons, ["before-unknown"]);
+});
+
+test("many edits and many commits are read in one go", () => {
+	const dir = join(root, "large/app"), start = Date.parse(at(0)) / 1000;
+	mkdirSync(dir, { recursive: true });
+	git(dir, ["init", "-qb", "main"]);
+	const steps = Array.from({ length: 5_000 }, (_, i) => `commit refs/heads/main\ncommitter T <t@example.com> ${start + i} +0000\ndata 1\nx\nM 100644 inline src/f${i % 300}.ts\ndata <<END\nversion ${i}\nEND\n`);
+	assert.equal(spawnSync("git", ["-C", dir, "fast-import", "--quiet"], { input: steps.join("\n") }).status, 0);
+	const path = session(Array.from({ length: 300 }, (_, i) => join(dir, `src/f${i}.ts`)), new Date((start + 400) * 1000).toISOString()), began = performance.now();
+	assert.equal(judge(path).marks.filter((mark) => mark === "absent").length, 300);
+	assert.ok(performance.now() - began < 20_000, `${performance.now() - began} ms`);
 });
 
 test("a git that cannot promise to stay offline is refused", () => {
@@ -159,19 +156,26 @@ test("a git that cannot promise to stay offline is refused", () => {
 	assert.match(run.stderr, /knows --no-lazy-fetch/);
 });
 
-test("Projects.place: a removed worktree by its name, tracked files, and folders that are gone", () => {
+test("Projects.placeAll: a removed worktree by its name, tracked files, and folders that are gone", () => {
 	const dir = repo("places/app"), places = new Projects(join(root, "places")), trees = join(root, "places/_worktrees");
-	const place = (file: string) => { const { project, path, doubt } = places.place(file); return [project, path, doubt]; };
+	const place = (file: string) => { const { project, path, doubt } = places.placeAll([file])[0]!; return [project, path, doubt]; };
 	assert.deepEqual(place(`${trees}/app/src/a.ts`), [dir, "src/a.ts", undefined]);
 	for (const name of ["app-fix", "app_fix", "app.fix"]) assert.deepEqual(place(`${trees}/${name}/src/a.ts`), [dir, "src/a.ts", "project-guessed"]);
 	assert.deepEqual(place(`${trees}/application-docs/src/a.ts`), [null, `${trees}/application-docs/src/a.ts`, "place-unknown"]);
 	assert.deepEqual(place(`${dir}/.claude/worktrees/any/src/a.ts`), [dir, "src/a.ts", undefined]);
+	const broken = `${trees}/broken/src/a.ts`;
+	put(join(trees, "broken/.git"), "gitdir: /nowhere\n");
+	mkdirSync(join(trees, "broken/src"));
+	assert.deepEqual(place(broken), [null, broken, "place-unknown"], "git refuses, but it is a project");
+	assert.deepEqual(place(`${dir}/.git/hooks/x`), [null, `${dir}/.git/hooks/x`, undefined]);
 	git(dir, ["worktree", "add", "-q", join(trees, "live"), "-b", "live"]);
 	assert.deepEqual(place(`${trees}/live/src/new/b.ts`), [dir, "src/new/b.ts", undefined]);
 	put(join(dir, ".gitignore"), "logs/\n");
 	commit(dir, 5, { "logs/kept.md": "tracked" });
 	assert.deepEqual(place(`${dir}/logs/kept.md`), [dir, "logs/kept.md", undefined]);
 	assert.deepEqual(place(`${dir}/logs/run.md`), [null, `${dir}/logs/run.md`, undefined]);
+	assert.deepEqual(place(`${dir}/logs/gone/run.md`), [null, `${dir}/logs/gone/run.md`, "place-unknown"]);
+	assert.deepEqual(place(`${trees}/app/logs/run.md`), [null, `${trees}/app/logs/run.md`, undefined]);
 	assert.deepEqual(place(`${root}/notes.md`), [null, `${root}/notes.md`, undefined]);
 	for (const file of [`${root}/gone/notes.md`, `${dir}/src/a\0.ts`, "src/a.ts"]) assert.deepEqual(place(file), [null, file, "place-unknown"]);
 	assert.deepEqual(judge(session([`${root}/gone/notes.md`, `${root}/notes.md`, `${dir}/src/a\0.ts`])).marks, ["unknown", "outside", "unknown"]);
@@ -181,8 +185,8 @@ test("the script runs through a link, and control signs never reach the terminal
 	const dir = repo("signs/app"), link = join(root, "landed-link.ts"), path = session([`${dir}/src/\u001b[31m\u009b\u202e.ts`]);
 	symlinkSync(realpathSync("scripts/landed.ts"), link);
 	const text = script([path], link), json = script([path, "--json"], link);
-	assert.match(text.stdout, /^0 kept, 0 dropped, 1 unknown/);
-	assert.match(text.stdout, /\\u001b\[31m\\u009b\\u202e\.ts \(no-landing-found\)/);
+	assert.match(text.stdout, /^0 kept, 0 undone by the session itself, 1 not on the default branch, 0 unknown\./);
+	assert.match(text.stdout, /\\u001b\[31m\\u009b\\u202e\.ts \(not-on-default-branch\)/);
 	for (const run of [text, json]) assert.doesNotMatch(run.stdout, /[\u001b\u009b\u202e]/);
 	assert.match(JSON.parse(json.stdout).verdicts[0].path, /\u001b\[31m\u009b\u202e/);
 });
