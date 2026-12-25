@@ -1,7 +1,4 @@
-/**
- * The commands this checker knows, as data. These are safe lists: a program, a verb or an option that
- * is not here counts as unknown, and an unknown command may have changed files and may have run the tests.
- */
+/** The commands this checker knows, as data. These are safe lists: a program, a verb or an option that is not here counts as unknown, and an unknown command may have changed files and may have run the tests. */
 export type Lang = "js" | "py" | "rs" | "go" | "swift" | "any";
 
 /** Programs that write nothing whatever their options are. */
