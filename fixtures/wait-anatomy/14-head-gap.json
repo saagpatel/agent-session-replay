@@ -1,0 +1,48 @@
+{
+  "format": "traceglass-wait/0.1",
+  "origin": "synthetic",
+  "trace_id": "wa-14-head-gap",
+  "window_ns": [
+    0,
+    10000000
+  ],
+  "spans": [
+    {
+      "id": "a",
+      "parent_id": null,
+      "name": "a",
+      "category": "execution",
+      "start_ns": 3000000,
+      "end_ns": 10000000
+    }
+  ],
+  "declared_gaps": [],
+  "description": "Window begins before the first span.",
+  "expected": {
+    "critical_path": [
+      {
+        "span_id": null,
+        "bucket": "unattributed",
+        "start_ns": 0,
+        "end_ns": 3000000,
+        "reason": "unexplained"
+      },
+      {
+        "span_id": "a",
+        "bucket": "useful_execution",
+        "start_ns": 3000000,
+        "end_ns": 10000000
+      }
+    ],
+    "totals_ns": {
+      "useful_execution": 7000000,
+      "waiting_tool": 0,
+      "waiting_queue": 0,
+      "waiting_nested": 0,
+      "unattributed": 3000000
+    },
+    "path_span_ids": [
+      "a"
+    ]
+  }
+}
