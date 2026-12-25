@@ -13,7 +13,7 @@ const NOW = { host: "fixture", boot_id: id(2) };
 const lockText = (change: Record<string, unknown> = {}) =>
 	`${JSON.stringify({ pid: 5, startedAt: "2026-01-02T03:04:05.000Z", token: id(3), host: "fixture", boot_id: id(1), ...change })}\n`;
 const OLD = lockText();
-const STAYS = /already owns state path; unless .*, delete .*state\.json\.lock$/;
+const STAYS = /already owns state path.*pause the watchdog's job, make sure no round is running on any machine .*, then delete \S*state\.json\.lock( and \S*state\.json\.lock\.old)?$/;
 
 function folder(t: TestContext) {
 	const root = mkdtempSync(join(tmpdir(), "watchdog-tick-lock-"));
@@ -24,13 +24,13 @@ function folder(t: TestContext) {
 }
 
 /** Runs `act` once, just before the code under test makes the given call. */
-function before(t: TestContext, name: "linkSync" | "unlinkSync", act: () => void): void {
+function before(t: TestContext, name: "linkSync" | "unlinkSync", at: (path: string) => boolean, act: () => void): void {
 	const real = fs[name] as (...args: unknown[]) => void;
 	let done = false;
 	const undo = () => { t.mock.restoreAll(); syncBuiltinESMExports(); };
 	t.after(undo);
 	t.mock.method(fs, name, (...args: unknown[]) => {
-		if (!done) { done = true; act(); }
+		if (!done && at(String(args[0]))) { done = true; act(); }
 		real(...args);
 	});
 	syncBuiltinESMExports();
@@ -85,7 +85,7 @@ test("the slower of two ticks that found the same old lock leaves the faster one
 	writeFileSync(lock, OLD);
 	let release: (() => void) | undefined;
 	// The slow tick has judged the old lock. Before it claims it, the fast one is through.
-	before(t, "linkSync", () => { release = acquireTickLock(state, NOW); });
+	before(t, "linkSync", (path) => path === lock, () => { release = acquireTickLock(state, NOW); });
 	assert.throws(() => acquireTickLock(state, NOW), STAYS);
 	assert.equal(JSON.parse(readFileSync(lock, "utf8")).pid, process.pid);
 	assert.deepEqual(readdirSync(root), ["state.json.lock"]);
@@ -97,7 +97,7 @@ test("while one tick removes an old lock, another one stays out", (t) => {
 	const { state, lock, logged } = folder(t);
 	writeFileSync(lock, OLD);
 	let tried = false;
-	before(t, "unlinkSync", () => {
+	before(t, "unlinkSync", (path) => path === lock, () => {
 		tried = true;
 		assert.throws(() => acquireTickLock(state, NOW), STAYS);
 		assert.equal(readFileSync(lock, "utf8"), OLD);
@@ -117,7 +117,7 @@ test("a tick that enters right after the removal keeps its lock", (t) => {
 		if (path === lock) writeFileSync(lock, lockText({ pid: 6 }), { flag: "wx" });
 	});
 	syncBuiltinESMExports();
-	assert.throws(() => acquireTickLock(state, NOW), /process 6 is a running watchdog/);
+	assert.throws(() => acquireTickLock(state, NOW), /locked by process 6 on "fixture"/);
 	assert.equal(JSON.parse(readFileSync(lock, "utf8")).pid, 6);
 });
 
@@ -125,7 +125,7 @@ test("a file that already has the second name keeps its content", (t) => {
 	const { state, lock } = folder(t);
 	writeFileSync(lock, OLD);
 	writeFileSync(`${lock}.old`, "notes");
-	assert.throws(() => acquireTickLock(state, NOW), STAYS);
+	assert.throws(() => acquireTickLock(state, NOW), /then delete .*state\.json\.lock and .*state\.json\.lock\.old$/);
 	assert.equal(readFileSync(`${lock}.old`, "utf8"), "notes");
 	assert.equal(readFileSync(lock, "utf8"), OLD);
 });
@@ -141,4 +141,49 @@ test("a link or a pipe in the lock's place stops the tick at once and stays", { 
 	assert.equal(spawnSync("mkfifo", [lock]).status, 0);
 	assert.throws(() => acquireTickLock(state, NOW), STAYS);
 	assert.ok(fs.lstatSync(lock).isFIFO());
+});
+
+test("the message names the machine and process a lock records, but not as a proof", (t) => {
+	const { state, lock } = folder(t);
+	for (const [change, words] of [
+		[{ host: "other" }, /, locked by process 5 on "other"\. If this stays:/],
+		[{ host: undefined }, /, locked by process 5\. If this stays:/],
+		[{ host: undefined, pid: undefined }, /state path\. If this stays:/],
+		[{ host: "a\nb" }, /on "a\\nb"\. If/],
+	] as const) {
+		writeFileSync(lock, lockText(change));
+		assert.throws(() => acquireTickLock(state, NOW), (error: Error) => {
+			assert.match(error.message, words);
+			assert.match(error.message, STAYS);
+			return true;
+		});
+	}
+});
+
+for (const [name, at] of [["written", "fsyncSync"], ["published", "linkSync"]] as const) {
+	test(`a kill before the lock is ${name} leaves no lock, and the next tick goes on`, (t) => {
+		const { root, state, lock } = folder(t);
+		const run = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+fs.${at} = () => process.kill(process.pid, "SIGKILL");
+syncBuiltinESMExports();
+const { acquireTickLock } = await import(${JSON.stringify(new URL("./tick-lock.ts", import.meta.url).href)});
+acquireTickLock(process.env.STATE);`], { env: { STATE: state, PATH: process.env.PATH ?? "" }, timeout: 30_000 });
+		assert.equal(run.signal, "SIGKILL");
+		assert.equal(existsSync(lock), false);
+		assert.match(readdirSync(root).join(), /^\.lock-[0-9a-f-]{36}$/);
+		const release = acquireTickLock(state, NOW);
+		assert.equal(JSON.parse(readFileSync(lock, "utf8")).pid, process.pid);
+		release();
+	});
+}
+
+test("a write that fails leaves nothing behind", (t) => {
+	const { root, state } = folder(t);
+	t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+	t.mock.method(fs, "fsyncSync", () => { throw new Error("disk full"); });
+	syncBuiltinESMExports();
+	assert.throws(() => acquireTickLock(state, NOW), /disk full/);
+	assert.deepEqual(readdirSync(root), []);
 });

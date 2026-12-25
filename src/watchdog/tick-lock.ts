@@ -2,7 +2,7 @@ import {
 	closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readBootId } from "./heartbeat.ts";
 
@@ -73,11 +73,39 @@ function removeLockFromBeforeRestart(path: string, now: Boot | null): boolean {
 	return true;
 }
 
-/** Says in one sentence what to do about a lock that stays. */
+/** Says what to do about a lock that stays. A process number alone proves nothing: it may be reused, or another machine's. */
 function lockStays(path: string): Error {
-	const { pid } = fieldsOf(readLock(path));
-	const owner = typeof pid === "number" ? `process ${pid} is a running watchdog` : "a watchdog is running";
-	return new Error(`watchdog tick already owns state path; unless ${owner}, delete ${path}`);
+	const { pid, host } = fieldsOf(readLock(path));
+	const by = (typeof pid === "number" ? ` by process ${pid}` : "") + (typeof host === "string" ? ` on ${JSON.stringify(host)}` : "");
+	const files = lstatSync(`${path}.old`, { throwIfNoEntry: false }) ? `${path} and ${path}.old` : path;
+	return new Error(`watchdog tick already owns state path${by && `, locked${by}`}. If this stays: pause the watchdog's job, `
+		+ `make sure no round is running on any machine that uses this folder, then delete ${files}`);
+}
+
+/**
+ * Creates the lock with its whole content in one step, or returns false when there is one. A
+ * crash before that leaves only a draft, which blocks nobody.
+ */
+function publishLock(path: string, contents: string, token: string): boolean {
+	const draft = join(dirname(path), `.lock-${token}`);
+	const file = openSync(draft, "wx", 0o600); // from here on the draft is ours to remove
+	try {
+		try {
+			writeFileSync(file, contents, "utf8");
+			fsyncSync(file);
+		} finally {
+			closeSync(file);
+		}
+		try {
+			linkSync(draft, path);
+			return true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+			throw error;
+		}
+	} finally {
+		try { unlinkSync(draft); } catch { /* blocks nobody */ }
+	}
 }
 
 /**
@@ -90,34 +118,8 @@ export function acquireTickLock(statePath: string, now: Boot | null = currentBoo
 	mkdirSync(dirname(lockPath), { recursive: true });
 	const token = randomUUID();
 	const contents = `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), token, ...now })}\n`;
-	const open = (): number | undefined => {
-		try {
-			return openSync(lockPath, "wx", 0o600);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "EEXIST") return undefined;
-			throw error;
-		}
-	};
-	const fd = open() ?? (removeLockFromBeforeRestart(lockPath, now) ? open() : undefined);
-	if (fd === undefined) throw lockStays(lockPath);
-	let createdIdentity: ReturnType<typeof fstatSync> | undefined;
-	try {
-		createdIdentity = fstatSync(fd);
-		writeFileSync(fd, contents, "utf8");
-		fsyncSync(fd); // a power cut must not leave an empty lock, which says nothing about its owner
-		closeSync(fd);
-	} catch (error) {
-		try { closeSync(fd); } catch { /* already closed or descriptor state unknown */ }
-		if (createdIdentity) {
-			try {
-				const current = lstatSync(lockPath);
-				if (current.dev === createdIdentity.dev && current.ino === createdIdentity.ino) {
-					unlinkSync(lockPath);
-				}
-			} catch { /* preserve the original failure; an unknown lock stays fail-closed */ }
-		}
-		throw error;
-	}
+	const publish = (): boolean => publishLock(lockPath, contents, token);
+	if (!publish() && !(removeLockFromBeforeRestart(lockPath, now) && publish())) throw lockStays(lockPath);
 	return () => {
 		// Do not unlink a path whose ownership changed while this tick ran.
 		let current: string;
