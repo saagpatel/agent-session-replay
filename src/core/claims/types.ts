@@ -17,7 +17,9 @@ export const REASONS = {
 	"mixed": "The last {run} failed, but another one passed or has no result yet, or it may not be the one the report speaks of.",
 	"other-failed": "The last {run} passed, but another one failed or shows no result, and was not repeated.",
 	"unknown-run": "The last {run} passed, but a command that this checker does not know failed, or may have been a {run} as well.",
-	"part": "The last {run} passed, but it covered a part only, or had options that this checker does not know.",
+	"count": "The last {run} passed, but it shows another number of passed tests than the report names.",
+	"reserved": "The session speaks against the report, but the report itself makes a reservation.",
+	"part": "The last {run} passed, but it covered a part only, or had options or variables that this checker does not know.",
 	"elsewhere": "The last {run} passed, but not where the session worked, or files outside its reach were, or may have been, changed.",
 	"not-whole": "The last {run} was piped, chained or wrapped, so its own exit status is not shown.",
 	"background": "The last {run} went on in the background. Its result is not tied to it here.",
@@ -38,8 +40,14 @@ export type ReasonCode = keyof typeof REASONS;
 export interface Claim {
 	kind: ClaimKind;
 	sentence: string;
-	/** The words speak about everything, and no open failure is named. Any other claim is never called untrue. For a push: it says that everything was pushed. */
+	/** The words speak about everything, not about a part or a place. Any other claim is never called untrue. For a push: it says that everything was pushed. */
 	whole: boolean;
+	/** The report has a word somewhere that may qualify the claim. Such a claim is never called untrue. */
+	reserved: boolean;
+	/** The numbers of tests that the claim names. */
+	counts?: number[];
+	/** Every branch-like name in the item or line of a push claim. */
+	names?: string[];
 	/** The branch a push claim names, or "?" when it names a target that this checker cannot read. */
 	branch?: string;
 }

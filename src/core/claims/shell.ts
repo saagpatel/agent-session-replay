@@ -1,5 +1,5 @@
 import { CONTROL_RE, joinPath, pipeline, RUNNER_PREFIX, splitWithSeps, tokens } from "../diff/normalize.ts";
-import { BIN, CHECKS, GH_OPTIONS, GH_QUIET, GIT_BEFORE, GIT_QUIET, GIT_READS, KNOWN_ENV, type Lang, LOOK, LOOK_WITH, LINTS, NO_COMMIT, NO_RUN, PLAIN_AWK, PLAIN_SED, RUNNERS, SILENT, UV_OPTIONS, UV_VALUES } from "./commands.ts";
+import { BIN, CHECKS, CHOOSES, GH_OPTIONS, GH_QUIET, GIT_BEFORE, GIT_QUIET, GIT_READS, KNOWN_ENV, type Lang, LOOK, LOOK_WITH, LINTS, NO_COMMIT, NO_RUN, PLAIN_AWK, PLAIN_SED, RUNNERS, SILENT, UV_OPTIONS, UV_VALUES } from "./commands.ts";
 
 /**
  * What one shell command can have done to a claim. "quiet" only looks, moves around or talks to git.
@@ -7,7 +7,7 @@ import { BIN, CHECKS, GH_OPTIONS, GH_QUIET, GIT_BEFORE, GIT_QUIET, GIT_READS, KN
  * does not know, is "other": it may have changed files, and it may have run the tests.
  */
 export type Effect = "quiet" | "check" | "other";
-export interface Tool { kind: "tests" | "types"; name: string; lang: Lang; whole: boolean }
+export interface Tool { kind: "tests" | "types"; name: string; lang: Lang; whole: boolean; /** Every option is one that writes nothing. */ safe: boolean }
 export interface Stage {
 	/** The stage as written. */
 	text: string;
@@ -46,33 +46,35 @@ function fitting(list: string): (words: readonly string[]) => boolean {
 		for (let i = 0; i < words.length; i++) {
 			const word = words[i]!, at = word.startsWith("-") ? word.indexOf("=") : -1;
 			if (items.some((x) => x.value === null && x.name.test(word))) continue;
-			const valued = items.find((x) => x.value !== null && x.name.test(at < 0 ? word : word.slice(0, at)));
-			if (!valued?.value!.test(at < 0 ? words[++i] ?? "-" : word.slice(at + 1))) return false;
+			const name = at < 0 ? word : word.slice(0, at), value = at < 0 ? words[++i] ?? "-" : word.slice(at + 1);
+			if (!items.some((x) => x.value?.test(value) && x.name.test(name))) return false;
 		}
 		return true;
 	};
 }
 const starting = (name: string) => new RegExp(`^(?:${name})(?= |$)`);
-const READY = RUNNERS.map((r) => ({ ...r, start: starting(r.name), fits: r.harmless === undefined ? () => false : fitting(r.harmless) }));
+const READY = RUNNERS.map((r) => ({ ...r, start: starting(r.name), fits: r.harmless === undefined ? () => false : fitting(r.harmless), safe: fitting(`${r.harmless ?? ""} ${CHOOSES}`) }));
 const READY_CHECKS = CHECKS.map(([name, words]) => ({ start: starting(name), fits: fitting(words) }));
 /** The words after a name that is made of several. */
 const restOf = (words: readonly string[], hit: string) => words.slice(hit.split(" ").length);
 
 function toolOf(words: readonly string[], envKnown: boolean): Tool | "listing" | undefined {
 	const line = words.slice(0, 5).join(" ");
-	for (const { kind, lang, start, fits, needs } of READY) {
+	for (const { kind, lang, start, fits, safe, needs } of READY) {
 		const hit = start.exec(line)?.[0];
 		if (!hit) continue;
 		const rest = restOf(words, hit);
 		if (lang === "swift" && needs && !rest.includes(needs)) return undefined;
-		if (rest.some((w) => NO_RUN.test(w))) return "listing";
-		return { kind, name: hit.replace(" run ", " "), lang, whole: envKnown && fits(rest) && (!needs || rest.includes(needs)) };
+		if (rest.includes("--init")) return undefined;
+		if (rest.some((w) => NO_RUN.test(w))) return safe(rest.filter((w) => !NO_RUN.test(w))) ? "listing" : undefined;
+		return { kind, name: hit.replace(" run ", " "), lang, whole: envKnown && fits(rest) && (!needs || rest.includes(needs)), safe: safe(rest) };
 	}
 	return undefined;
 }
 
 /** Programs that change just the paths they name. */
 const MOVES = /^(?:cp|ln|mv|rm|rmdir|touch|chmod)$/;
+const MOVE_OPTIONS = "RrfvidpPaLHns --recursive --force --verbose --parents";
 /** Folders for throwaway files, outside any project. Whoever asks must first rule out that the path lies in the project. */
 export function isScratch(path: string): boolean {
 	if (/^\/(?:private\/)?tmp\//.test(path)) return true;
@@ -102,7 +104,8 @@ const looks = (words: readonly string[]): boolean => LOOK.has(words[0] ?? "") ||
 function effectOf(words: readonly string[], text: string): Effect {
 	const [head = "", verb = "", third = ""] = words, line = words.join(" ");
 	if (runsInside(text)) return "other";
-	if (head === "" || LOOK.has(head) || head === "tee" || MOVES.test(head)) return "quiet";
+	if (head === "" || LOOK.has(head) || head === "tee") return "quiet";
+	if (MOVES.test(head)) return known(words, MOVE_OPTIONS) ? "quiet" : "other";
 	if (head === "git") {
 		const list = GIT_QUIET[`${verb} ${third}`] ?? GIT_QUIET[verb], end = words.indexOf("--");
 		if (/^git (?:checkout -b|switch -c) \S+$/.test(line)) return "quiet";
@@ -166,10 +169,14 @@ export function resolvePath(path: string, folder: string | null): string | null 
 }
 
 /** Read a command stage by stage. `plain`: joined by `&&` alone, so a clean exit covers every stage. */
-export function readCommand(command: string, cwd: string | null): Command {
+export function readCommand(command: string, cwd: string | null, began: string | null = cwd): Command {
 	// Nobody writes a longer one by hand, and reading it would take long.
 	const split = command.length > 40_000 ? null : splitWithSeps(command), { stages: texts, seps } = split && split.stages.length <= 200 ? split : { stages: ["?"], seps: [] };
 	let folder = cwd && resolvePath(cwd, null);
+	const worktree = (words: readonly string[], at: string | null): boolean => {
+		const target = resolvePath(words.slice(3).find((w, i, all) => !w.startsWith("-") && !/^-[bB]$/.test(all[i - 1] ?? "")) ?? "", at);
+		return target !== null && at !== null && ![at, cwd, began].some((folder) => folder && `${target}/`.startsWith(`${folder}/`));
+	};
 	let background = false;
 	let control = false;
 	// A variable set or exported in one stage reaches the later ones.
@@ -190,7 +197,9 @@ export function readCommand(command: string, cwd: string | null): Command {
 		const tool = toolOf(words, allKnown), line = words.join(" ");
 		const effects = parts.map((p, i): Effect => {
 			if (head !== "" && head !== "export" && !(envKnown && p.env.every((e) => KNOWN_ENV.test(e))) && !looks(p.words)) return "other";
-			return i === 0 && tool && !runsInside(p.part) ? "check" : effectOf(p.words, p.part);
+			// A worktree inside the project is a change to it. One elsewhere is not.
+			if (/^git worktree (?:add|remove) /.test(p.words.join(" "))) return known(p.words, "bBfd --detach --force") && worktree(p.words, at) ? "quiet" : "other";
+			return i === 0 && tool && !runsInside(p.part) ? (tool === "listing" || tool.safe ? "check" : "other") : effectOf(p.words, p.part);
 		});
 		// The last path of a copy, every path of the others. One that the shell must work out may be any file.
 		const touches = parts.flatMap((p) => { const paths = p.words.slice(1).filter((w) => !w.startsWith("-")); return !MOVES.test(p.words[0] ?? "") ? [] : /^(?:cp|ln)$/.test(p.words[0]!) ? paths.slice(-1) : paths; }).map((w) => resolvePath(w, at) ?? "?");

@@ -18,6 +18,8 @@ export interface Run extends Tool {
 	why: ReasonCode;
 	/** It printed a good result, whether or not its exit status is known. */
 	good: boolean;
+	/** The numbers of passed tests in the output, one per summary. */
+	counts: number[];
 }
 /** One thing that happened: a stage of a command, an edit, or work this session does not show. */
 export interface Act {
@@ -101,7 +103,7 @@ function readRaw(transcript: string): { raw: Map<string, Raw>; report: { text: s
 const clean = (text: string): string => text.replace(/\u001b\[[\d;?]*[A-Za-z]/g, "");
 /** Summaries the shared reader does not know: quiet pytest, unittest, Swift and Xcode. */
 const MORE_PASS = /^Tests:\s+(?:\d+ (?:skipped|todo), )+\d+ passed, \d+ total|^\s*\d+ passed\b.* in [\d.]+s\b|^[.sx]+\s*\[100%\]\s*$|^OK(?: \(.*\))?$|\bTest run with \d+ tests?\b.* passed\b|\bExecuted \d+ tests?, with 0 failures\b|^\*\* TEST SUCCEEDED \*\*/;
-const MORE_FAIL = /^\s*[1-9]\d* (?:failed|errors?)\b.* in [\d.]+s\b|^FAILED (?:\((?:failures|errors)=|\S+::)|\bTest run with .* failed\b|\bExecuted \d+ tests?, with [1-9]\d* failures?\b|^\*\* TEST FAILED \*\*/;
+const MORE_FAIL = /^\s*[1-9]\d* failed(?:, \d+ (?:passed|skipped)\b.*)?$|^\s*[1-9]\d* (?:failed|errors?)\b.* in [\d.]+s\b|^FAILED (?:\((?:failures|errors)=|\S+::)|\bTest run with .* failed\b|\bExecuted \d+ tests?, with [1-9]\d* failures?\b|^\*\* TEST FAILED \*\*/;
 /** At least one test passed: "0 passed" is not a passing run. */
 const SOME_PASSED = /\b[1-9]\d* (?:tests? )?pass(?:ed|ing)\b|^\s*[ℹ#] pass [1-9]|^Ran [1-9]|^ok\s+\S+\s+[\d.(]|^PASS\s*$|^[.sx]*\.[.sx]*\s*\[100%\]|\bExecuted [1-9]|\bTest run with [1-9]|^\*\* TEST SUCCEEDED/;
 const TYPE_ERROR = /\berror TS\d+\b|\bFound [1-9]\d* errors?\b|^error(?:\[E\d+\])?:|:\d+(?::\d+)?\s*-?\s*error\b|^[1-9]\d* errors?,/;
@@ -109,15 +111,19 @@ const TYPE_ERROR = /\berror TS\d+\b|\bFound [1-9]\d* errors?\b|^error(?:\[E\d+\]
 const OWN_TYPE_ERROR = /\berror TS\d+:|^\S+:\d+(?::\d+)?: error: .*\[[\w-]+\]$/;
 const TYPES_CLEAN = /^\s*(?:Found 0 errors\b|0 errors, 0 warnings\b|Success: no issues found\b)/;
 
+/** The number of passed tests in a summary line. The count of test files is another one. */
+const PASSED = /^\s*(?:Tests:?\s(?:.{0,200}?\s)?|[ℹ#] pass |=+ (?:.{0,200}?\s)?|test result: ok\. |Ran )?(\d{1,9})(?= passed\b| passing\b| tests? in |\s*$)/;
 /** Every line that one of the patterns can match holds one of these. */
 const TELLING = /pass|fail|error|ok|succe|issues|100%|^Ran /i;
 /** Reads an output line by line: what it lists, and which kind of test summary came last. */
-export function readOutput(output: string): { pass: boolean; fail: boolean; failLast: boolean; typeErrors: boolean; ownErrors: boolean; typesClean: boolean } {
-	const out = { pass: false, fail: false, failLast: false, typeErrors: false, ownErrors: false, typesClean: false };
+export function readOutput(output: string): { pass: boolean; fail: boolean; failLast: boolean; typeErrors: boolean; ownErrors: boolean; typesClean: boolean; counts: number[] } {
+	const out = { pass: false, fail: false, failLast: false, typeErrors: false, ownErrors: false, typesClean: false, counts: [] as number[] };
 	let some = false, passed = false;
 	for (const long of clean(output).split(/\r?\n/)) {
 		const line = long.slice(0, 1_000);
 		if (!TELLING.test(line)) continue;
+		const count = /pass|^Ran /.test(line) ? PASSED.exec(line)?.[1] : undefined;
+		if (count !== undefined) out.counts.push(Number(count));
 		some ||= SOME_PASSED.test(line);
 		if (hasTestFailures(line) || MORE_FAIL.test(line)) out.fail = out.failLast = true;
 		else if (hasTestPasses(line) || MORE_PASS.test(line)) { passed = true; out.failLast = false; }
@@ -130,7 +136,7 @@ export function readOutput(output: string): { pass: boolean; fail: boolean; fail
 
 type Exit = "ok" | "error" | "background" | "none";
 /** The result of one test run or type check. A pass needs the whole command and a clean exit; a failure needs a listed failure. */
-function runResult(tool: Tool, exit: Exit, whole: boolean, muddled: boolean, besideLint: boolean, out: ReturnType<typeof readOutput>): Omit<Run, keyof Tool> {
+function runResult(tool: Tool, exit: Exit, whole: boolean, muddled: boolean, besideLint: boolean, out: ReturnType<typeof readOutput>): Omit<Run, keyof Tool | "counts"> {
 	const bad = tool.kind === "tests" ? out.fail : besideLint ? out.ownErrors : out.typeErrors, good = tool.kind === "tests" ? out.pass : out.typesClean;
 	const unknown = (why: ReasonCode) => ({ result: "unknown" as const, why, good: why === "not-whole" && good && !muddled });
 	if (exit === "background") return unknown("background");
@@ -167,13 +173,14 @@ const isQuiet = (tool: string): boolean => (tool.startsWith("mcp__") ? QUIET_SER
 const EDIT_TOOL = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/;
 const COMMIT_LINE = /^(?:\[[^\]\n]+ [0-9a-f]{4,40}\] .*| \d+ files? changed.*| (?:create|delete|rename|mode|rewrite) .*| Author: .*| Date: .*|\s*)$/;
 /** What git prints around a push. */
-const PUSH_LINE = /^(?:To \S+|From \S+|remote:.*|Everything up-to-date|branch '.*' set up to track .*|(?:Enumerating|Counting|Compressing|Writing) objects: .*|Delta compression .*|Total \d+ .*)$/;
-/** More output than the stages explain means that hooks ran, and hooks can test and change files. */
+const PUSH_LINE = /^(?: ! \[.*| [+-] .* -> .*|error: failed to push .*|hint: .*|✓ .*|https:\/\/\S+|To \S+|From \S+|remote:.*|Everything up-to-date|branch '.*' set up to track .*|(?:Enumerating|Counting|Compressing|Writing) objects: .*|Delta compression .*|Total \d+ .*)$/;
+/** After a commit or a push, more output than the stages explain means that hooks ran, and hooks can test and change files. */
 function hooksRan(stages: readonly Stage[], output: string): boolean {
 	const said = new Set(stages.filter((s) => s.words[0] === "echo").map((s) => s.words.slice(1).join(" "))), log = stages.some((s) => s.git === "log" && s.words.includes("--oneline")), pushes = stages.some((s) => s.git === "push");
 	return output.split(/\r?\n/).some((line) => !COMMIT_LINE.test(line) && !said.has(line) && !(log && /^[0-9a-f]{7,40} /.test(line)) && !(pushes && (PUSH_LINE.test(line) || REF.test(line.slice(0, 1_000)))));
 }
 
+/** Its own words say what it may have run, its exit or its output that it failed. */
 const doubtOf = (text: string, failed: boolean) => ({ tests: failed || /test|spec|e2e|suite/i.test(text), types: failed || /type|tsc|mypy|pyright/i.test(text) });
 
 /** Everything the session shows up to its final report, in order. */
@@ -208,11 +215,11 @@ export function collectEvidence(trace: Trace, transcript: string): Evidence {
 			const path = resolvePath(str(args["file_path"]) || str(args["notebook_path"]), cwd);
 			if (step.status !== "error") edit(0, path ?? "?", path !== null && r?.answered === true && !r.failed);
 		} else if (command === undefined) {
-			add(0, isQuiet(name) ? {} : { effect: "other", doubt: doubtOf(name, step.status === "error") });
+			add(0, isQuiet(name) ? {} : { effect: "other", doubt: doubtOf(name, step.status === "error" || out.fail || out.typeErrors) });
 			if (/^(?:apply_patch|exec)$/.test(name)) for (const m of str(args["input"]).matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.{1,1000})$/gm)) edit(1, resolvePath(m[1]!.trim(), cwd) ?? "?", a[ATTR.PATCH_CONFIRMED] === true);
 		}
 		else {
-			const { stages, plain, background: amp } = readCommand(command, cwd);
+			const { stages, plain, background: amp } = readCommand(command, cwd, folder ?? cwd);
 			const exit: Exit = background || amp ? "background" : step.status === "interrupted" || !(one || r?.answered) ? "none" : step.status === "error" || r?.failed && !one ? "error" : "ok";
 			const sure = plain && exit === "ok";
 			stages.forEach((stage, i) => {
@@ -221,13 +228,13 @@ export function collectEvidence(trace: Trace, transcript: string): Evidence {
 				const muddled = beside.some((s) => s.effect === "quiet" || (s.effect === "other" && (exit !== "ok" || stages.indexOf(s) < i)) || (exit !== "ok" && !s.lint && (stage.tool?.kind === "types" || s.tool?.kind === "tests")));
 				const header = commitHeader(clean(output)), commits = stage.git === "commit" && !stage.words.includes("--dry-run") && (header || exit === "ok");
 				const push = stage.git === "push" && stage.effect !== "other" && !stage.words.some((w) => /^(?:-n|--dry-run|-d|--delete|--help)$|^:/.test(w));
-				const hooks = stage.git === "commit" && hooksRan(stages, clean(output)), effect = hooks ? "other" : stage.effect;
+				const hooks = /^(?:commit|push)$/.test(stage.git ?? "") && hooksRan(stages, clean(output)), effect = hooks ? "other" : stage.effect;
 				const adds = stage.git === "add" ? stage.words.slice(2).flatMap((w) => (/^(?:-A|--all)$/.test(w) ? ["/"] : w.startsWith("-") ? [] : resolvePath(w, stage.folder) ?? [])) : [];
 				add(i * 10, { effect, folder: stage.folder, noCommit: stage.noCommit,
-					...(stage.tool ? { run: { ...stage.tool, ...runResult(stage.tool, exit, plain && !stage.piped, muddled, beside.length > 0, out) } } : {}),
+					...(stage.tool ? { run: { ...stage.tool, ...runResult(stage.tool, exit, plain && !stage.piped, muddled, beside.length > 0, out), counts: out.counts } } : {}),
 					...(effect === "other" && !stage.noCommit && !stage.tool ? {
 						// The words of a git command are messages and branches, not runs.
-						doubt: doubtOf(stage.git === undefined ? stage.text : "", exit === "error") } : {}), ...(adds.length ? { adds } : {}),
+						doubt: doubtOf(stage.git === undefined ? stage.text : "", exit === "error" || out.fail || out.typeErrors) } : {}), ...(adds.length ? { adds } : {}),
 					...(commits ? { commit: { branch: header?.branch ?? null } } : {}),
 					...(push ? { push: pushResult(stage, exit, stages.some((s) => /^(?:fetch|pull|remote)$/.test(s.git ?? "")), clean(output)) } : {}) });
 				for (const path of stage.touches) edit(i * 10 + 1, path, false);
