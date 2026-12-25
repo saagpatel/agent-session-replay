@@ -23,6 +23,24 @@ assert.match(start, /Drop a session folder \/ \.jsonl files/);
 assert.match(start, /Compare two runs of the same task/);
 assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 
+// ---- Restarts ---------------------------------------------------------------
+
+{
+	const { RestartLamps } = await import("../src/ui/components/RestartLamps.tsx");
+	const { parseRestartReport } = await import("../src/core/restarts/sank.ts");
+	const tries = (colors: string) => [...colors].map((c, i) => ({ passed: c === "G", seconds: 9, turns: 3, cost_usd: 0.04, trouble: null, kept: c === "G" ? `sank/demo/${colors}-${i}` : null }));
+	const file = JSON.stringify({ format: "sank/1", session: "demo", project: "app", model: "model-x", made_at: "2026-12-25T00:00:00Z", verdict: "Step 4 sank it (Bash).",
+		lamps: [{ step: 3, tool: "Write", tries: tries("GGG") }, { step: 4, tool: "Bash", tries: tries("GRR") }] });
+	const merged = await combine([dropped("app.sank.json", "app.sank.json", file)]);
+	assert.equal(merged?.text, file, "the drop zone passes a result file on as it is");
+	const html = renderToStaticMarkup(<RestartLamps report={parseRestartReport(merged.text)} />);
+	assert.match(html, /Step 4 sank it \(Bash\)\./);
+	assert.match(html, /lamp--green"><span class="lamp__light" aria-hidden="true">✓/);
+	assert.match(html, /lamp--red lamp--edge"><span class="lamp__light" aria-hidden="true">✗/);
+	assert.match(html, /3 of 3 passed/);
+	assert.match(html, /1 of 3 passed/);
+}
+
 // ---- Which edits landed ---------------------------------------------------
 
 {

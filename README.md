@@ -28,6 +28,7 @@ Run `pnpm check` before changing parser or detector behavior. Use the desktop re
 
 - Drop a Claude Code or Codex transcript to inspect a proportional timeline, findings, tool calls, and session integrity.
 - See where the hours went: every opened session shows one strip and one sentence, for example "Longest block: waiting on you, 41 min" (see below).
+- Drop a restart report from sank (`.sank.json`) to see one lamp for each step a failed run was restarted from. Where green turns red is the step that sank it.
 - Compare two runs of the same task with Run Diff, for example one by Claude Code and one by Codex (see below).
 
 ## Where the time went
