@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -84,6 +84,9 @@ test("stale sidechains do not inflate an active session's bounded scan", () => {
 		["agent-current.jsonl"],
 	);
 	assert.ok(session.sizeBytes < 1_000_000);
+	assert.equal(session.olderSidechains, true);
+	const all = scanClaudeProjects(claude, Date.now() - 2 * 60 * 60 * 1000).sessions[0]!;
+	assert.deepEqual([all.subagentPaths.length, all.olderSidechains], [2, undefined]);
 });
 
 test("finds codex rollouts nested in date directories", () => {
@@ -101,7 +104,7 @@ test("finds codex rollouts nested in date directories", () => {
 });
 
 test("missing roots scan to empty instead of throwing", () => {
-	assert.deepEqual(scanSessions("/nonexistent-a", "/nonexistent-b", 0), { sessions: [], diagnostics: [] });
+	assert.deepEqual(scanSessions("/nonexistent-a", "/nonexistent-b", 0), { sessions: [], diagnostics: [], missingRoots: ["/nonexistent-a", "/nonexistent-b"] });
 });
 
 test("permission and I/O discovery errors are returned as diagnostics", () => {
@@ -114,4 +117,26 @@ test("permission and I/O discovery errors are returned as diagnostics", () => {
 	assert.deepEqual(result.diagnostics.map(({ operation, code }) => [operation, code]), [
 		["readdir", "EACCES"], ["readdir", "EACCES"],
 	]);
+});
+
+test("a missing root is named by the listing of the scan itself, also when it is back a moment later", () => {
+	const { claude, codex } = roots();
+	assert.equal(scanSessions(claude, codex, 0).missingRoots, undefined, "empty folders are fine");
+	for (const [root, code] of [[claude, "ENOENT"], [codex, "ENOENT"], [codex, "ENOTDIR"]] as const) {
+		const readdirSync = ((path: string, options?: object) => {
+			if (path === root) throw Object.assign(new Error("fixture"), { code });
+			return fs.readdirSync(path, options);
+		}) as typeof fs.readdirSync;
+		const found = scanSessions(claude, codex, 0, { readdirSync, statSync: fs.statSync });
+		assert.deepEqual(found.missingRoots, [root]);
+		assert.deepEqual(found.diagnostics, [], "still no reason for a partial result");
+	}
+	assert.deepEqual(scanSessions(`${claude}-no`, `${codex}-no`, 0).missingRoots, [`${claude}-no`, `${codex}-no`]);
+});
+
+test("a folder that is missing below a root is not a missing root", () => {
+	const { claude, codex } = roots();
+	mkdirSync(join(claude, "-p"));
+	writeAged(join(claude, "-p", "s.jsonl"), 0); // has no subagents folder
+	assert.equal(scanSessions(claude, codex, 0).missingRoots, undefined);
 });

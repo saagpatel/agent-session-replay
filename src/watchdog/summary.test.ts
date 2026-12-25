@@ -136,6 +136,16 @@ test("an alert that failed to the end goes into the summary as undelivered, one 
 	}
 });
 
+test("an alert given up after its session left the scan goes into the summary too", async (t) => {
+	const { session, answers, summaries, config, logged } = fixture(t);
+	writeFileSync(session, loop());
+	utimesSync(session, at(12) / 1000, at(12) / 1000);
+	answers("no such state", "accepted_by_os");
+	for (let minutes = 1; minutes < 14 * 60; minutes += 15) await tick({ ...config, windowMinutes: 30 }, at(12, minutes));
+	assert.ok(logged.some((line) => line.includes("the adapter gave no usable answer")));
+	assert.deepEqual(summaries().map(({ context }) => context), [{ kinds: [{ kind: "grind_loop", count: 1 }], undelivered: 1, dropped: 0 }]);
+});
+
 test("a summary with an unknown answer is offered once more and never a third time", async (t) => {
 	const { session, answers, summaries, held, run, store, logged } = fixture(t);
 	writeFileSync(session, loop());
