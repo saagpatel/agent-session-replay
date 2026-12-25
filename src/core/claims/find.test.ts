@@ -49,10 +49,21 @@ test("every branch-like name beside a push claim, and every number of tests", ()
 	assert.deepEqual(["All 142 tests pass.", "1,019 tests passed.", "142/142 tests pass.", "`pnpm test`: 142 passed", "All tests pass."].map((text) => findClaims(text)[0]?.counts), [[142], [1019], [142], [142], undefined]);
 });
 
+test("every runner that a claim names, and \"?\" for a language, a suite or a place", () => {
+	const about = (text: string) => { const c = findClaims(text)[0]; return c ? c.about ?? [] : null; };
+	for (const text of ["All tests pass.", "The test suite is green (exit 0).", "All tests pass, lint is clean.", "5/5 tests pass.", "Types are clean, and I pushed to main.", "mypy is clean; all tests pass."]) assert.deepEqual(about(text), [], text);
+	for (const [text, want] of [["`pytest` passes.", "pytest"], ["`python -m pytest -q` passes.", "pytest"], ["pytest passes.", "pytest"], ["`cargo test` passes.", "cargo test"], ["`pytest` and `pnpm test` pass.", "pytest,pnpm test"], ["`npm run test` passes.", "npm test"], ["`mypy` is clean.", "mypy"], ["`pnpm tsc --noEmit` is clean.", "tsc"], ["All tests pass (vitest, pytest).", "vitest,pytest"], ["I ran vitest. All tests pass.", "vitest"],
+		["## Vitest\nAll tests pass.", "vitest"], ["The Python tests pass.", "?"], ["The e2e tests pass.", "?"], ["Tests pass on main.", "?"], ["main: all tests pass.", "?"], ["src/ui: all tests pass.", "?"], ["All tests pass, parser included.", "?"], ["All tests pass (e2e).", "?"], ["## Python\nAll tests pass.", "?"], ["All tests in `src/ui` pass.", "?"], ["`main`: all tests pass.", "?"], ["Playwright and all tests pass.", "?"], ["`cd sub && pytest` passes.", "?"], ["No typescript errors.", "?"], ["1234abc: all tests pass.", "?"]] as const) assert.equal(about(text)?.join(), want, text);
+});
+
+test("a push claim about the branch as it is", () => {
+	const bare = (text: string) => findClaims(text)[0]?.bare;
+	for (const text of ["Pushed.", "I pushed the branch.", "Everything is committed and pushed.", "Committed and pushed to `main`."]) assert.equal(bare(text), true, text);
+	for (const text of ["Pushed the fix.", "The fix is pushed.", "Pushed 3 commits.", "Pushed. Committed the changelog.", "Pushed.\n\n- 1234abc docs", "Pushed the branch and opened a PR."]) assert.equal(bare(text), false, text);
+});
+
 test("the branch that a push claim names", () => {
-	assert.equal(findClaims("Pushed to `main`.")[0]?.branch, "main");
-	assert.equal(findClaims("I pushed the fix to origin/feat/a-b.")[0]?.branch, "feat/a-b");
-	for (const [text, want] of [["Pushed to origin main.", "main"], ["Pushed to the main branch.", "main"], ["Pushed to branch release-2.", "release-2"], ["Pushed to origin/main.", "main"], ["Pushed `feat/x` to origin.", "feat/x"], ["Pushed main.", "main"], ["I committed the fix and pushed main.", "main"], ["Pushed the release-2 branch.", "release-2"], ["Branch `feat/y` is pushed.", "feat/y"], ["main is pushed.", "main"], ["The release-2 branch is pushed.", "?"], ["Pushed parser.", "?"], ["feat/a and feat/b are pushed.", "?"], ["Pushed feat/x to main.", "main"],
+	for (const [text, want] of [["Pushed to `main`.", "main"], ["I pushed the fix to origin/feat/a-b.", "feat/a-b"], ["Pushed to origin main.", "main"], ["Pushed to the main branch.", "main"], ["Pushed to branch release-2.", "release-2"], ["Pushed to origin/main.", "main"], ["Pushed `feat/x` to origin.", "feat/x"], ["Pushed main.", "main"], ["I committed the fix and pushed main.", "main"], ["Pushed the release-2 branch.", "release-2"], ["Branch `feat/y` is pushed.", "feat/y"], ["main is pushed.", "main"], ["The release-2 branch is pushed.", "?"], ["Pushed parser.", "?"], ["feat/a and feat/b are pushed.", "?"], ["Pushed feat/x to main.", "main"],
 		["The branch is pushed.", undefined], ["I pushed the fix for the parser.", undefined], ["I fixed `src/a.ts` and pushed.", undefined], ["Committed and pushed.", undefined], ["Pushed 3 commits.", undefined], ["Pushed to `prod`.", "prod"], ["I pushed the branch to origin.", undefined],
 		["Pushed to https://example.test/o/r.", undefined], ["Pushed to GitHub.", undefined], ["Pushed to #12.", undefined], ["Pushed to my second fork there.", "?"], ["Pushed to feat/x and main.", "?"]] as const) assert.equal(findClaims(text)[0]?.branch, want, text);
 	assert.deepEqual(["Pushed everything.", "All changes pushed.", "Everything is committed and pushed.", "Pushed."].map((text) => findClaims(text)[0]?.whole), [true, true, true, false]);
@@ -60,7 +71,7 @@ test("the branch that a push claim names", () => {
 
 test("long odd text is read in little time", () => {
 	const n = 60_000;
-	for (const text of [" ".repeat(n), "tests ".repeat(n), "`".repeat(n), '"'.repeat(n), "all ".repeat(n) + "x", "pushed to ".repeat(n), "1".repeat(n), "a/".repeat(n), "pushed to " + "a-".repeat(n), "fail known ".repeat(n), "no ".repeat(n), "```x".repeat(n), "I fixed " + "a ".repeat(n), "I fixed a and ".repeat(n), "`tsc " + "-a ".repeat(n), "tests pass" + " and".repeat(n), "tests pass " + "now ".repeat(n), "branch is ".repeat(n) + "pushed", "pushed " + "a.".repeat(n), "pushed branch".repeat(n), "pushed " + "1-".repeat(n), "9,".repeat(n) + "tests pass", "the ".repeat(n) + "pushed", "pushed " + "the ".repeat(n)]) {
+	for (const text of [" ".repeat(n), "tests ".repeat(n), "`".repeat(n), '"'.repeat(n), "all ".repeat(n) + "x", "pushed to ".repeat(n), "1".repeat(n), "a/".repeat(n), "pushed to " + "a-".repeat(n), "fail known ".repeat(n), "no ".repeat(n), "```x".repeat(n), "I fixed " + "a ".repeat(n), "`pytest` ".repeat(n) + "pass", "0".repeat(n) + " pushed", "tests pass, " + "a/".repeat(n), "I fixed a and ".repeat(n), "`tsc " + "-a ".repeat(n), "tests pass" + " and".repeat(n), "tests pass " + "now ".repeat(n), "branch is ".repeat(n) + "pushed", "pushed " + "a.".repeat(n), "pushed branch".repeat(n), "pushed " + "1-".repeat(n), "9,".repeat(n) + "tests pass", "the ".repeat(n) + "pushed", "pushed " + "the ".repeat(n)]) {
 		const start = performance.now();
 		findClaims(text);
 		assert.ok(performance.now() - start < 1_000, JSON.stringify(text.slice(0, 12)));

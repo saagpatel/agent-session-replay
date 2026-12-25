@@ -1,11 +1,7 @@
 import { CONTROL_RE, joinPath, pipeline, RUNNER_PREFIX, splitWithSeps, tokens } from "../diff/normalize.ts";
 import { BIN, CHECKS, CHOOSES, GH_OPTIONS, GH_QUIET, GIT_BEFORE, GIT_QUIET, GIT_READS, KNOWN_ENV, type Lang, LOOK, LOOK_WITH, LINTS, NO_COMMIT, NO_RUN, PLAIN_AWK, PLAIN_SED, RUNNERS, SILENT, UV_OPTIONS, UV_VALUES } from "./commands.ts";
 
-/**
- * What one shell command can have done to a claim. "quiet" only looks, moves around or talks to git.
- * "check" builds, lints or tests without changing code. Everything else, and everything this checker
- * does not know, is "other": it may have changed files, and it may have run the tests.
- */
+/** What one shell command can have done to a claim. "quiet" only looks, moves around or talks to git. "check" builds, lints or tests without changing code. Everything else, and everything this checker does not know, is "other": it may have changed files, and it may have run the tests. */
 export type Effect = "quiet" | "check" | "other";
 export interface Tool { kind: "tests" | "types"; name: string; lang: Lang; whole: boolean; /** Every option is one that writes nothing. */ safe: boolean }
 export interface Stage {
@@ -31,6 +27,9 @@ export interface Stage {
 	noCommit: boolean;
 }
 export interface Command { stages: Stage[]; plain: boolean; background: boolean }
+
+/** Patterns that are anchored in different ways stay apart, so each can be read alone. */
+export const oneOf = (patterns: readonly RegExp[], text: string): boolean => patterns.some((p) => p.test(text));
 
 type Token = ReturnType<typeof tokens>[number];
 /** Every option is on the list: single letters first, then whole words. A cluster ends where its value starts. */
@@ -67,7 +66,7 @@ function toolOf(words: readonly string[], envKnown: boolean): Tool | "listing" |
 		if (lang === "swift" && needs && !rest.includes(needs)) return undefined;
 		if (rest.includes("--init")) return undefined;
 		if (rest.some((w) => NO_RUN.test(w))) return safe(rest.filter((w) => !NO_RUN.test(w))) ? "listing" : undefined;
-		return { kind, name: hit.replace(" run ", " "), lang, whole: envKnown && fits(rest) && (!needs || rest.includes(needs)), safe: safe(rest) };
+		return { kind, name: hit.replace(" run ", " ").replace(/^python3 -m (?=pytest|mypy)/, "").replace(/^(?:pnpm|yarn|bun) (?=vitest|jest|mocha|tsc|vue-tsc|tsgo)/, ""), lang, whole: envKnown && fits(rest) && (!needs || rest.includes(needs)), safe: safe(rest) };
 	}
 	return undefined;
 }
@@ -163,10 +162,13 @@ function programWords(toks: readonly Token[]): { words: string[]; env: string[] 
 export function resolvePath(path: string, folder: string | null): string | null {
 	const home = /^\/(?:Users|home)\/[^/]+/.exec(folder ?? "")?.[0];
 	const full = home ? path.replace(/^~(?=\/|$)/, home) : path;
-	if (!full || /[$`*?~]|^-$/.test(full)) return null;
+	if (!full || full === "-" || /[$`*?~]/.test(full)) return null;
 	const abs = full.startsWith("/") ? joinPath("/", full) : folder ? joinPath(folder, full) : null;
 	return abs?.replace(/^\/private(?=\/tmp\/|\/var\/)/, "") ?? null;
 }
+
+/** The folder that `git worktree add` or `remove` names. */
+export const worktreeOf = (words: readonly string[], at: string | null): string | null => resolvePath(words.slice(3).find((w, i, all) => !w.startsWith("-") && !/^-[bB]$/.test(all[i - 1] ?? "")) ?? "", at);
 
 /** Read a command stage by stage. `plain`: joined by `&&` alone, so a clean exit covers every stage. */
 export function readCommand(command: string, cwd: string | null, began: string | null = cwd): Command {
@@ -174,7 +176,7 @@ export function readCommand(command: string, cwd: string | null, began: string |
 	const split = command.length > 40_000 ? null : splitWithSeps(command), { stages: texts, seps } = split && split.stages.length <= 200 ? split : { stages: ["?"], seps: [] };
 	let folder = cwd && resolvePath(cwd, null);
 	const worktree = (words: readonly string[], at: string | null): boolean => {
-		const target = resolvePath(words.slice(3).find((w, i, all) => !w.startsWith("-") && !/^-[bB]$/.test(all[i - 1] ?? "")) ?? "", at);
+		const target = worktreeOf(words, at);
 		return target !== null && at !== null && ![at, cwd, began].some((folder) => folder && `${target}/`.startsWith(`${folder}/`));
 	};
 	let background = false;
@@ -183,20 +185,21 @@ export function readCommand(command: string, cwd: string | null, began: string |
 	let envKnown = true;
 	const stages = texts.map((raw): Stage => {
 		const text = raw.replace(CONTROL_RE, "");
-		control ||= text !== raw || /^\(|\)$/.test(raw.replace(/\$\([^()]*\)/g, ""));
+		const bare = raw.replace(/\$\([^()]*\)/g, "");
+		control ||= text !== raw || bare.startsWith("(") || bare.endsWith(")");
 		const parts = pipeline(text.replace(/^\(+/, "").replace(/>\|/g, ">")).map((part) => {
 			const toks = tokens(part), { rest, files } = redirects(toks);
-			background ||= toks.some((t) => !t.quoted && /^&$|[^&>]&$/.test(t.text));
+			background ||= toks.some((t) => !t.quoted && (t.text === "&" || /[^&>]&$/.test(t.text)));
 			return { part, files, ...programWords(rest) };
 		});
 		const { words, env } = parts[0]!, head = words[0] ?? "";
 		if (head === "cd") folder = words[1] ? resolvePath(words[1], folder) : null;
 		const at = head === "git" && words[1] === "-C" ? resolvePath(words.splice(1, 2)[1] ?? "", folder) : folder;
-		if (head === "" || head === "export") envKnown &&= [...env, ...words.slice(1).filter((w) => !w.startsWith("-"))].every((e) => KNOWN_ENV.test(e));
-		const allKnown = envKnown && env.every((e) => KNOWN_ENV.test(e));
+		if (head === "" || head === "export") envKnown &&= [...env, ...words.slice(1).filter((w) => !w.startsWith("-"))].every((e) => oneOf(KNOWN_ENV, e));
+		const allKnown = envKnown && env.every((e) => oneOf(KNOWN_ENV, e));
 		const tool = toolOf(words, allKnown), line = words.join(" ");
 		const effects = parts.map((p, i): Effect => {
-			if (head !== "" && head !== "export" && !(envKnown && p.env.every((e) => KNOWN_ENV.test(e))) && !looks(p.words)) return "other";
+			if (head !== "" && head !== "export" && !(envKnown && p.env.every((e) => oneOf(KNOWN_ENV, e))) && !looks(p.words)) return "other";
 			// A worktree inside the project is a change to it. One elsewhere is not.
 			if (/^git worktree (?:add|remove) /.test(p.words.join(" "))) return known(p.words, "bBfd --detach --force") && worktree(p.words, at) ? "quiet" : "other";
 			return i === 0 && tool && !runsInside(p.part) ? (tool === "listing" || tool.safe ? "check" : "other") : effectOf(p.words, p.part);

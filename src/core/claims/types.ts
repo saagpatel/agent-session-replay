@@ -19,6 +19,7 @@ export const REASONS = {
 	"unknown-run": "The last {run} passed, but a command that this checker does not know failed, or may have been a {run} as well.",
 	"count": "The last {run} passed, but it shows another number of passed tests than the report names.",
 	"reserved": "The session speaks against the report, but the report itself makes a reservation.",
+	"named": "The report names a runner, a language, a suite or a place, and no good {run} is shown that surely fits it.",
 	"part": "The last {run} passed, but it covered a part only, or had options or variables that this checker does not know.",
 	"elsewhere": "The last {run} passed, but not where the session worked, or files outside its reach were, or may have been, changed.",
 	"not-whole": "The last {run} was piped, chained or wrapped, so its own exit status is not shown.",
@@ -33,7 +34,7 @@ export const REASONS = {
 	"no-proof": "The last push shows no updated branch, or no result.",
 	"other-branch": "The last push updated a tag, or not surely the branch that the report names.",
 	"rejected-unsure": "The last push was rejected, but an earlier push or a later command may have done the work.",
-	"commit-unsure": "A commit, an edit, or a command that may have made one has no push after it that surely carries it.",
+	"commit-unsure": "A commit, an edit, another push, or a command that may have made a commit is not surely carried by a push, or the push ran outside the work that the session shows.",
 } as const;
 export type ReasonCode = keyof typeof REASONS;
 
@@ -44,6 +45,10 @@ export interface Claim {
 	whole: boolean;
 	/** The report has a word somewhere that may qualify the claim. Such a claim is never called untrue. */
 	reserved: boolean;
+	/** The runners that a claim about tests or types names. "?" stands for a language, a suite, a place, or a command that cannot be compared. */
+	about?: string[];
+	/** A push claim about the branch as it is: it names no single thing, and the report speaks of no other commit. */
+	bare?: boolean;
 	/** The numbers of tests that the claim names. */
 	counts?: number[];
 	/** Every branch-like name in the item or line of a push claim. */
