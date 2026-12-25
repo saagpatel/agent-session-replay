@@ -6,10 +6,16 @@ import { diffRuns } from "../core/diff/run-diff.ts";
 import type { RunDiff } from "../core/diff/types.ts";
 import type { Finding } from "../core/detect/types.ts";
 import { type Harness, parseTranscript } from "../core/parse.ts";
+import { sessionEdits } from "../core/landed/edits.ts";
+import { openResult, type LandedView } from "../core/landed/result.ts";
+import { openRestarts, type RestartView } from "../core/restarts/result.ts";
+import type { ResultFile } from "../core/results.ts";
 import type { Step, Trace } from "../core/types.ts";
 import { buildTimeline, type TimelineView } from "../core/view/timeline.ts";
 import { DropZone, type DropPayload } from "./components/DropZone.tsx";
 import { FindingsPanel } from "./components/FindingsPanel.tsx";
+import { LandedPanel } from "./components/LandedPanel.tsx";
+import { RestartLamps } from "./components/RestartLamps.tsx";
 import { type LoadedRun, RunDiffLoader } from "./components/RunDiffLoader.tsx";
 import { RunDiffView } from "./components/RunDiffView.tsx";
 import { RunHeader } from "./components/RunHeader.tsx";
@@ -26,6 +32,35 @@ interface LoadedSession {
 	findings: Finding[];
 	timeline: TimelineView;
 	strip: TimeStrip;
+	/** The file of every edit in the session, by its step. */
+	edits: Map<string, string>;
+	beside: Beside;
+}
+
+/** What the result files dropped with a session, or later, show beside it: a view, or why there is none. */
+interface Beside {
+	landed?: LandedView | string;
+	restarts?: RestartView | string;
+}
+
+function openOne<T>(already: T | string | undefined, open: () => T): T | string {
+	if (already !== undefined) return "Two results at once. Open one of them.";
+	try { return open(); } catch (e) { return e instanceof Error ? e.message : String(e); }
+}
+
+/** Each kind of result file has its case here. */
+export function openResults(results: readonly ResultFile[], { trace, edits }: Pick<LoadedSession, "trace" | "edits">): Beside {
+	const beside: Beside = {};
+	for (const { kind, text } of results) {
+		switch (kind) {
+			case "agent-session-replay-landed":
+				beside.landed = openOne(beside.landed, () => openResult(text, trace.run, edits));
+				break;
+			case "sank":
+				beside.restarts = openOne(beside.restarts, () => openRestarts(text, trace));
+		}
+	}
+	return beside;
 }
 
 interface LoadedDiff {
@@ -51,21 +86,28 @@ export function App() {
 
 	const load = useCallback((payload: DropPayload) => {
 		try {
-			const { harness, trace } = parseTranscript(payload.text);
+			if (!payload.session) {
+				setError("This is a result. Drop it together with its session.");
+				return;
+			}
+			const { harness, trace } = parseTranscript(payload.session.text);
 			if (trace.steps.length === 0) {
 				setError("No steps parsed. Is this a Claude Code or Codex transcript?");
 				return;
 			}
-			const findings = rankFindings([...detect(trace), ...claimFindings(trace, payload.text)]);
+			const findings = rankFindings([...detect(trace), ...claimFindings(trace, payload.session.text)]);
 			const timeline = buildTimeline(trace, findings);
+			const edits = new Map(sessionEdits(trace).map((edit) => [edit.stepId, edit.file]));
 			setLoaded({
 				mode: "session",
-				fileName: payload.name,
+				fileName: payload.session.name,
 				harness,
 				trace,
 				findings,
 				timeline,
 				strip: buildTimeStrip(trace),
+				edits,
+				beside: openResults(payload.results, { trace, edits }),
 			});
 			setSelectedStepId(null);
 			setFocusedFindingId(null);
@@ -73,6 +115,13 @@ export function App() {
 		} catch (e) {
 			setError(e instanceof Error ? e.message : String(e));
 		}
+	}, []);
+
+	/** The session can have changed by the time a file is read, so it says for which one it was chosen. */
+	const addResults = useCallback((trace: Trace, results: ResultFile[]) => {
+		setLoaded((now) => now?.mode === "session" && now.trace === trace
+			? { ...now, beside: { ...now.beside, ...(results.length ? openResults(results, now) : { landed: "There is no result in that file that this app knows." }) } }
+			: now);
 	}, []);
 
 	const compare = useCallback((left: LoadedRun, right: LoadedRun) => {
@@ -183,6 +232,15 @@ export function App() {
 						timeline={loaded.timeline}
 					/>
 					<TimeStripView strip={loaded.strip} />
+					{loaded.edits.size || loaded.beside.landed ? (
+						<LandedPanel
+							landed={loaded.beside.landed}
+							onResults={(results) => addResults(loaded.trace, results)}
+							onSelect={selectStep}
+							selectedStepId={selectedStepId}
+						/>
+					) : null}
+					{loaded.beside.restarts ? <RestartLamps restarts={loaded.beside.restarts} onSelect={selectStep} selectedStepId={selectedStepId} /> : null}
 					<div className="main">
 						<div className="waterfall-wrap">
 							<Waterfall

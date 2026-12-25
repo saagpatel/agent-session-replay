@@ -1,15 +1,16 @@
-/** Which edits of a saved Claude Code session reached the project? Reads git and changes nothing.
+/** Which edits of a saved Claude Code session reached the project? Reads git and changes nothing there.
  *
- *   node --experimental-strip-types scripts/landed.ts <session.jsonl> [--repos <folder of checkouts>] [--json]
+ *   node --experimental-strip-types scripts/landed.ts <session.jsonl> [--repos <folder of checkouts>] [--json] [--out <new file.json>]
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, linkSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseTranscript } from "../src/core/parse.ts";
 import { sessionEdits } from "../src/core/landed/edits.ts";
-import { judgeEdits, summarize, summaryLine, type EditVerdict, type PlacedEdit, type Project, type RepoSnapshot } from "../src/core/landed/verdict.ts";
+import { visible, writeResult } from "../src/core/landed/result.ts";
+import { judgeEdits, summarize, summaryLine, type PlacedEdit, type Project, type RepoSnapshot } from "../src/core/landed/verdict.ts";
 
 /** A partial clone would fetch what it lacks, and settings can name a program to run. Neither may happen here. */
 const SAFE = ["--no-lazy-fetch", "--no-pager", "-c", "core.fsmonitor=false", "-c", "log.showRoot=true"];
@@ -208,33 +209,48 @@ export function readSession(path: string): { main: string; helpers: string[] } {
 	return { main: readFileSync(path, "utf8"), helpers };
 }
 
-export function judgeSession(path: string, places: Projects): { verdicts: EditVerdict[]; notes: string[] } {
+export function judgeSession(path: string, places: Projects) {
 	const { main, helpers } = readSession(path);
 	const { trace } = parseTranscript(main, helpers);
 	const edits = sessionEdits(trace), spots = places.placeAll(edits.map((edit) => edit.file));
 	const placed = edits.map((edit, i) => ({ edit, ...spots[i]! }));
-	const projects = new Map<string, Project>(), notes: string[] = [];
+	const projects = new Map<string, Project>(), compared = new Map<string, ReturnType<typeof defaultBranch>>(), notes: string[] = [];
 	for (const dir of new Set(placed.flatMap((item) => item.project ?? []))) {
 		const { today, note } = defaultBranch(dir);
+		compared.set(dir, { today, note });
 		if (note) notes.push(note);
 		const wanted = today ? placed.filter((item) => item.project === dir).map(({ edit, path }) => ({ at: edit.at, path })) : [];
 		projects.set(dir, { snapshot: gitSnapshot(dir, today ?? "HEAD", wanted), today });
 	}
-	return { verdicts: judgeEdits(placed, projects), notes };
+	return { session: trace.run.run_id, verdicts: judgeEdits(placed, projects), notes, compared };
 }
 
-/** Names from a session can hold signs that steer a terminal. Show those as codes. */
-const visible = (text: string, keep = "") => text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (sign) => (sign === keep ? sign : sign.split("").map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join("")));
+/** A new file, whole or not at all: it gets its name only once everything is in it, and never takes the place of another. */
+function writeNew(path: string, text: string): void {
+	const draft = `${path}.${process.pid}.part`;
+	try {
+		const handle = openSync(draft, "wx", 0o600);
+		try { writeFileSync(handle, text); linkSync(draft, path); } finally { closeSync(handle); rmSync(draft); }
+	} catch (error) {
+		throw new Error(visible(`Nothing was written to ${path}. ${error instanceof Error ? error.message : String(error)}`));
+	}
+}
 
 function main(args = process.argv.slice(2)): void {
-	const path = args.find((arg, i) => !arg.startsWith("--") && args[i - 1] !== "--repos");
+	const made = new Date(), path = args.find((arg, i) => !arg.startsWith("--") && args[i - 1] !== "--repos" && args[i - 1] !== "--out");
 	const root = args.includes("--repos") ? args[args.indexOf("--repos") + 1] : join(homedir(), "Projects");
-	if (!path || !root) throw new Error("Usage: node --experimental-strip-types scripts/landed.ts <session.jsonl> [--repos <folder>] [--json]");
+	const out = args.includes("--out") ? (args[args.indexOf("--out") + 1] ?? "") : null;
+	if (!path || !root) throw new Error("Usage: node --experimental-strip-types scripts/landed.ts <session.jsonl> [--repos <folder>] [--json] [--out <new file.json>]");
+	if (args.some((arg) => arg.startsWith("--out="))) throw new Error("Write --out and the file name with a space between them.");
+	if (out !== null && !/[^/]\.json$/i.test(out)) throw new Error("--out needs the name of a new file that ends in .json.");
 	if (run([...SAFE, "version"]).status !== 0) throw new Error("This needs a git that knows --no-lazy-fetch, so that reading never downloads anything.");
-	const { verdicts, notes } = judgeSession(path, new Projects(root));
+	const { session, verdicts, notes, compared } = judgeSession(path, new Projects(root));
+	const homes = [homedir(), ...(existsSync(homedir()) ? [realpathSync(homedir())] : [])];
+	if (out !== null) writeNew(out, writeResult(session, made, verdicts, compared, homes));
 	const summary = summarize(verdicts);
 	if (args.includes("--json")) { console.log(visible(JSON.stringify({ summary, notes, verdicts }, null, 1), "\n")); return; }
 	console.log(summaryLine(summary));
+	if (out !== null) console.log(visible(`Wrote ${out}. Open it in the app together with the session.`));
 	for (const note of notes) console.log(visible(note));
 	for (const v of verdicts.filter(({ mark }) => mark !== "kept" && mark !== "outside")) {
 		const share = v.share ? `, ${Math.ceil(v.share * 100)}% of its lines` : "";

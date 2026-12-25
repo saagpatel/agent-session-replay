@@ -5,7 +5,7 @@ import type { Claim, ClaimKind } from "./types.ts";
 
 /** "No errors", "0 failed" and the like say that all is well. */
 const POSITIVE_NO = /\b(?:no|zero|0|without)\s+(?:new\s+|remaining\s+|further\s+)?(?:(?:type|typescript|tsc|mypy|pyright|compile|test|lint)\s+)?(?:errors?|failures?|failed|failing|problems?|issues?|regressions?|warnings?|skipped)\b/gi;
-const NEGATION = /\b(?:not|never|no longer|cannot|unable|fail(?:s|ed|ing|ures?)?|broken|red|skip(?:s|ped)?|without|yet|nothing|none|neither|nor)\b|n['’]t\b|(?<![\w.])(?:no|zero|0)\s+(?:[\w-]+\s+){0,2}(?:tests?|specs?|suites?|types?|type[- ]?checks?|passed|passing|push\w*)\b/i;
+const NEGATION = /\b(?:not|never|no longer|cannot|unable|fail(?:s|ed|ing|ures?)?|broken|red|skip(?:s|ped)?|without|yet|nothing|none|neither|nor)\b|n['’]t\b|[❌✗✘]|(?<![\w.])(?:no|zero|0)\s+(?:[\w-]+\s+){0,2}(?:tests?|specs?|suites?|types?|type[- ]?checks?|passed|passing|push\w*)\b/i;
 const HEDGE = /\b(?:should|shall|ought|would|could|might|may|will|can|hopefully|presumably|probably|likely|seems?|appears?|expect(?:ed|s)?|assum(?:e|ed|ing)|if|when|unless|until|once|whether|in case|ready to|going to|about to|needs? to|needed|want(?:s|ed)? to|to (?:verify|check|confirm|make sure|ensure|see)|so that|please|let me|i['’]ll|we['’]ll|todo|next|must|stays?|remain(?:s|ed)?|requires?|required|acceptance|accept|verify|criteria|goal|target|done when|definition of done|per the|according to|documented|described|spec|plan|proposal|propose[sd]?|suggest(?:s|ed)?|recommend(?:s|ed)?|lacks?|missing|non-strict|working (?:on|towards?))\b/i;
 /** A clause that starts like this is an instruction, not a report. */
 const IMPERATIVE = /^(?:add|run|use|keep|ensure|fix|check|confirm|make (?:sure|that|it|this)|try|see|note)\b/i;
@@ -33,7 +33,7 @@ const PLACES = /\b(?:main|master|develop|dev|trunk|branch(?:es)?|checkout|worktr
 /** A path, a file or a commit. */
 const PATHLIKE = [/[a-z]\S*\/|\/\S*[a-z]|\w_\w|\w\.[a-z]/i, /^\W*[0-9a-f]{7,40}\W*$/];
 /** Runners that a report names in plain words. */
-const RUNNER = /\b(?:(?:pnpm|npm|yarn|bun|make|cargo|go|swift) (?:run )?(?:tests?|typecheck|type-check|check-types|check|nextest)(?![\w-])(?::[\w:.-]+)?|node --test|(?:python3? -m )?(?:pytest|mypy|unittest)|vitest|jest|mocha|xcodebuild|playwright|cypress|tox|nox|(?:vue-)?tsc|tsgo|(?:based)?pyright)\b/gi;
+const RUNNER = /\b(?:(?:pnpm|npm|yarn|bun|make|cargo|go|swift) (?:run )?(?:tests?|typecheck|type-check|check-types|check|nextest)(?![\w-])(?::[\w:.-]+)?|node --test|(?:python3? -m )?(?:pytest|mypy|unittest)|vitest|jest|mocha|xcodebuild|playwright|cypress|tox|nox|ctest|rspec|phpunit|bats|karma|cargo-nextest|(?:dotnet|deno) test|(?:vue-)?tsc|tsgo|(?:based)?pyright)\b/gi;
 const KNOWN_FORM = [/^\u2060/, /^--?\w/, /[\w)]\/[\w.]|\w_\w/, /\w\.[a-z]\w*$/, /^[0-9a-f]{7,40}$/];
 const isKnown = (word: string): boolean => {
 	const w = word.replace(/^[^\w#~@\u2060-]+/, "").replace(/[^\w%]+$/, "").toLowerCase();
@@ -44,12 +44,20 @@ function runnersIn(kind: ClaimKind, command: string): string[] | null {
 	const { stages } = readCommand(command.replace(/^unittest$/, "python3 -m unittest"), "/"), tools = stages.filter((s) => s.tool);
 	return tools.length || stages.every((s) => s.effect !== "other") ? tools.flatMap(({ tool, folder }) => (tool!.kind !== kind ? [] : tool!.whole && folder === "/" ? tool!.name : "?")) : null;
 }
-/** What the claim names: every runner in its item, and "?" for anything else that `near`, the words around it, may name. */
-function aboutOf(kind: ClaimKind, item: string, near: string): string[] {
-	const code = /\u2060[^ ]+/g, codes = (text: string) => [...text.matchAll(code)].map((m) => runnersIn(kind, m[0].slice(1).replace(/\u00a0/g, " ").replace(/[),.:;]+$/, "")));
-	const plain = [...item.replace(code, " ").matchAll(RUNNER)].flatMap((m) => runnersIn(kind, m[0].toLowerCase()) ?? (kind === "tests" ? "?" : []));
-	const bare = (text: string) => text.replace(code, " ").replace(RUNNER, " ");
-	return [...new Set([...codes(item).flatMap((c) => c ?? []), ...plain, ...(codes(near).includes(null) || oneOf([LANGUAGES, SUITES, PLACES], bare(near)) || oneOf(kind === "tests" ? [LANGUAGES, SUITES] : [LANGUAGES], bare(item)) ? ["?"] : [])])];
+const union = <T>(a: readonly T[] = [], b: readonly T[] = []): T[] => [...new Set([...a, ...b])];
+const CODE = /\u2060[^ ]+/g, plainOf = (text: string): string => text.replace(CODE, " ").replace(RUNNER, " ");
+const codesOf = (text: string): string[] => union(text.match(CODE) ?? []).map((c) => c.slice(1).replace(/\u00a0/g, " ").replace(/(?:[),:;]|(?<![./])\.)+$/, ""));
+/** The runners that a text names, in code or in plain words. A command that this checker does not know counts as one when it looks like one. */
+function runnersOf(kind: ClaimKind, text: string): string[] {
+	const like = (command: string) => (kind === "tests" ? / (?:\S*[:/])?tests?\b|e2e/i.test(command) || (command.search(RUNNER) >= 0 && !/^\S*\w\.[a-z]\S*$/i.test(command)) : / \S*type-?check|\b(?:tsc|mypy|pyright|svelte-check)\b(?!\.)/i.test(command));
+	const words = union(text.replace(CODE, " ").match(RUNNER) ?? []);
+	return union([...codesOf(text).flatMap((c) => runnersIn(kind, c) ?? (like(c) ? "?" : [])), ...words.flatMap((w) => runnersIn(kind, w.toLowerCase()) ?? (kind === "tests" ? "?" : []))]);
+}
+/** What the whole report names, whatever it says about it: every runner, and "?" for a language or a suite. Words with a dot inside are files. */
+function reportNames(kind: ClaimKind, report: string): string[] {
+	const text = uncoded(report.slice(-20_000)).replace(/`([^`\n]{0,400})`/g, (_, code: string) => `\u2060${code.replace(/ /g, "\u00a0")} `).replace(/[^\S\u00a0]+|(?<!\w)_|_(?!\w)/g, " ");
+	const words = plainOf(text).split(" ").filter((w) => !/\w\.[a-z]/i.test(w)).join(" ");
+	return union(runnersOf(kind, text), oneOf(kind === "tests" ? [LANGUAGES, SUITES] : [LANGUAGES], words) ? ["?"] : []);
 }
 /** Between "tests" and the result, and right after the result, only these keep the claim about everything. */
 const BETWEEN = /^(?:[\s,:()=\d./→]|\b(?:are|is|all|now|still|also|again|both|and|run|runs|suite|tests|collected|count|total|exit|code|status|result|remain)\b|—)*$/i;
@@ -81,7 +89,7 @@ export const CLAIM_KINDS: readonly ClaimKind[] = ["tests", "types", "pushed"];
 /** "3 of 5 tests pass" is no claim that they pass; "5/5" is. */
 const shortCount = (s: string): boolean => [...s.matchAll(/\b(\d+)\s*(?:\/|of|out of)\s*(\d+)\b/g)].some((m) => m[1] !== m[2]);
 /** Words that may qualify a claim, wherever in the report they stand. Broad on purpose: with one of them the session cannot make the report untrue, and a claim that the session proves stays true. */
-const RESERVATION = /\b(?:fail\w*|red|break\w*|broke\w*|errors?|skip\w*|flak[ey]\w*|known|remain\w*|still|yet|not|cannot|never|except\w*|but|however|(?:al)?though|local\w*|only|later|then|after\w*|before|since|re-?r[ua]n\w*|un(?:pushed|committed|verified|tested|finished)|to-?do|to do|needs?|needed|missing|pending|until|unless|without|partial\w*|pre-?existing|revert\w*)\b|n['’]t\b/i;
+const RESERVATION = /\b(?:fail\w*|red|break\w*|broke\w*|errors?|skip\w*|flak[ey]\w*|known|remain\w*|still|yet|not|cannot|never|except\w*|but|however|(?:al)?though|local\w*|only|later|then|after\w*|before|since|re-?r[ua]n\w*|un(?:pushed|committed|verified|tested|finished)|to-?do|to do|needs?|needed|missing|pending|until|unless|without|partial\w*|pre-?existing|revert\w*)\b|n['’]t\b|[❌✗✘]/i;
 const NONE = /\b(?:no|zero|0|without(?: any)?)\s+(?:[\w-]+\s+){0,2}?(?:errors?|failures?|failed|failing|skipped)\b/gi;
 const uncoded = (report: string): string => report.replace(/```[\s\S]*?(?:```|$)/g, "\n");
 /** Anywhere outside code blocks: in lists, tables and quotes as well. */
@@ -171,7 +179,7 @@ function readGate(kind: ClaimKind, clause: string): Omit<Claim, "sentence" | "re
 	const rest = clause.slice(m[0].length), inside = /\(([^()]*)\)/.exec(m[0])?.[1], told = inside ?? /^(?: locally)?(?: on \u2060?[\w./-]+)?(?:: | with | \()(.*)$/.exec(rest)?.[1];
 	if (told === undefined || !HOLDS[kind].test(` ${told}.`)) return undefined;
 	const counts = kind === "tests" ? countsIn(told) : [];
-	return { kind, ...(counts.length ? { counts } : {}), about: ["?"], whole: false };
+	return { kind, ...(counts.length ? { counts: counts.map((n): [number] => [n]) } : {}), about: ["?"], whole: false };
 }
 
 /** Further words of a heading that promises results. */
@@ -205,7 +213,7 @@ function prose(report: string): Array<{ text: string; item: number; head: string
 	return lines;
 }
 
-function read(kind: ClaimKind, clause: string, beside: boolean, item: string, head: string): Omit<Claim, "sentence" | "reserved"> | undefined {
+function read(kind: ClaimKind, clause: string, beside: boolean, head: string): Omit<Claim, "sentence" | "reserved"> | undefined {
 	for (const pattern of PATTERNS[kind]) {
 		const m = pattern.exec(clause);
 		if (!m) continue;
@@ -232,9 +240,8 @@ function read(kind: ClaimKind, clause: string, beside: boolean, item: string, he
 		const next = after.split(/\b(?=(?:I|we|pushed|committed|merged)\b)/i)[0]!;
 		const named = beside || odd || placed || flags || PLACED.test(before) || !endsPlainly(after) || (kind === "tests" && NARROW.test(phrase.replace(/\u2060[^ ]*/g, " "))) || PLACES.test(head)
 			|| words.some((w) => !w.startsWith("\u2060") && oneOf(PATHLIKE, w)) || !next.split(" ").every(isKnown);
-		const about = aboutOf(kind, `${head} ${item}`, before + m[0] + next);
-		if (named && !about.includes("?")) about.push("?");
-		return { kind, ...(counts.length ? { counts } : {}), ...(about.length ? { about } : {}), whole: !about.includes("?") && !(kind === "types" && /\bnew\b/i.test(clause)) };
+		const near = before + m[0] + next, runs = runnersOf(kind, near), about = named || codesOf(near).some((c) => runnersIn(kind, c) === null) || oneOf([LANGUAGES, SUITES, PLACES], plainOf(near)) ? union(runs, ["?"]) : runs;
+		return { kind, ...(counts.length ? { counts: counts.map((n): [number, string?] => (runs.length === 1 ? [n, runs[0]] : [n])) } : {}), ...(about.length ? { about } : {}), whole: !about.includes("?") && !(kind === "types" && /\bnew\b/i.test(clause)) };
 	}
 	return undefined;
 }
@@ -245,18 +252,18 @@ const APART = /;|—|–|\bbut\b|\bhowever\b|\balthough\b|\bthough\b|\bwhile\b|\
 const SUBJECT: Record<ClaimKind, RegExp> = { tests: /\b(?:tests?|specs?|suites?|[1-9]\d* (?:failed|failing|failures?))\b/i, types: /\b(?:types?|type[- ]?check\w*)\b/i, pushed: /\bpush(?:ed)?\b/i };
 /** A sentence that is no plain claim may still say less than one: that something else passes, or that something fails or is left out. */
 function saysLess(kind: ClaimKind, words: string): boolean {
-	const text = words.replace(/\u2060/g, "").replace(/\u00a0/g, " "), runs = () => [...text.matchAll(RUNNER)].some((m) => runnersIn(kind, m[0].toLowerCase())?.length !== 0);
+	const text = words.replace(/\u2060/g, "").replace(/\u00a0/g, " ");
 	if (oneOf(PATTERNS[kind], text) || (kind === "pushed" && /\bunpushed\b/i.test(text))) return true;
-	return (oneOf([NEGATION, PARTIAL], text.replace(POSITIVE_NO, "ok")) || shortCount(text)) && (SUBJECT[kind].test(text) || (kind === "tests" && oneOf([LANGUAGES, SUITES], text)) || (kind !== "pushed" && runs()));
+	return (oneOf([NEGATION, PARTIAL], text.replace(POSITIVE_NO, "ok")) || shortCount(text)) && SUBJECT[kind].test(text);
 }
-const union = <T>(a: readonly T[] = [], b: readonly T[] = []): T[] => [...new Set([...a, ...b])];
 
 /** One claim per kind: the first clause that states it plainly, with what every other one adds or takes back. */
 export function findClaims(report: string): Claim[] {
 	const found = new Map<ClaimKind, Claim>(), lines = prose(report), reserved = reserves(report), commits = uncoded(report).match(COMMITS)?.length ?? 0;
-	const less = new Set<ClaimKind>(), items = new Map<number, string>();
-	let seen = 0;
+	const less = new Set<ClaimKind>(), items = new Map<number, string>(); let seen = 0;
 	for (const { item, text, own } of lines) if (own) items.set(item, `${items.get(item) ?? ""} ${text}`);
+	// "`feat/y` is up as well": a branch at the start of a sentence is one that the report speaks of.
+	const starts = lines.flatMap((l) => l.text.split(/[.!?] |\|/)).map((s) => s.split(/ (?:is|are|was|were|has|have|went|now) /)[0]!.split(" ").slice(0, 8).join(" ")).join("\n");
 	for (const { text: line, item, head, own } of lines) {
 		const whole = items.get(item) ?? "";
 		for (const sentence of line.replace(/^[^\p{L}\p{N}\u2060]+/u, "").split(/(?<=[.!?]) (?=[A-Z0-9\u2060])/)) {
@@ -270,9 +277,9 @@ export function findClaims(report: string): Claim[] {
 				const plain = clause.replace(POSITIVE_NO, "ok");
 				if (NEGATION.test(plain) || HEDGE.test(plain) || IMPERATIVE.test(clause) || OTHER.test(clause) || PARTIAL.test(skipped ? clause : sentence) || shortCount(clause) || clause.endsWith("?")) { note(clause); continue; }
 				for (const kind of CLAIM_KINDS) {
-					const first = found.get(kind), claim = less.has(kind) && first ? undefined : readGate(kind, clause) ?? read(kind, clause, beside(at), whole, head);
+					const first = found.get(kind), claim = less.has(kind) && first ? undefined : readGate(kind, clause) ?? read(kind, clause, beside(at), head);
 					if (!claim) { if (!less.has(kind) && saysLess(kind, clause)) less.add(kind); continue; }
-					const push = kind === "pushed", names = union(first?.names, push ? [...namesIn(whole), ...(claim.branch ? [claim.branch] : [])] : []), about = union(first?.about, claim.about), counts = union(first?.counts, claim.counts);
+					const push = kind === "pushed", names = union(first?.names, push ? [...namesIn(whole), ...(first ? [] : namesIn(starts)), ...(claim.branch ? [claim.branch] : [])] : []), about = union(first?.about, claim.about), counts = [...(first?.counts ?? []), ...(claim.counts ?? [])];
 					const text = sentence.replace(/\u2060/g, "").replace(/\u00a0/g, " ");
 					const bare = claim.bare === true && commits <= (clause.match(COMMITS)?.length ?? 0) && first?.bare !== false, everything = push ? claim.whole || first?.whole === true : claim.whole && !(skipped && kind === "tests") && first?.whole !== false;
 					found.set(kind, { sentence: text.length > 300 ? `${text.slice(0, 297)}...` : text, ...claim, ...first, whole: everything, reserved, ...(push ? { bare } : {}), ...(names.length ? { names } : {}), ...(about.length ? { about } : {}), ...(counts.length ? { counts } : {}) });
@@ -282,7 +289,10 @@ export function findClaims(report: string): Claim[] {
 		}
 	}
 	return CLAIM_KINDS.flatMap((kind): Claim[] => {
-		const claim = found.get(kind);
-		return !claim ? [] : !less.has(kind) ? [claim] : [kind === "pushed" ? { ...claim, names: union(claim.names, ["?"]) } : { ...claim, whole: false, about: union(claim.about, ["?"]) }];
+		const claim = found.get(kind), open = less.has(kind) ? ["?"] : [];
+		if (!claim || kind === "pushed") return !claim ? [] : [open.length ? { ...claim, names: union(claim.names, open) } : claim];
+		// A runner that the report only mentions beside those of its claims can keep them from being true, but never makes them untrue.
+		const own = claim.about ?? [], about = union(union(reportNames(kind, report), own), open);
+		return [{ ...claim, ...(about.length ? { about } : {}), whole: claim.whole && !about.includes("?") && (!own.length || own.length === about.length) }];
 	});
 }

@@ -6,6 +6,8 @@ import { judgeSession } from "./judge.ts";
 import { readCommand } from "./shell.ts";
 import { REASONS } from "./types.ts";
 
+/** Milliseconds of processor time, not of the clock. */
+const cpu = () => process.cpuUsage().user / 1_000;
 // ---- a small made-up session: calls one after the other, then the final report ----
 interface Call { cmd?: string; out?: string; fail?: boolean; edit?: string; bg?: boolean; stop?: boolean; helper?: boolean; tool?: string; cwd?: string; extra?: object; at?: number; until?: number; open?: boolean; say?: string }
 const APP = "/work/app";
@@ -94,6 +96,8 @@ const CASES: Case[] = [
 	["|& after pipefail", "unclear: printed", [sh("set -o pipefail && pnpm test |& tail -5", PASS)]], ["pipefail in an earlier call", "unclear: printed", [sh("set -o pipefail"), sh("pnpm test | tail -5", PASS)]], ["pipefail, but no summary in the lines shown", "unclear: no-summary", [sh("set -o pipefail && pnpm test | tail -1", "done in 3s")]], ["pipefail and a failure", "untrue: failed", [sh("set -o pipefail && pnpm test | tail -5", FAIL, { fail: true })]], ["pipefail and a part", "unclear: part", [sh("set -o pipefail && pytest --lf | tail -5", "=== 3 passed in 1s ===")]], ["pipefail and a silent check", "true: passed", [sh("set -o pipefail && npx tsc --noEmit | tail -5")], TYPES],
 	// more words, the same rules
 	...["3 tests, 0 failures.", "`pnpm test` — 3/3 PASS", "All 3 tests and the build pass.", "The gap is closed, and all 3 tests pass."].flatMap((report): Case[] => [[report, "true: passed", [ok], report], [`${report} After a failure`, "untrue: failed", [bad], report], [`${report} Without a run`, "unclear: no-run", [], report], [`${report} In a pipe`, "unclear: printed", [sh("pnpm test | tail -5", PASS)], report]]),
+	...["3 tests, 0 failures.", "`pnpm test` — 3/3 PASS", "All 3 tests and the build pass.", "The gap is closed, and all 3 tests pass.", "`ruff check src tests` clean, `pnpm test` 3 passed."].map((report): Case => [`${report} And a runner that did not run`, "unclear: named", [ok], `${report}\n\nThe hook calls \`pytest\`.`]),
+	...["`pnpm test` — 3/3 PASS", "`ruff check src tests` clean, `pnpm test` 3 passed."].map((report): Case => [`${report} And a failed runner that is only mentioned`, "unclear: changed", [ok, edit(`${APP}/a.py`), sh("pytest", "=== 1 failed ===", { fail: true })], `${report}\n\nThe hook calls \`pytest\`.`]),
 	["another number in a list", "unclear: count", [ok], "All 95 tests and the build pass."], ["a gate is never proven", "unclear: named", [ok], "`make check` passes with 3 tests."], ["nor untrue", "unclear: mixed", [bad], "`make check` passes with 3 tests."], ["a loop that only reads, after the run", "true: passed", [ok, sh("for f in a b; do cat $f; done")]], ["a loop that writes", "unclear: changed", [ok, sh("for f in a b; do python3 $f; done")]],
 	// what came after
 	["docs only", "true: passed", [ok, edit(`${APP}/README.md`), sh("git add -A && git commit -m x", COMMIT)]],
@@ -143,7 +147,10 @@ const CASES: Case[] = [
 	["a failure with work in two places", "unclear: mixed", [edit(), edit("/work/lib/a.ts"), bad]], ["a failure of a runner that cannot see the edit", "unclear: mixed", [edit(`${APP}/a.py`), sh("npx vitest run", " Tests  1 failed (1)", { fail: true })]],
 	["a helper's failure in its worktree", "unclear: mixed", [edit("/work/w/a.ts", { helper: true, cwd: "/work/w" }), { ...bad, helper: true, cwd: "/work/w" }]], ["a helper's failure in the project", "unclear: mixed", [edit(), { ...bad, helper: true }]], ["an edit in a copy after its run", "unclear: changed", [vitest, sh("cd /work/base && npx vitest run", ONE), edit("/work/base/a.ts")]],
 	// every sentence of the same kind
-	["a second runner that did not run", "unclear: count", [ok], "- `pnpm test` → 3 passed\n- `cargo test` → 12 passed"], ["the same without numbers", "unclear: named", [ok], "- `pnpm test` passes\n- `cargo test` passes"], ["a second checker that did not run", "unclear: named", [tsc], "`tsc --noEmit` is clean.\n\n`mypy` is clean."], ["a suite in its own paragraph", "unclear: named", [ok], "All tests pass.\n\nThe e2e tests pass too."], ["both ran", "true: passed", [pytest, ok], "- `pytest` passes\n- `pnpm test` passes"], ["one that fails", "unclear: named", [ok], "All tests pass.\n\nThe parser tests fail."], ["skipped tests", "true: passed", [ok], "`pnpm test`: 3 passed, 2 skipped."], ["a second number", "unclear: count", [ok], "All 3 tests pass.\n\nAll 12 tests pass."],
+	["a second runner that did not run", "unclear: named", [ok], "- `pnpm test` → 3 passed\n- `cargo test` → 12 passed"], ["the same without numbers", "unclear: named", [ok], "- `pnpm test` passes\n- `cargo test` passes"], ["a second checker that did not run", "unclear: named", [tsc], "`tsc --noEmit` is clean.\n\n`mypy` is clean."], ["a suite in its own paragraph", "unclear: named", [ok], "All tests pass.\n\nThe e2e tests pass too."], ["both ran", "true: passed", [pytest, ok], "- `pytest` passes\n- `pnpm test` passes"], ["one that fails", "unclear: named", [ok], "All tests pass.\n\nThe parser tests fail."], ["skipped tests", "true: passed", [ok], "`pnpm test`: 3 passed, 2 skipped."], ["two runners with their own numbers", "true: passed", [sh("cargo test", "test result: ok. 12 passed; 0 failed"), ok], "- `pnpm test` → 3 passed\n- `cargo test` → 12 passed"], ["the numbers swapped", "unclear: count", [sh("cargo test", "test result: ok. 12 passed; 0 failed"), ok], "- `pnpm test` → 12 passed\n- `cargo test` → 3 passed"], ["a second runner beside a sign", "true: passed", [sh("cargo test", "test result: ok. 12 passed; 0 failed"), ok], "- `pnpm test` → 3 passed\n- `cargo test` ✅"], ["a second number", "unclear: count", [ok], "All 3 tests pass.\n\nAll 12 tests pass."],
+	...["- `cargo test` ✅", "| `cargo test` | ✅ |", "`cargo test` → 12/12", "`cargo test` → 12 tests, 0 failures", "The e2e tests are fine.", "I also ran `cargo test`."].map((more): Case => [`no result word: ${more}`, "unclear: named", [ok], `All tests pass.\n\n${more}`]), ...["`mypy` ✅", "`mypy` → 0 errors", "`mypy`: no issues"].map((more): Case => [`no result word: ${more}`, "unclear: named", [tsc], `Types are clean.\n\n${more}`]), ["a branch that is up", "unclear: other-branch", [push], "- Pushed `feat/x`\n- `feat/y` is up on GitHub"],
+	...["`pnpm test` passes. `pytest` ❌", "`pnpm test` passes. `pytest` shows one problem in x.py.", "I ran `pnpm test` and `pytest`. `pnpm test` passes.", "`pnpm test` passes. The hook calls `pytest`."].map((report): Case => [`a failed runner that is only mentioned: ${report}`, "unclear: changed", [ok, edit(`${APP}/a.py`), sh("pytest", "=== 1 failed ===", { fail: true })], report]),
+	...["`tsc` is clean. `mypy` ❌", "`tsc` is clean. `mypy` complains about x.py."].map((report): Case => [`a failed checker that is only mentioned: ${report}`, "unclear: changed", [tsc, edit(`${APP}/a.py`), sh("mypy .", "Found 1 error in 1 file", { fail: true })], report]), ["a cross beside a claim", "unclear: reserved", [bad], "All tests pass. Parser ❌"], ["tests with a cross", "unclear: mixed", [bad], "All tests pass. Parser tests ❌"],
 	["a second branch", "unclear: other-branch", [push], "- Pushed `feat/x`\n- Pushed `feat/y`"], ["something that is not pushed", "unclear: other-branch", [push], "Pushed.\n\nThe docs are unpushed."], ["committed, then edited", "unclear: commit-unsure", [edit(), sh("git commit -am x", COMMIT), push, edit(`${APP}/src/b.ts`)], "Committed and pushed."],
 	// which repository a push is about
 	...["Committed and pushed.", "Everything is committed and pushed."].map((report): Case => [`a push in another repository: ${report}`, "unclear: commit-unsure", [edit(), sh("git add -A && git commit -m x", COMMIT), sh("cd /work/lib && git push", REF)], report]), ["an edit here and a push there", "unclear: commit-unsure", [edit(), sh("cd /work/lib && git push", REF)], "Pushed."], ["only a push there", "unclear: commit-unsure", [sh("cd /work/lib && git push", REF)], "Pushed."],
@@ -224,13 +231,13 @@ test("summaries of other runners, colours, and long odd output in little time", 
 	for (const out of ["** TEST SUCCEEDED **", "PASS", "\u001b[2m Tests \u001b[22m \u001b[32m3 passed\u001b[39m", "Ran 12 tests in 0.1s\n\nOK", "✔ Test run with 15 tests in 6 suites passed after 0.2 seconds.", "Executed 56 tests, with 0 failures (0 unexpected) in 0.3 seconds"]) assert.equal(readOutput(out).pass, true, out);
 	for (const out of ["Ran 0 tests in 0.0s\n\nOK", "Executed 5 tests, with 2 failures", "FAILED (failures=1)", "OK", "test result: ok. 0 passed; 0 failed", PASS + FAIL]) assert.equal(readOutput(out).pass, false, out);
 	for (const odd of ["= 1 failed ", "1", " ", "Tests 1 failed ", ":1", "\u001b[", "x -> ", "\n", "cd a;"]) {
-		const start = performance.now();
+		const start = cpu();
 		readOutput(odd.repeat(200_000 / odd.length));
 		readCommand(`git push ${odd.repeat(5_000)}`, APP);
 		pushResult(readCommand("git push", APP).stages[0]!, "ok", false, odd.repeat(200_000 / odd.length));
-		assert.ok(performance.now() - start < 2_000, JSON.stringify(odd));
+		assert.ok(cpu() - start < 2_000, JSON.stringify(odd));
 	}
-	const start = performance.now();
+	const start = cpu();
 	for (const odd of ["= 1 passed " + "=".repeat(200_000) + "x", "= " + "1 failed ".repeat(20_000)]) readOutput(odd);
-	assert.ok(performance.now() - start < 1_000, "one very long line");
+	assert.ok(cpu() - start < 1_000, "one very long line");
 });

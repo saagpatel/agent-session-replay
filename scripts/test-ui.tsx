@@ -21,7 +21,124 @@ await assert.rejects(readEntry(unreadable, []), /Could not read dropped file/);
 const start = renderToStaticMarkup(<DropZone onLoad={() => {}} onError={() => {}} onCompare={() => {}} />);
 assert.match(start, /Drop a session folder \/ \.jsonl files/);
 assert.match(start, /Compare two runs of the same task/);
+assert.match(start, /Add the result of <code>scripts\/landed\.ts<\/code>/);
 assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
+
+// ---- Which edits landed ---------------------------------------------------
+
+{
+	const { readFileSync } = await import("node:fs");
+	const { sortFiles } = await import("../src/ui/components/DropZone.tsx");
+	const { takeRunFiles } = await import("../src/ui/components/RunDiffLoader.tsx");
+	const { LandedPanel } = await import("../src/ui/components/LandedPanel.tsx");
+	const { openResults } = await import("../src/ui/App.tsx");
+	const { parseTranscript } = await import("../src/core/parse.ts");
+	const { sessionEdits } = await import("../src/core/landed/edits.ts");
+	const { MAX_RESULT_BYTES } = await import("../src/core/results.ts");
+
+	const text = [1, 2, 3, 4, 5].map((n) => JSON.stringify({ type: "assistant", sessionId: "landed", uuid: `u${n}`, timestamp: `2026-06-20T10:0${n}:00.000Z`, message: { content: [{ type: "tool_use", id: `toolu_${n}`, name: "Write", input: { file_path: `/work/app/src/file-${n}.ts`, content: "a line of text" } }] } })).join("\n");
+	const { trace } = parseTranscript(text);
+	const edits = new Map(sessionEdits(trace).map((edit) => [edit.stepId, edit.file])), steps = [...edits.keys()];
+	assert.equal(steps.length, 5);
+	const edit = (n: number, more: object) => ({ number: n, step: steps[n - 1] ?? `gone${n}`, project: "app", path: `src/file-${n}.ts`, mark: "absent", reason: "not-on-default-branch", share: 0, replacedBy: null, stillThere: null, ...more });
+	const kept = { mark: "kept", reason: "landed", share: 1, stillThere: true };
+	const result = (list: object[], more: object = {}) => JSON.stringify({ format: "agent-session-replay-landed/1", session: trace.run.run_id, made: "2030-01-01T00:00:00.000Z", projects: [{ name: "app", branch: "remote", commit: "b".repeat(40) }], edits: list, ...more });
+	const kind = "agent-session-replay-landed" as const;
+	const open = (...texts: string[]) => openResults(texts.map((one) => ({ kind, text: one })), { trace, edits }).landed;
+	const draw = (landed: ReturnType<typeof open>, selected: string | null = null) => renderToStaticMarkup(<LandedPanel landed={landed} onResults={() => {}} onSelect={() => {}} selectedStepId={selected} />);
+
+	const html = draw(open(result([
+		edit(1, kept), edit(2, { mark: "undone", reason: "taken-out-later", replacedBy: 3 }), edit(3, { path: "src/<b>\u202e.ts" }),
+		edit(4, { mark: "unknown", reason: "landed-in-part", share: 0.201 }), edit(5, { mark: "unknown", reason: "place-unknown", project: null, path: null }), edit(6, {}),
+	])), steps[1]);
+	assert.match(html, /role="status"><strong>1 kept, 1 undone by the session itself, 2 not on the default branch, 2 unknown\. Still there today: 1\.</);
+	const order = ["Not on the default branch (2)", "Undone by the session itself (1)", "Unknown (2)", "What this means"].map((title) => html.indexOf(`<summary>${title}`));
+	assert.ok(order.every((at, i) => at > (order[i - 1] ?? 0)), "absent, undone, unknown");
+	assert.doesNotMatch(html, /file-1|<b>/, "kept edits are counted, not listed, and names are only text");
+	assert.match(html, /src\/&lt;b&gt;\\u202e\.ts/);
+	assert.match(html, /Edit 3 took its lines out again\./);
+	assert.match(html, /At most 21% of what the edit changed came to the default branch\./);
+	assert.match(html, /<code>\/work\/app\/src\/file-5\.ts<\/code>/, "a path left out comes from the session");
+	assert.match(html, /says nothing about other branches/);
+	assert.match(html, /<span class="landed__number">Edit 6<\/span>/, "an edit without a step here has no button");
+	assert.match(html, /1 edit has no step in the open files\./);
+	assert.equal(html.match(/aria-current="true"/g)?.length, 1);
+	assert.match(html, /aria-label="Edit 2, src\/file-2\.ts" aria-current="true"/);
+	assert.doesNotMatch(html, /before the session ended|not in the result|no remote|Every edit/);
+
+	const all = steps.map((_, i) => edit(i + 1, kept)), good = draw(open(result(all)));
+	assert.match(good, /Every edit inside a project came to the default branch\./);
+	assert.doesNotMatch(good, /says nothing about other branches|landed__list"/);
+	assert.doesNotMatch(draw(open(result([edit(1, { mark: "outside", reason: "outside-every-project", project: null, path: null })]))), /Every edit/);
+	const partial = draw(open(result([all[0]!], { made: "2001-01-01T00:00:00.000Z", projects: [{ name: "app", branch: "checked-out", commit: "b".repeat(40) }, { name: "lib", branch: null, commit: null }] })));
+	for (const note of [/made before the session ended/, /4 edits of this session are not in the result/, /app has no remote/, /lib has no known default branch/]) assert.match(partial, note);
+	for (const page of [partial, draw(open(result([all[0]!]))), draw(open(result(all, { made: "2001-01-01T00:00:00.000Z" })))]) assert.doesNotMatch(page, /Every edit/, "an old result, or one that lacks edits, does not speak for all of them");
+	assert.match(draw(open(result([], { projects: [] }))), /The result has no edits\. Only Edit, MultiEdit and Write calls are judged\./);
+	assert.match(draw(open(result([edit(1, {}), edit(2, {})], { projects: [{ name: "app", branch: null, commit: null }, { name: "lib", branch: null, commit: null }] }))), /<code>app: src\/file-1/);
+	const long = (count: number) => draw(open(result(Array.from({ length: count }, (_, i) => edit(i + 1, {})))));
+	assert.match(long(12), /<details open="">/);
+	assert.doesNotMatch(long(13), /<details open="">/);
+
+	assert.equal(open(), undefined);
+	assert.match(draw(undefined), /Open the result of scripts\/landed\.ts/);
+	assert.match(draw(open(result([], { session: "other" }))), /landed__problem">This result belongs to another session\./);
+	assert.equal(open(result(all), result(all)), "Two results at once. Open one of them.");
+
+	// A result is told apart by its format, whatever its name, and never read as part of a transcript.
+	const files = [dropped("s.jsonl", "s.jsonl", text), dropped("x.json", "x.json", result(all)), dropped("meta.json", "meta.json", "{}"), dropped("r.jsonl", "r.jsonl", result(all))];
+	const sorted = await sortFiles(files);
+	assert.deepEqual(sorted.results, [{ kind, text: result(all) }]);
+	assert.deepEqual(sorted.rest.map((f) => f.name), ["s.jsonl", "meta.json", "r.jsonl"]);
+	const huge = (await sortFiles([dropped("x.json", "x.json", result([]) + " ".repeat(MAX_RESULT_BYTES + 50))])).results[0]!;
+	assert.equal(huge.text.length, MAX_RESULT_BYTES + 1, "no more is read than it takes to refuse it");
+	assert.equal(open(huge.text), "This result is too large.");
+	let lines = -1;
+	await takeRunFiles(files.slice(0, 2), { onRun: (run) => { lines = run.trace.malformed_lines ?? 0; assert.equal(run.fileName, "s.jsonl"); }, onError: assert.fail, onClearError: () => {} });
+	assert.equal(lines, 0);
+	const appSource = readFileSync("src/ui/App.tsx", "utf8");
+	assert.match(appSource, /now\.trace === trace\s*\? /, "a file read late never lands on another session");
+	assert.match(appSource, /beside: openResults\(payload\.results, \{ trace, edits \}\)/);
+}
+
+// ---- Restarts ---------------------------------------------------------------
+
+{
+	const { readFileSync } = await import("node:fs");
+	const { sortFiles } = await import("../src/ui/components/DropZone.tsx");
+	const { RestartLamps } = await import("../src/ui/components/RestartLamps.tsx");
+	const { openResults } = await import("../src/ui/App.tsx");
+	const { parseTranscript } = await import("../src/core/parse.ts");
+
+	const { trace } = parseTranscript(["Write", "Bash"].map((name, i) => JSON.stringify({ type: "assistant", sessionId: "lamps", uuid: `u${i}`, timestamp: `2026-06-20T10:0${i}:00.000Z`, message: { content: [{ type: "tool_use", id: `toolu_${i + 1}`, name, input: {} }] } })).join("\n"));
+	const lamp = (step: number, tool: string, colors: string, id?: string) => {
+		const passes = colors.split("G").length - 1;
+		return { step, tool, tries: [...colors].map((c) => ({ passed: c === "G", seconds: 1, turns: 1, cost_usd: 0, trouble: c === "S" ? "<b>secret</b>" : null, kept: null })), passes, green: passes * 2 > colors.length, tool_use_id: id };
+	};
+	const file = (lamps: object[], more: object = {}) => JSON.stringify({ format: "sank/1", session: "lamps", project: "app", model: null, made_at: "2030-01-01T00:00:00Z", verdict: "<b>sure</b>", lamps, ...more }, null, 1);
+	const [found] = (await sortFiles([dropped("lamps.sank.json", "lamps.sank.json", file([lamp(0, "", "GGG")]))])).results;
+	assert.equal(found?.kind, "sank");
+	const open = (...texts: string[]) => openResults(texts.map((text) => ({ kind: "sank" as const, text })), { trace, edits: new Map() });
+	const draw = (restarts: ReturnType<typeof open>["restarts"], selected: string | null = null) => renderToStaticMarkup(<RestartLamps restarts={restarts!} onSelect={() => {}} selectedStepId={selected} />);
+
+	const html = draw(open(file([lamp(0, "", "GGG"), lamp(1, "Write", "GGG", "toolu_1"), lamp(2, "Bash", "RRR", "toolu_2")])).restarts, "toolu_2");
+	assert.match(html, /role="status"><strong>Green turns red between step 1 and step 2: step 2 probably sank the run\.</);
+	assert.match(html, /<div class="lamp"><span class="lamp__light lamp__light--green" aria-hidden="true">✓<\/span><strong>Step 0<\/strong> <span>start<\/span> <span>3 of 3 passed</);
+	assert.match(html, /<button type="button" class="lamp"><span class="lamp__light lamp__light--green" aria-hidden="true">✓<\/span><strong>Step 1</);
+	assert.match(html, /<button type="button" class="lamp" aria-current="true"><span class="lamp__light lamp__light--red" aria-hidden="true">✗<\/span><strong>Step 2<\/strong> <span>Bash<\/span> <span>0 of 3 passed</);
+	assert.doesNotMatch(html, /sure|landed__note/, "the sentence is the app's own");
+	const off = draw(open(file([lamp(0, "", "SSS"), lamp(1, "Write", "GGGS"), lamp(2, "Bash", "RRRS"), lamp(3, "Bash", "GRS")])).restarts);
+	for (const words of [/--none" aria-hidden="true">\?<\/span><strong>Step 0<\/strong> <span>start<\/span> <span>3 broke off</, /--green" aria-hidden="true">✓<\/span><strong>Step 1<\/strong> <span>Write<\/span> <span>3 of 3 passed, 1 broke off</, /--red" aria-hidden="true">✗<\/span><strong>Step 2<\/strong> <span>Bash<\/span> <span>0 of 3 passed, 1 broke off</, /--mixed" aria-hidden="true">~<\/span><strong>Step 3<\/strong> <span>Bash<\/span> <span>1 of 2 passed, 1 broke off</]) assert.match(off, words);
+	const poor = draw(open(file([lamp(0, "", ""), lamp(1, "Write", "GS"), lamp(2, "Bash", "RS", "gone"), lamp(3, "", "R")], { made_at: "2001-01-01T00:00:00Z" })).restarts);
+	for (const words of [/Not clear yet/, /\?<\/span><strong>Step 0<\/strong> <span>start<\/span> <span>not tried/, /no tool call/, /made before the session ended/, /2 restarts broke off without passing/, /does not name the tool call of 1 lamp, so it selects nothing/, /1 lamp has no step in the open files/]) assert.match(poor, words);
+	assert.doesNotMatch(poor, /<button|secret/);
+
+	assert.match(draw(open(file([], { format: "sank/2" })).restarts), /landed__problem">This restart result has another version/);
+	const good = file([lamp(1, "Write", "G")]);
+	assert.equal(open(good, good).restarts, "Two results at once. Open one of them.");
+	const both = openResults([{ kind: "agent-session-replay-landed", text: "{}" }, { kind: "sank", text: good }], { trace, edits: new Map() });
+	assert.deepEqual([typeof both.landed, typeof both.restarts], ["string", "object"], "one of each kind fits");
+	assert.match(readFileSync("src/ui/App.tsx", "utf8"), /<RestartLamps restarts=\{loaded\.beside\.restarts\} onSelect=\{selectStep\}/);
+}
 
 // ---- Run Diff -------------------------------------------------------------
 
@@ -425,7 +542,6 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 }
 
 console.log("UI SSR replay checks passed");
-
 // ---- Report claims ----------------------------------------------------------
 
 {
@@ -442,5 +558,7 @@ console.log("UI SSR replay checks passed");
 	const html = renderToStaticMarkup(<FindingsPanel findings={claimFindings(parseTranscript(text).trace, text)} activeId={null} onSelect={() => {}} />);
 	assert.match(html, /warning<\/span><span class="finding__title">The session contradicts the report: “tests pass”<[\s\S]*1 step cited/);
 	// App ranks this finding with those of the detectors.
-	assert.match(readFileSync("src/ui/App.tsx", "utf8"), /rankFindings\(\[\.\.\.detect\(trace\), \.\.\.claimFindings\(trace, payload\.text\)\]\)/);
+	assert.match(readFileSync("src/ui/App.tsx", "utf8"), /rankFindings\(\[\.\.\.detect\(trace\), \.\.\.claimFindings\(trace, payload\.session\.text\)\]\)/);
 }
+
+export const finished = true;

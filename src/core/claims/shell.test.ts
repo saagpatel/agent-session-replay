@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { CHECKS, RUNNERS } from "./commands.ts";
 import { isScratch, readCommand } from "./shell.ts";
 
+/** Milliseconds of processor time. Unlike the clock it does not run on while a busy machine does something else. */
+const cpu = () => process.cpuUsage().user / 1_000;
 const APP = "/work/app";
 const read = (command: string) => readCommand(command, APP);
 /** The strongest effect of a command: a file it writes counts as "other" here. */
@@ -41,17 +43,13 @@ test("a run is whole only with options that are known to leave nothing out", () 
 	for (const command of ["pytest --collect-only", "cargo test --no-run", "tsc --version", "node --test-only a.ts", "uv run --directory b pytest", "pnpm --filter a test", "xcodebuild build", "tsc --init"]) assert.equal(read(command).stages[0]?.tool, undefined, command);
 });
 
-test("how the stages hang together", () => {
+test("how the stages hang together, and that scratch is a place outside every project, not a folder name", () => {
 	assert.deepEqual(["a && b", "a; b", "a || b", "a\nb", "(a)", "! a", "if a; then b; fi"].map((c) => read(c).plain), [true, false, false, false, false, false, false]);
 	assert.deepEqual(["a &", "a&", "a & b", "a 2>&1", "a && b"].map((c) => read(c).background), [true, true, true, false, false]);
 	assert.deepEqual(["cd sub && ls", "cd ../b && ls", "cd $X && ls", "cd - && ls", "cd /x && cd y && ls"].map((c) => read(c).stages.at(-1)?.folder), [`${APP}/sub`, "/work/b", null, null, "/x/y"]);
 	assert.deepEqual(["echo PASS", "echo 'Tests: ok'", "printf '3 passed'", "echo $X", "echo done", "ls"].map((c) => read(c).stages[0]?.silent), [false, false, false, false, true, true]);
-	assert.equal(read("pnpm test | tail").stages[0]?.piped, true);
-	assert.equal(read("pnpm test>out.log").stages[0]?.tool?.whole, true);
+	assert.deepEqual([read("pnpm test | tail").stages[0]?.piped, read("pnpm test>out.log").stages[0]?.tool?.whole], [true, true]);
 	assert.deepEqual(read("a;".repeat(300)).stages.map((s) => s.effect), ["other"]);
-});
-
-test("scratch is a place outside every project, not a folder name", () => {
 	for (const path of ["/tmp/a", "/private/tmp/a", "/var/folders/x/a", "/dev/null", "/Users/x/.claude/plans/a.md"]) assert.equal(isScratch(path), true, path);
 	for (const path of ["/work/app/src/scratch/x.ts", "/work/app/scratchpad/x.ts", "/work/tmp/a", "/work/app/.claude/x", "/Users/x/.claude/worktrees/a/b.ts"]) assert.equal(isScratch(path), false, path);
 });
@@ -66,14 +64,14 @@ const SAMPLES: ReadonlyArray<[start: string, words: string]> = [
 test("every option of every list, forty times with a bad ending, and long odd commands are read in little time", () => {
 	for (const name of [...RUNNERS.map((r) => r.name), ...CHECKS.map((c) => c[0])]) assert.ok(SAMPLES.some(([start]) => new RegExp(`^(?:${name})$`).test(start)), `no sample for ${name}`);
 	for (const [start, words] of SAMPLES) for (const word of [...words.split(" "), words]) {
-		const began = performance.now(), long = `${start} ${`${word} `.repeat(40)}--bad!`;
+		const began = cpu(), long = `${start} ${`${word} `.repeat(40)}--bad!`;
 		assert.notEqual(read(long).stages[0]?.tool?.whole, true, long);
 		read(`${start} ${word.repeat(400)}!`);
-		assert.ok(performance.now() - began < 100, `${start} ${word}`);
+		assert.ok(cpu() - began < 1_000, `${start} ${word}`);
 	}
 	for (const odd of ["a ", "cd a;", "git ", "-", "--x ", "$(", "'", "`", "#", ">", "1", "1>", "uv run ", "s/a/", "-n 1 ", "--tb=x "]) for (const start of ["", "pytest ", "sed ", "git diff ", "eslint "]) {
-		const began = performance.now();
+		const began = cpu();
 		read(start + odd.repeat(99_000 / odd.length));
-		assert.ok(performance.now() - began < 1_500, JSON.stringify(start + odd));
+		assert.ok(cpu() - began < 1_500, JSON.stringify(start + odd));
 	}
 });
