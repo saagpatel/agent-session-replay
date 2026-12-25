@@ -88,7 +88,8 @@ public struct SessionSummary: Sendable {
             headline = "This is a .jsonl file, but not a saved Claude Code session."
             details = ["It has \(Self.count(scan.lineCount, "line", "lines"))" +
                 (scan.unreadableLineCount > 0 ? ", \(scan.unreadableLineCount) of them not a JSON object." : ".") +
-                " The first lines are shown below as plain text."]
+                (scan.skippedOversizedLines > 0 ? " \(Self.count(scan.skippedOversizedLines, "line was", "lines were")) too long to read." : "") +
+                (scan.headLines.isEmpty ? "" : " The first lines are shown below as plain text.")]
             lastMessage = nil
             accessibilityLabel = headline
         case .empty:

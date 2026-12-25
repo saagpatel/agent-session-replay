@@ -5,8 +5,9 @@ import SessionStripCore
 
 /// The strip: one tick per tool call, in file order. Red ticks are failures,
 /// hollow ticks are calls with no result in the file. When ticks would be
-/// closer than a few points they are merged. A column that holds a call with no
-/// result then gets a ring, and failures are drawn last. So both stay visible.
+/// closer than a few points they are merged. Where a tick is too narrow to look
+/// hollow, a call with no result gets a ring, and failures are drawn last. So
+/// both stay visible.
 public final class StripView: NSView {
     public var calls: [UInt8] = [] { didSet { needsDisplay = true } }
 
@@ -49,7 +50,7 @@ public final class StripView: NSView {
         // 2. calls with no result: hollow, neither red nor normal
         NSColor.secondaryLabelColor.setStroke()
         for (i, b) in bins.enumerated() where b.unanswered > 0 {
-            if merged {
+            if tickW < 3 {
                 let ring = NSBezierPath(ovalIn: NSRect(x: x(i) + tickW / 2 - 3, y: h / 2 - 3, width: 6, height: 6))
                 NSColor.windowBackgroundColor.setFill()
                 ring.fill()

@@ -316,6 +316,8 @@ func decodeJSONFragment(_ p: UnsafePointer<UInt8>, _ r: Range<Int>, maxSource: I
                 if i + 6 <= end, p[i] == 0x5C, p[i + 1] == 0x75, let lo = hex(i + 2), (0xDC00..<0xE000).contains(lo) {
                     v = 0x10000 + ((v - 0xD800) << 10) + (lo - 0xDC00)
                     i += 6
+                } else if truncated && i == end {
+                    continue  // the cut took the second half of this character
                 } else { v = 0xFFFD }
             } else if (0xDC00..<0xE000).contains(v) { v = 0xFFFD }
             put(v)
