@@ -82,17 +82,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Rust
-        run: rustup show active-toolchain || rustup toolchain install
-
-      # Compiled packages only, never this repository's own code. Pull requests read what main saved.
-      - name: Reuse compiled packages
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: src-tauri
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Check Rust shell
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml
 
