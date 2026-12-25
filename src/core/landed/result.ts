@@ -62,8 +62,8 @@ export function writeResult(session: string, made: Date, verdicts: readonly Edit
 }
 
 type Fields = Record<string, unknown>;
-const isObject = (value: unknown): value is Fields => typeof value === "object" && value !== null && !Array.isArray(value);
-const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= MAX_TEXT;
+export const isObject = (value: unknown): value is Fields => typeof value === "object" && value !== null && !Array.isArray(value);
+export const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= MAX_TEXT;
 const isReason = (value: unknown): value is Reason => typeof value === "string" && Object.hasOwn(MARK_OF, value);
 const isTime = (value: unknown): value is string => isText(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value;
 
@@ -116,7 +116,7 @@ export interface LandedView extends Omit<LandedResult, "edits" | "session"> {
 }
 
 /** The parser counts out such an id when a call has none. The count depends on which files are open, so it proves nothing. */
-const COUNTED_ID = /^ev\d+_tu\d+$/;
+export const COUNTED_ID = /^ev\d+_tu\d+$/;
 
 /** Puts a result beside the session it was made from. `files` gives the file of every edit in that session, by its step. */
 export function openResult(text: string, run: Pick<Run, "run_id" | "ended_at">, files: ReadonlyMap<string, string>): LandedView {
