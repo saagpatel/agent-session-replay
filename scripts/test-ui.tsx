@@ -543,3 +543,4 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 }
 
 console.log("UI SSR replay checks passed");
+export const finished = true;

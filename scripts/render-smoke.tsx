@@ -43,3 +43,4 @@ const actual = {
 const expected = JSON.parse(readFileSync(expectedFixture, "utf8")) as typeof actual;
 assert.deepEqual(actual, expected, "rendered UI counts must match the committed smoke fixture");
 console.log("render smoke counts:", JSON.stringify(actual));
+export const finished = true;
