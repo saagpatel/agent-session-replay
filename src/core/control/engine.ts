@@ -465,11 +465,14 @@ function safetyNoteForCommand(command: string): string {
 	if (command.startsWith("uv run afr validate ")) {
 		return "Validates a local AFR archive contract without uploading archive contents.";
 	}
-	if (command.startsWith("bridge-db:get_")) {
-		return "Uses a bridge-db read tool for inspection; do not pair with repair calls unless separately approved.";
+	if (command.startsWith("bridge:")) {
+		return "Uses a bridge read tool for inspection; do not pair with write calls unless separately approved.";
 	}
 	return "Inspect before running; command is suggested from metadata evidence only.";
 }
+
+// Read tools of the live bridge service; any other bridge tool writes.
+const BRIDGE_READ_TOOLS = ["brief", "search", "recent", "session", "attention"];
 
 function commandSafety(command: string): ControlActionSafety {
 	if (!isTrustedCommand(command)) return "unknown";
@@ -481,8 +484,11 @@ function commandSafety(command: string): ControlActionSafety {
 	) {
 		return "read_only";
 	}
-	if (command.startsWith("bridge-db:get_")) return "read_only";
-	if (command.startsWith("bridge-db:")) return "external_write";
+	if (command.startsWith("bridge:")) {
+		return BRIDGE_READ_TOOLS.includes(command.slice("bridge:".length))
+			? "read_only"
+			: "external_write";
+	}
 	return "unknown";
 }
 
@@ -493,7 +499,7 @@ function isTrustedCommand(command: string): boolean {
 		"uv run afr-local latest costs --limit 5",
 		"uv run afr-local latest failures --limit 5",
 		"uv run afr validate <archive>",
-		"bridge-db:get_pending_handoffs",
+		"bridge:attention",
 	].includes(command)) return true;
 	return [...TRUSTED_SOURCES].some((source) =>
 		command === timelineCommand(source) || command === reconciliationCommand(source));
@@ -995,7 +1001,7 @@ export function analyzeControlBundle(
 				actionReasonForSource("bridge-db") ?? "bridge handoff pressure",
 			outcomeSignal: `${pendingHandoffRecords.length} pending handoff record(s)`,
 			evidenceRefs: pendingHandoffRecords.slice(0, 5).map(evidence),
-			nextCommand: "bridge-db:get_pending_handoffs",
+			nextCommand: "bridge:attention",
 			score: 170 + pendingHandoffRecords.length,
 		});
 	}

@@ -486,14 +486,14 @@ test("bridge-db pending handoff records become control findings", () => {
 	);
 	assert.equal(finding?.severity, "warning");
 	assert.equal(finding?.boundaryEvent, "bridge handoff pressure");
-	assert.equal(finding?.nextCommand, "bridge-db:get_pending_handoffs");
+	assert.equal(finding?.nextCommand, "bridge:attention");
 	const action = report.actions.find((item) =>
 		item.findingIds.includes("bridge_pending_handoff"),
 	);
 	assert.equal(action?.title, "Review bridge handoffs");
 	assert.equal(action?.decisionReason, "bridge handoff pressure");
 	assert.deepEqual(action?.boundaryEvents, ["bridge handoff pressure"]);
-	assert.match(action?.safetyNote ?? "", /bridge-db read tool/);
+	assert.match(action?.safetyNote ?? "", /bridge read tool/);
 	assert.equal(action?.commandSafety, "read_only");
 	assert.deepEqual(action?.sourceExplanations, [
 		{
