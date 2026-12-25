@@ -147,7 +147,7 @@ test("a guessed project can show that an edit landed, never that it is absent", 
 });
 
 test("very long lines take a moment, and a search that gets too long is no answer", () => {
-	const long = Array.from({ length: 40_000 }, (_, i) => (i * 7919) % 10_007).join(","), start = performance.now();
+	const long = Array.from({ length: 40_000 }, (_, i) => (i * 7919) % 10_007).join(","), start = process.cpuUsage();
 	assert.equal(reason([edit(1, `${long};first`)], project(null, `${long};other`)), "reworked");
 	assert.equal(reason([edit(1, `y${"x".repeat(50_000)}`)], project(null, `${"x".repeat(25_000)}z`.repeat(20))), "reworked");
 	const names = Array.from({ length: 3_000 }, (_, i) => `const value${i} = compute${i * 7}(argument${i * 3});`), versions = [names.join("\n")];
@@ -159,7 +159,8 @@ test("very long lines take a moment, and a search that gets too long is no answe
 	const run = `y${"x".repeat(1_000)}`, part = (i: number) => `${"x".repeat(500)}${i}\n`.repeat(3);
 	assert.equal(reason([edit(1, run)], project(OLD, part(1))), "not-on-default-branch");
 	assert.equal(reason([edit(1, run)], project(OLD, ...Array.from({ length: 200 }, (_, i) => part(i)))), "reworked", "one limit for all versions of a line");
-	assert.ok(performance.now() - start < 20_000, `${performance.now() - start} ms`);
+	const { user, system } = process.cpuUsage(start);
+	assert.ok(user + system < 20_000_000, `${(user + system) / 1_000} ms of work`);
 });
 
 test("one limit holds for a whole edit, and beyond it there is only doubt or proof", () => {
@@ -174,7 +175,7 @@ test("one limit holds for a whole edit, and beyond it there is only doubt or pro
 	assert.equal(reason([edit(1, wide)], project(wide.replaceAll("(", "(\n"), OLD)), "reworked", "what stood there before took too long to find");
 	assert.equal(reason([edit(1, wide)], project(wide, `${wide}\n// other`)), "already-there", "whole lines cost nothing");
 	const { user, system } = process.cpuUsage(began);
-	assert.ok(user + system < 30_000_000, `${(user + system) / 1_000} ms`);
+	assert.ok(user + system < 30_000_000, `${(user + system) / 1_000} ms of work`);
 });
 
 test("a call without a result is unknown, and proves nothing about other edits", () => {
