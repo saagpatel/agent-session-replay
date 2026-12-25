@@ -4,7 +4,7 @@ import { commitHeader, shellCommand } from "../shell-evidence.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import { ATTR, type ExecResult, type Step, type Trace } from "../types.ts";
 import type { Lang } from "./commands.ts";
-import { isScratch, readCommand, resolvePath, type Stage, type Tool } from "./shell.ts";
+import { isScratch, oneOf, readCommand, resolvePath, type Stage, type Tool, worktreeOf } from "./shell.ts";
 import type { ReasonCode, StepRef } from "./types.ts";
 
 type Json = Record<string, unknown>;
@@ -32,6 +32,10 @@ export interface Act {
 	effect: Stage["effect"];
 	/** Null when the session does not say it; undefined for what is not a command. */
 	folder?: string | null;
+	/** A helper agent did it. */
+	helper?: boolean;
+	/** The folder of a worktree that it added to the repository of its own folder. */
+	worktree?: string;
 	/** It may have changed files, but surely made no commit. */
 	noCommit?: boolean;
 	/** An edited file; `sure` when the session shows that it was written. */
@@ -83,7 +87,7 @@ function readRaw(transcript: string): { raw: Map<string, Raw>; report: { text: s
 				if (b["type"] !== "tool_result") continue;
 				const text = (textOf(b["content"]) || [str(extra["stdout"]), str(extra["stderr"])].filter(Boolean).join("\n")).slice(-200_000);
 				Object.assign(of(str(b["tool_use_id"])), { text, answered: true, failed: b["is_error"] === true, files: list(obj(extra["bashEditDiff"])["files"]).map((f) => str(f["filePath"])).filter(Boolean),
-					background: !!extra["backgroundTaskId"] || /^Command (?:is )?running in background\b|\bwas (?:manually )?(?:moved to the background|backgrounded)\b/.test(text) });
+					background: !!extra["backgroundTaskId"] || /^Command (?:is )?running in background\b/.test(text) || /\bwas (?:manually )?(?:moved to the background|backgrounded)\b/.test(text) });
 			}
 		} else if (ev["type"] === "attachment" && obj(ev["attachment"])["type"] === "edited_text_file") seen.push({ path: str(obj(ev["attachment"])["filename"]), at });
 		// Codex
@@ -102,33 +106,33 @@ function readRaw(transcript: string): { raw: Map<string, Raw>; report: { text: s
 
 const clean = (text: string): string => text.replace(/\u001b\[[\d;?]*[A-Za-z]/g, "");
 /** Summaries the shared reader does not know: quiet pytest, unittest, Swift and Xcode. */
-const MORE_PASS = /^Tests:\s+(?:\d+ (?:skipped|todo), )+\d+ passed, \d+ total|^\s*\d+ passed\b.* in [\d.]+s\b|^[.sx]+\s*\[100%\]\s*$|^OK(?: \(.*\))?$|\bTest run with \d+ tests?\b.* passed\b|\bExecuted \d+ tests?, with 0 failures\b|^\*\* TEST SUCCEEDED \*\*/;
-const MORE_FAIL = /^\s*[1-9]\d* failed(?:, \d+ (?:passed|skipped)\b.*)?$|^\s*[1-9]\d* (?:failed|errors?)\b.* in [\d.]+s\b|^FAILED (?:\((?:failures|errors)=|\S+::)|\bTest run with .* failed\b|\bExecuted \d+ tests?, with [1-9]\d* failures?\b|^\*\* TEST FAILED \*\*/;
+const MORE_PASS = [/^Tests:\s+(?:\d+ (?:skipped|todo), )+\d+ passed, \d+ total/, /^\s*\d+ passed\b.* in [\d.]+s\b/, /^[.sx]+\s*\[100%\]\s*$/, /^OK(?: \(.*\))?$/, /\bTest run with \d+ tests?\b.* passed\b|\bExecuted \d+ tests?, with 0 failures\b/, /^\*\* TEST SUCCEEDED \*\*/];
+const MORE_FAIL = [/^\s*[1-9]\d* failed(?:, \d+ (?:passed|skipped)\b.*)?$/, /^\s*[1-9]\d* (?:failed|errors?)\b.* in [\d.]+s\b/, /^FAILED (?:\((?:failures|errors)=|\S+::)/, /\bTest run with .* failed\b|\bExecuted \d+ tests?, with [1-9]\d* failures?\b/, /^\*\* TEST FAILED \*\*/];
 /** At least one test passed: "0 passed" is not a passing run. */
-const SOME_PASSED = /\b[1-9]\d* (?:tests? )?pass(?:ed|ing)\b|^\s*[ℹ#] pass [1-9]|^Ran [1-9]|^ok\s+\S+\s+[\d.(]|^PASS\s*$|^[.sx]*\.[.sx]*\s*\[100%\]|\bExecuted [1-9]|\bTest run with [1-9]|^\*\* TEST SUCCEEDED/;
-const TYPE_ERROR = /\berror TS\d+\b|\bFound [1-9]\d* errors?\b|^error(?:\[E\d+\])?:|:\d+(?::\d+)?\s*-?\s*error\b|^[1-9]\d* errors?,/;
+const SOME_PASSED = [/\b[1-9]\d* (?:tests? )?pass(?:ed|ing)\b|\bExecuted [1-9]|\bTest run with [1-9]/, /^(?:\s*[ℹ#] pass [1-9]|Ran [1-9]|ok\s+\S+\s+[\d.(]|[.sx]*\.[.sx]*\s*\[100%\]|\*\* TEST SUCCEEDED)/, /^PASS\s*$/];
+const TYPE_ERROR = [/\berror TS\d+\b|\bFound [1-9]\d* errors?\b|:\d+(?::\d+)?\s*-?\s*error\b/, /^(?:error(?:\[E\d+\])?:|[1-9]\d* errors?,)/];
 /** The lines that only `tsc` or `mypy` write. Next to a linter only these count. */
-const OWN_TYPE_ERROR = /\berror TS\d+:|^\S+:\d+(?::\d+)?: error: .*\[[\w-]+\]$/;
+const OWN_TYPE_ERROR = [/\berror TS\d+:/, /^\S+:\d+(?::\d+)?: error: .*\[[\w-]+\]$/];
 const TYPES_CLEAN = /^\s*(?:Found 0 errors\b|0 errors, 0 warnings\b|Success: no issues found\b)/;
 
 /** The number of passed tests in a summary line. The count of test files is another one. */
-const PASSED = /^\s*(?:Tests:?\s(?:.{0,200}?\s)?|[ℹ#] pass |=+ (?:.{0,200}?\s)?|test result: ok\. |Ran )?(\d{1,9})(?= passed\b| passing\b| tests? in |\s*$)/;
+const PASSED = /^\s*(?:Tests:?\s(?:.{0,200}?\s)?|[ℹ#] pass |=+ (?:.{0,200}?\s)?|test result: ok\. |Ran )?(\d{1,9})(?:(?= passed\b| passing\b| tests? in )|(?=\s*$))/;
 /** Every line that one of the patterns can match holds one of these. */
-const TELLING = /pass|fail|error|ok|succe|issues|100%|^Ran /i;
+const TELLING = [/pass|fail|error|ok|succe|issues|100%/i, /^Ran /i];
 /** Reads an output line by line: what it lists, and which kind of test summary came last. */
 export function readOutput(output: string): { pass: boolean; fail: boolean; failLast: boolean; typeErrors: boolean; ownErrors: boolean; typesClean: boolean; counts: number[] } {
 	const out = { pass: false, fail: false, failLast: false, typeErrors: false, ownErrors: false, typesClean: false, counts: [] as number[] };
 	let some = false, passed = false;
 	for (const long of clean(output).split(/\r?\n/)) {
 		const line = long.slice(0, 1_000);
-		if (!TELLING.test(line)) continue;
-		const count = /pass|^Ran /.test(line) ? PASSED.exec(line)?.[1] : undefined;
+		if (!oneOf(TELLING, line)) continue;
+		const count = (line.includes("pass") || line.startsWith("Ran ")) ? PASSED.exec(line)?.[1] : undefined;
 		if (count !== undefined) out.counts.push(Number(count));
-		some ||= SOME_PASSED.test(line);
-		if (hasTestFailures(line) || MORE_FAIL.test(line)) out.fail = out.failLast = true;
-		else if (hasTestPasses(line) || MORE_PASS.test(line)) { passed = true; out.failLast = false; }
-		out.typeErrors ||= TYPE_ERROR.test(line);
-		out.ownErrors ||= OWN_TYPE_ERROR.test(line);
+		some ||= oneOf(SOME_PASSED, line);
+		if (hasTestFailures(line) || oneOf(MORE_FAIL, line)) out.fail = out.failLast = true;
+		else if (hasTestPasses(line) || oneOf(MORE_PASS, line)) { passed = true; out.failLast = false; }
+		out.typeErrors ||= oneOf(TYPE_ERROR, line);
+		out.ownErrors ||= oneOf(OWN_TYPE_ERROR, line);
 		out.typesClean ||= TYPES_CLEAN.test(line);
 	}
 	return { ...out, pass: some && passed && !out.fail, typesClean: out.typesClean && !out.typeErrors };
@@ -205,7 +209,7 @@ export function collectEvidence(trace: Trace, transcript: string): Evidence {
 		const output = r?.text ?? "", background = r?.background === true || obj(args)["run_in_background"] === true || results.some((x) => x.exit_code === null);
 		const over = timed ? r?.over ?? Infinity : Infinity;
 		const out = readOutput(one ? output.replace(/\\n/g, "\n") : output);
-		const add = (sub: number, act: Partial<Act>, text = command ?? name) => acts.push({ ref: { stepId: step.step_id, index, command: text, outputTail: clean(output).slice(-1_200) }, sub, from,
+		const add = (sub: number, act: Partial<Act>, text = command ?? name) => acts.push({ ref: { stepId: step.step_id, index, command: text, outputTail: clean(output).slice(-1_200) }, sub, from, helper: !!step.subagent_id,
 			to: background || !step.ended_at ? over : Date.parse(step.ended_at), effect: "quiet", shows: { tests: out.pass, types: out.typesClean }, ...act });
 		const edit = (sub: number, path: string, sure: boolean) => add(sub, { edit: { path, sure }, shows: { tests: false, types: false } }, path);
 		if (step.kind === "agent") {
@@ -227,10 +231,11 @@ export function collectEvidence(trace: Trace, transcript: string): Evidence {
 				const beside = stages.filter((s) => s !== stage && !(s.silent && !s.piped));
 				const muddled = beside.some((s) => s.effect === "quiet" || (s.effect === "other" && (exit !== "ok" || stages.indexOf(s) < i)) || (exit !== "ok" && !s.lint && (stage.tool?.kind === "types" || s.tool?.kind === "tests")));
 				const header = commitHeader(clean(output)), commits = stage.git === "commit" && !stage.words.includes("--dry-run") && (header || exit === "ok");
-				const push = stage.git === "push" && stage.effect !== "other" && !stage.words.some((w) => /^(?:-n|--dry-run|-d|--delete|--help)$|^:/.test(w));
+				const push = stage.git === "push" && stage.effect !== "other" && !stage.words.some((w) => w.startsWith(":") || /^(?:-n|--dry-run|-d|--delete|--help)$/.test(w));
 				const hooks = /^(?:commit|push)$/.test(stage.git ?? "") && hooksRan(stages, clean(output)), effect = hooks ? "other" : stage.effect;
 				const adds = stage.git === "add" ? stage.words.slice(2).flatMap((w) => (/^(?:-A|--all)$/.test(w) ? ["/"] : w.startsWith("-") ? [] : resolvePath(w, stage.folder) ?? [])) : [];
-				add(i * 10, { effect, folder: stage.folder, noCommit: stage.noCommit,
+				const tree = sure && /^git worktree add /.test(stage.words.join(" ")) ? worktreeOf(stage.words, stage.folder) : null;
+				add(i * 10, { effect, folder: stage.folder, noCommit: stage.noCommit, ...(tree ? { worktree: tree } : {}),
 					...(stage.tool ? { run: { ...stage.tool, ...runResult(stage.tool, exit, plain && !stage.piped, muddled, beside.length > 0, out), counts: out.counts } } : {}),
 					...(effect === "other" && !stage.noCommit && !stage.tool ? {
 						// The words of a git command are messages and branches, not runs.
@@ -253,8 +258,10 @@ export const isAfter = (a: Act, b: Act): boolean => (a.ref.index === b.ref.index
 /** Certainly before. */
 export const isBefore = (a: Act, b: Act): boolean => (a.ref.index === b.ref.index ? a.sub < b.sub : a.to <= b.from);
 
+/** In the folder or below it. */
+export const isUnder = (path: string, folder: string | null | undefined): boolean => !!folder && `${path}/`.startsWith(folder === "/" ? "/" : `${folder}/`);
 /** In the folder, but not in a worktree below it. */
-export const isInside = (path: string, folder: string | null | undefined): boolean => !!folder && `${path}/`.startsWith(folder === "/" ? "/" : `${folder}/`) && !/worktrees\//.test(path.slice(folder.length));
+export const isInside = (path: string, folder: string | null | undefined): boolean => isUnder(path, folder) && !/worktrees\//.test(path.slice(folder!.length));
 const DOCS = /\.(?:md|markdown|rst|adoc|png|jpe?g|gif|pdf|log)$|(?:^|\/)(?:LICENSE|CHANGELOG)$/i;
 const LANG: ReadonlyArray<[Lang, RegExp]> = [["js", /\.(?:[cm]?[jt]sx?|vue|svelte)$/], ["py", /\.pyi?$/], ["rs", /\.rs$/], ["go", /\.go$/], ["swift", /\.swift$/]];
 /** How an edited file relates to a run: "code" in its language, a file that "may" matter to it, one "outside" its reach, or "none". */
