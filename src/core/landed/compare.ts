@@ -15,7 +15,7 @@ export interface Version {
 /** What is left of the work that one edit may cost, in steps: about one compared character each. Below zero nobody can tell. */
 export interface Budget { left: number }
 /** One whole edit, all its lines and all versions together: a second or two of work. */
-export const editBudget = (): Budget => ({ left: 60_000_000 });
+export const editBudget = (): Budget => ({ left: 250_000_000 });
 /** Looking through text costs far less for each character than comparing two lines. */
 const SCANNED = 16;
 /** Pays for one search through a text. False when nothing is left for it. */
