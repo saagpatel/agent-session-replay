@@ -62,7 +62,7 @@ function mayHavePrompted(mode: string | null | undefined, tool: string): boolean
 }
 
 const NS_PER_MS = 1_000_000n;
-interface Stretch { agent: string | null; from: number; to: number }
+interface Stretch { from: number; to: number; helper: boolean }
 
 /**
  * One pass over each thread's events, oldest first; the file's order settles equal times.
@@ -81,7 +81,7 @@ export function readThreads(events: readonly TurnEvent[]): { working: Stretch[];
 	const working: Stretch[] = [], waits: Stretch[] = [];
 	const modes = new Map<string, string | null>();
 	for (const [agent, list] of threads) {
-		let from: number | undefined; // the model has been working since then, as far as the file shows
+		let from: number | undefined; // the input that the current response answers
 		let answered = false; // an output has followed the last input
 		let response: string | undefined;
 		let ended: number | undefined; // the turn's end, while nothing has followed it
@@ -91,21 +91,19 @@ export function readThreads(events: readonly TurnEvent[]): { working: Stretch[];
 			if (event.kind === "mode") mode = event.mode ?? null;
 			else if (event.kind === "output") {
 				if (event.step !== undefined) modes.set(event.step, mode);
-				const continues = answered && event.response === response;
-				if (from !== undefined && (continues || !answered)) {
-					if (at > from) working.push({ agent, from, to: at });
-					from = at;
-				} else from = undefined;
+				const continues = event.response === response;
+				if (from !== undefined && (continues || !answered)) working.push({ from, to: at, helper: agent !== null });
+				else from = undefined;
 				// A late line of the message that ended the turn moves the end; any other output undoes it.
 				ended = continues && ended !== undefined ? at : undefined;
 				answered = true;
 				response = event.response;
 			} else if (event.kind === "end") {
 				ended = at;
-				if (!answered || event.response === undefined || event.response !== response) from = undefined;
+				if (event.response !== response) from = undefined;
 				answered = true;
 			} else {
-				if (event.kind === "prompt" && agent === null && ended !== undefined && at > ended) waits.push({ agent, from: ended, to: at });
+				if (event.kind === "prompt" && ended !== undefined && at > ended) waits.push({ from: ended, to: at, helper: false });
 				if (event.kind === "prompt" || event.kind === "input" || (event.kind === "start" && opened)) ended = undefined;
 				from = at;
 				answered = false;
@@ -135,21 +133,9 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 	const kept = new Map(waitTrace.spans.filter((span) => stepById.get(span.id)?.kind !== "llm")
 		.map((span): [string, Span] => [span.id, { ...span, start_ns: BigInt(span.start_ns), end_ns: BigInt(span.end_ns) }]));
 	for (const span of kept.values()) if (span.parent_id !== null && !kept.has(span.parent_id)) span.parent_id = null;
-	const spawnedBy = new Map<string, Span>();
-	for (const step of steps) {
-		const spawned = step.attributes[ATTR.AGENT_SPAWNS], span = kept.get(step.step_id);
-		if (step.kind === "agent" && typeof spawned === "string" && span) spawnedBy.set(spawned, span);
-	}
-
 	const { working, waits, modes } = readThreads(trace.turn_events ?? []);
 	const spans: Span[] = [...kept.values()];
-	working.forEach(({ agent, from, to }, index) => {
-		const start_ns = offset(from), end_ns = offset(to);
-		// Inside its helper's span when it fits. A background helper outlives that span; its work stays at top level.
-		const helper = agent === null ? undefined : spawnedBy.get(agent);
-		const parent_id = helper && start_ns >= helper.start_ns && end_ns <= helper.end_ns ? helper.id : null;
-		spans.push({ id: `work:${index}`, parent_id, name: "working", category: "execution", start_ns, end_ns });
-	});
+	working.forEach(({ from, to }, index) => spans.push({ id: `work:${index}`, parent_id: null, name: "working", category: "execution", start_ns: offset(from), end_ns: offset(to) }));
 	const declared_gaps = waits.map(({ from, to }, index) => ({ id: `wait-${index}`, start_ns: offset(from), end_ns: offset(to), reason: "waiting on you" }));
 
 	let analysis: Analysis;
@@ -165,7 +151,7 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 		const span = part.span_id === null ? undefined : spanById.get(part.span_id);
 		const step = span ? stepById.get(span.id) : undefined;
 		if (!span) block = part.reason?.startsWith("declared:") ? "waiting_you" : "unexplained";
-		else if (!step) block = working[Number(span.id.slice(5))]?.agent ? "helpers" : "working";
+		else if (!step) block = working[Number(span.id.slice(5))]?.helper ? "helpers" : "working";
 		else if (step.kind === "agent" || step.subagent_id) block = "helpers";
 		else if (step.kind === "tool_call") {
 			const name = String(step.attributes[ATTR.TOOL_NAME] ?? "");
