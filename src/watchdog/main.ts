@@ -4,15 +4,14 @@
  *   node --experimental-strip-types src/watchdog/main.ts [--once] [--dry-run]
  *     [--interval 45] [--window 30] [--stall-quiet 600]
  *     [--adapter <path>] [--receipts <path>] [--state <path>]
- *     [--heartbeat <path>]
  *
  * Adapter resolution: --adapter flag > LOCAL_NOTIFICATION_ADAPTER env >
  * the installed local adapter path.
  *
  * Alert-only by contract: the only side effects are local adapter attempts,
  * the watchdog's dedupe-state file and, while watching, its heartbeat file.
- * The heartbeat holds the time, the process id and the boot id. It is not
- * written with --once or --dry-run.
+ * The heartbeat is `<state file>.heartbeat` and holds the time, the process id
+ * and the boot id. It is not written with --once or --dry-run.
  */
 
 import { homedir } from "node:os";
@@ -57,8 +56,6 @@ const { values: args } = parseArgs({
 				"state.json",
 			),
 		},
-		/** default: heartbeat.json beside the state file */
-		heartbeat: { type: "string" },
 	},
 });
 
@@ -83,7 +80,6 @@ const config: WatchdogConfig = {
 };
 
 const intervalMs = num("interval", args.interval) * 1000;
-const beatPath = heartbeatPath(args.state, args.heartbeat);
 
 let stopping = false;
 let stopSignal: NodeJS.Signals | undefined;
@@ -154,7 +150,7 @@ try {
 		);
 		const beat = config.dryRun
 			? undefined
-			: heartbeatWriter(beatPath, (message) => console.error(message));
+			: heartbeatWriter(heartbeatPath(args.state), (message) => console.error(message));
 		// Sequential loop, never overlapping ticks; a tick failure logs and continues.
 		while (!stopping) {
 			try {

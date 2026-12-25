@@ -6,8 +6,9 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
 export type Heartbeat = {
 	observed_at: string;
@@ -15,13 +16,12 @@ export type Heartbeat = {
 	boot_id: string;
 };
 
-/** The heartbeat sits beside the state file unless a path is given. */
-export function heartbeatPath(statePath: string, chosen?: string): string {
-	const path = resolve(chosen ?? join(dirname(statePath), "heartbeat.json"));
-	if (path === resolve(statePath)) {
-		throw new Error("--heartbeat must not be the state file");
-	}
-	return path;
+/**
+ * The state file's name with an ending of its own, in the same folder. It is
+ * not configurable, so it can never be the state file, its lock or its stage.
+ */
+export function heartbeatPath(statePath: string): string {
+	return `${resolve(statePath)}.heartbeat`;
 }
 
 /** Every start of the machine has its own id, on macOS and on Linux. */
@@ -38,18 +38,18 @@ export function readBootId(platform: string = process.platform): string {
 /** Readers see the old file or the new one, never half of one. */
 export function writeHeartbeat(path: string, beat: Heartbeat): void {
 	mkdirSync(dirname(path), { recursive: true });
-	const stage = join(dirname(path), `.heartbeat-${beat.pid}.tmp`);
+	// A fresh name each time: nothing else can own it, so removing it is safe.
+	const stage = `${path}.${randomUUID()}.tmp`;
+	const file = openSync(stage, "wx", 0o600);
 	try {
-		// "wx" never follows a link or reuses a file someone else put there.
-		writeFileSync(stage, `${JSON.stringify(beat)}\n`, { flag: "wx", mode: 0o600 });
+		try {
+			writeFileSync(file, `${JSON.stringify(beat)}\n`);
+		} finally {
+			closeSync(file);
+		}
 		renameSync(stage, path);
 	} catch (error) {
-		// A leftover from an earlier crash with the same pid must not block the next round.
-		try {
-			unlinkSync(stage);
-		} catch {
-			// Nothing was staged.
-		}
+		unlinkSync(stage);
 		throw error;
 	}
 }

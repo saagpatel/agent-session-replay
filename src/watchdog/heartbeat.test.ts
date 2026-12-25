@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { heartbeatPath, heartbeatWriter, readBootId, writeHeartbeat } from "./heartbeat.ts";
+import { heartbeatPath, heartbeatWriter, readBootId } from "./heartbeat.ts";
 
 const BOOT = "00000000-0000-4000-8000-000000000000";
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -33,19 +36,18 @@ test("a beat holds the time, the process id and the boot id, and nothing else", 
 	}
 });
 
-test("a leftover from a crash costs one round, then beats go on", () => {
+test("leftovers and strange files beside the beat are neither used nor removed", () => {
 	const { root, clean } = folder();
 	try {
-		const path = join(root, "heartbeat.json");
-		writeHeartbeat(path, { observed_at: "first", pid: 7, boot_id: BOOT });
-		writeFileSync(join(root, ".heartbeat-7.tmp"), '{"observed_at":"ha');
-		const warnings: string[] = [];
-		const beat = heartbeatWriter(path, (line) => warnings.push(line), () => BOOT, 7);
+		const path = join(root, "state.json.heartbeat");
+		const strange = [`${path}.tmp`, `${path}.7.tmp`, join(root, ".heartbeat-7.tmp")];
+		for (const file of strange) writeFileSync(file, "not ours");
+		const beat = heartbeatWriter(path, assert.fail, () => BOOT, 7);
 		beat(new Date(1000));
-		assert.equal(JSON.parse(readFileSync(path, "utf8")).observed_at, "first");
 		beat(new Date(2000));
 		assert.equal(JSON.parse(readFileSync(path, "utf8")).observed_at, new Date(2000).toISOString());
-		assert.equal(warnings.length, 1);
+		for (const file of strange) assert.equal(readFileSync(file, "utf8"), "not ours");
+		assert.equal(readdirSync(root).length, strange.length + 1);
 	} finally {
 		clean();
 	}
@@ -75,10 +77,23 @@ test("a failing write warns once, never throws, and warns again after a recovery
 	}
 });
 
-test("the path defaults to the state file's folder and never is the state file", () => {
-	assert.equal(heartbeatPath("/a/b/state.json"), "/a/b/heartbeat.json");
-	assert.equal(heartbeatPath("/a/b/state.json", "/c/beat.json"), "/c/beat.json");
-	assert.throws(() => heartbeatPath("/a/b/state.json", "/a/b/../b/state.json"), /state file/);
+test("the beat has its own name beside the state file, its lock and its stage", () => {
+	const { root, clean } = folder();
+	try {
+		const real = join(root, "real");
+		mkdirSync(real);
+		symlinkSync(real, join(root, "alias"));
+		const state = join(real, "state.json");
+		const others = [state, `${state}.lock`, `${state}.owned-stage.tmp`];
+		for (const file of others) writeFileSync(file, "kept");
+		const path = heartbeatPath(join(root, "alias", "state.json"));
+		assert.equal(path, join(root, "alias", "state.json.heartbeat"));
+		heartbeatWriter(path, assert.fail, () => BOOT, 7)(new Date());
+		for (const file of others) assert.equal(readFileSync(file, "utf8"), "kept");
+		assert.equal(readdirSync(real).length, others.length + 1);
+	} finally {
+		clean();
+	}
 });
 
 test("this machine gives a boot id that stays the same", () => {
@@ -95,9 +110,13 @@ test("the real loop beats while it turns, stops when frozen, and goes on after",
 			"--experimental-strip-types", fileURLToPath(new URL("./main.ts", import.meta.url)),
 			"--interval", "0.1", "--adapter", join(root, "no-adapter"), "--receipts", join(root, "receipts"),
 			"--state", state, ...flags,
-		], { env: { HOME: join(root, "home"), PATH: process.env.PATH ?? "" }, stdio: "ignore" });
+		], { env: { HOME: join(root, "home"), PATH: process.env.PATH ?? "" }, stdio: ["ignore", "pipe", "ignore"] });
 		children.push(child);
-		return { child, beat: join(root, name, "heartbeat.json") };
+		const run = { child, beat: `${state}.heartbeat`, rounds: 0 };
+		createInterface({ input: child.stdout }).on("line", (line) => {
+			if (line.startsWith("automation_completion: ")) run.rounds += 1;
+		});
+		return run;
 	};
 	const time = (path: string) => (JSON.parse(readFileSync(path, "utf8")) as { observed_at: string }).observed_at;
 	const until = async (what: string, condition: () => boolean) => {
@@ -132,8 +151,10 @@ test("the real loop beats while it turns, stops when frozen, and goes on after",
 		await closed(loop.child);
 		assert.ok(time(loop.beat), "a killed loop leaves a whole file");
 
-		await closed(once.child);
+		assert.equal(await closed(once.child), 0);
+		assert.equal(once.rounds, 1);
 		assert.equal(existsSync(once.beat), false, "--once must not beat");
+		await until("two finished dry-run rounds", () => quiet.rounds >= 2);
 		assert.equal(existsSync(quiet.beat), false, "--dry-run must not beat");
 	} finally {
 		for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
