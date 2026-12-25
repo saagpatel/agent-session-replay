@@ -30,3 +30,14 @@ fixtures/generated/
 # local replay exports
 *.mp4
 exports/
+
+# Keys and signing files never belong in Git
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.p8
+*.key
+id_ed25519
+*.mobileprovision
