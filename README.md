@@ -189,6 +189,16 @@ Absent says nothing about other branches, open pull requests, or anything after 
 
 Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell command wrote. A file is followed by its path, so work that moved to another file is absent. If someone else brought the same lines after the edit, or removed the same lines, it reads as kept. A Write or edit at the same path that was meant for another branch marks the earlier edit as undone.
 
+## Where restarts still pass
+
+A tool that saves the files after every step of a run can restart a failed run from several of those steps and test each result. The app shows what came out, one lamp for each step: how many of its usable tries passed, and one sentence, for example "Green turns red between step 3 and step 4: step 4 probably sank the run." A restart that broke off without passing counts neither for nor against its step. The sentence says "Not clear" when tries from one step disagree, when a later step passes after an earlier one failed, or when a step has fewer than three usable tries. The app only reads the file. It restarts nothing.
+
+Drop the session and the result file together on the start screen. For a session with edits you can also open the file later, with the button in the panel "Which edits landed".
+
+The file is JSON and its name ends in `.json`. At the top it has `format` (`"sank/1"`), `session`, `project`, `model` (or null), `made_at` (UTC, to the second), `verdict` and `lamps`. Each lamp has `step` (0 is the start, and only states with a changed file count), `tool`, `passes`, `green` (more than half passed) and `tries`. Each try has `passed`, `seconds`, `turns`, `cost_usd`, `trouble` (why it broke off) and `kept` (the branch it was kept as). The last four can be null. `tool` is Bash, Edit, MultiEdit, Write, NotebookEdit, or empty when no tool call made the step, as at the start. A lamp can also have `tool_use_id`, the id of the tool call it was saved after, or an empty text when there was none. Only with an id does it become a button that opens its step, because the step number alone does not say which call it was.
+
+The app refuses a file that is damaged, too large (8 MB, 100 lamps, 100 tries for each), of another version, or made from another session. It does not show the file's own `verdict`.
+
 ## Export Equivalence
 
 A replay is equivalent when it preserves evidenced causal order and its caption references; this is not frame equality. A version 1 manifest identifies the source by run ID, step count and digest, then lists scenes with inclusive source ranges, played step IDs and optional `durationMs`, plus `shows` captions with references or `because` captions with a cause and effect. The digest detects changes but is not a security hash.
