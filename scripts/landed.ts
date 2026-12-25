@@ -74,21 +74,6 @@ export class Projects {
 	}
 }
 
-/** Pull requests the session itself opened: Claude Code's own link records. */
-export function sessionPullRequests(text: string): Map<string, Set<number>> {
-	const byRepo = new Map<string, Set<number>>();
-	for (const line of text.split("\n")) {
-		if (!line.includes('"pr-link"')) continue;
-		try {
-			const entry = JSON.parse(line);
-			if (entry.type !== "pr-link" || typeof entry.prRepository !== "string" || !Number.isSafeInteger(entry.prNumber)) continue;
-			const repo = entry.prRepository.toLowerCase();
-			byRepo.set(repo, (byRepo.get(repo) ?? new Set()).add(entry.prNumber));
-		} catch { /* a cut-off line holds no link */ }
-	}
-	return byRepo;
-}
-
 function pullRequest(repo: string, number: number, dir: string): PullRequest | null {
 	const view = run("gh", ["pr", "view", String(number), "--repo", repo, "--json", "state,mergeCommit,files"]);
 	if (!view) return null;
@@ -110,18 +95,17 @@ export function judgeSession(path: string, places: Projects): { verdicts: EditVe
 	const { main, helpers } = readSession(path);
 	const { trace } = parseTranscript(main, helpers);
 	const placed = sessionEdits(trace).map((edit) => ({ edit, ...places.place(edit.file) }));
-	const linked = sessionPullRequests(main);
 	const projects = new Map<string, Project>(), notes: string[] = [];
 	for (const dir of new Set(placed.flatMap((item) => item.project ?? []))) {
 		const today = (git(dir, "rev-parse", "--verify", "-q", "origin/HEAD") ?? git(dir, "rev-parse", "--verify", "-q", "HEAD"))?.trim();
 		if (!today) continue;
 		const repo = github(dir);
-		const pullRequests = repo ? [...(linked.get(repo) ?? [])].flatMap((number) => pullRequest(repo, number, dir) ?? []) : [];
+		const pullRequests = repo ? (trace.pull_requests ?? []).filter((link) => link.repo === repo).flatMap(({ number }) => pullRequest(repo, number, dir) ?? []) : [];
 		for (const { number, state, merge } of pullRequests) if (state === "merged" && !merge) notes.push(`${repo} ${number}: git here does not have the merge commit. Run git fetch in ${dir}.`);
 		const before = git(dir, "rev-list", "-1", "--first-parent", `--before=${trace.run.started_at}`, today)?.trim() || null;
 		projects.set(dir, { snapshot: gitSnapshot(dir), before, today, pullRequests });
 	}
-	return { verdicts: judgeEdits(placed, projects), notes };
+	return { verdicts: judgeEdits(placed, projects, trace.final_report), notes };
 }
 
 function main(args = process.argv.slice(2)): void {
@@ -132,6 +116,8 @@ function main(args = process.argv.slice(2)): void {
 	const summary = summarize(verdicts);
 	if (args.includes("--json")) { console.log(JSON.stringify({ summary, notes, verdicts }, null, 1)); return; }
 	console.log(summaryLine(summary));
+	const claimed = verdicts.filter((verdict) => verdict.claimed);
+	if (claimed.length) console.log(`The final report still names ${claimed.length} dropped: ${claimed.map((verdict) => `#${verdict.edit.number} ${verdict.path}`).join(", ")}`);
 	for (const note of notes) console.log(note);
 	for (const v of verdicts.filter((verdict) => verdict.mark === "dropped" || verdict.mark === "unknown")) {
 		console.log(`${v.mark.padEnd(8)}#${v.edit.number} ${v.path} (${v.reason}${v.replacedBy ? ` #${v.replacedBy}` : ""}${v.pullRequest ? `, pull request ${v.pullRequest}` : ""})`);

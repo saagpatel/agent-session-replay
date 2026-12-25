@@ -87,6 +87,10 @@ test("the summary counts each mark and names edits outside every project", () =>
 	assert.equal(summaryLine(summary), "1 kept, 0 dropped, 0 unknown. Still in the project today: 1. 1 more was outside every project.");
 });
 
+test("a session without edits in the project says so in words", () => {
+	assert.equal(summaryLine({ kept: 0, dropped: 0, unknown: 0, outside: 2, stillThere: 0 }, "this project"), "No edits to judge. 2 were outside this project.");
+});
+
 test("edits come from successful calls only, in order, with whitespace ignored", () => {
 	const call = (n: number, name: string, input: object) => ({ type: "assistant", uuid: `a${n}`, sessionId: "s", timestamp: `2026-06-20T10:0${n}:00.000Z`, message: { content: [{ type: "tool_use", id: `t${n}`, name, input }] } });
 	const result = (n: number, is_error = false) => ({ type: "user", uuid: `r${n}`, sessionId: "s", timestamp: `2026-06-20T10:0${n}:01.000Z`, message: { content: [{ type: "tool_result", tool_use_id: `t${n}`, content: "done", is_error }] } });

@@ -9,12 +9,14 @@ import type { Step, Trace } from "../core/types.ts";
 import { buildTimeline, type TimelineView } from "../core/view/timeline.ts";
 import { DropZone, type DropPayload } from "./components/DropZone.tsx";
 import { FindingsPanel } from "./components/FindingsPanel.tsx";
+import { LandedPanel } from "./components/LandedPanel.tsx";
 import { type LoadedRun, RunDiffLoader } from "./components/RunDiffLoader.tsx";
 import { RunDiffView } from "./components/RunDiffView.tsx";
 import { RunHeader } from "./components/RunHeader.tsx";
 import { StepInspector } from "./components/StepInspector.tsx";
 import { TimeStripView } from "./components/TimeStrip.tsx";
 import { Waterfall } from "./components/Waterfall.tsx";
+import { askProject, canReadProjects, chooseProject } from "./project.ts";
 import { buildTimeStrip, type TimeStrip } from "../core/wait-anatomy/time-strip.ts";
 
 interface LoadedSession {
@@ -182,6 +184,16 @@ export function App() {
 						timeline={loaded.timeline}
 					/>
 					<TimeStripView strip={loaded.strip} />
+					{canReadProjects() && loaded.harness === "claude-code" ? (
+						<LandedPanel
+							key={loaded.trace.run.run_id}
+							trace={loaded.trace}
+							choose={chooseProject}
+							ask={askProject}
+							onSelect={selectStep}
+							onError={setError}
+						/>
+					) : null}
 					<div className="main">
 						<div className="waterfall-wrap">
 							<Waterfall

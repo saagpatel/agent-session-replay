@@ -53,6 +53,8 @@ pub struct Project {
     /// The folder's own name, used to recognize worktrees that are gone.
     pub name: String,
     pub root: PathBuf,
+    /// "owner/name" on GitHub, in lower case, when the project has one.
+    pub github: Option<String>,
 }
 
 /// Runs git with settings that keep a repository's own configuration from starting other programs.
@@ -86,7 +88,14 @@ pub fn open(folder: &Path) -> Result<Project, String> {
     let common = PathBuf::from(common);
     let root = if common.ends_with(".git") { common.parent().unwrap_or(&common).to_owned() } else { common };
     let name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Project { name, root })
+    let github = line(&root, &["config", "--get", "remote.origin.url"]).ok().and_then(|url| github_name(&url));
+    Ok(Project { name, root, github })
+}
+
+fn github_name(url: &str) -> Option<String> {
+    let rest = url.split_once("github.com")?.1.trim_start_matches([':', '/']);
+    let name = rest.trim_end_matches('/').trim_end_matches(".git").to_lowercase();
+    (name.split('/').count() == 2 && name.split('/').all(|part| !part.is_empty())).then_some(name)
 }
 
 fn is_commit(text: &str) -> bool {
@@ -258,6 +267,13 @@ mod tests {
     #[test]
     fn a_folder_without_git_is_refused() {
         assert!(open(Path::new("/")).is_err());
+    }
+
+    #[test]
+    fn github_names_come_from_both_kinds_of_address() {
+        assert_eq!(github_name("https://github.com/Some/App.git"), Some("some/app".into()));
+        assert_eq!(github_name("git@github.com:some/app"), Some("some/app".into()));
+        assert_eq!(github_name("https://example.com/some/app"), None);
     }
 
     #[test]

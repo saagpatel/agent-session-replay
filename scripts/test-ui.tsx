@@ -23,6 +23,30 @@ assert.match(start, /Drop a session folder \/ \.jsonl files/);
 assert.match(start, /Compare two runs of the same task/);
 assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 
+// ---- Which edits landed ---------------------------------------------------
+
+{
+	const { LandedPanel, LandedResult } = await import("../src/ui/components/LandedPanel.tsx");
+	const { canReadProjects } = await import("../src/ui/project.ts");
+	type EditVerdict = import("../src/core/landed/verdict.ts").EditVerdict;
+	const verdict = (number: number, over: Partial<EditVerdict>): EditVerdict => ({
+		edit: { stepId: `s${number}`, number, file: "", added: [], removed: [], whole: null }, project: "app", path: `src/file-${number}.ts`,
+		mark: "kept", reason: "landed", pullRequest: 12, share: 1, stillThere: true, replacedBy: null, claimed: false, ...over,
+	});
+	const html = renderToStaticMarkup(<LandedResult project="app" onSelect={() => {}} verdicts={[
+		verdict(1, {}), verdict(2, { mark: "dropped", reason: "replaced-later", replacedBy: 5, stillThere: null }),
+		verdict(3, { mark: "dropped", reason: "not-in-merge", claimed: true, stillThere: null }), verdict(4, { mark: "unknown", reason: "too-small", pullRequest: null, stillThere: null }),
+	]} />);
+	assert.match(html, /1 kept, 2 dropped, 1 unknown\. Still in the project today: 1\./);
+	assert.ok(html.indexOf("file-3") < html.indexOf("file-2"), "what the report still claims comes first");
+	assert.match(html, /Pull request 12 changed this file without it\./);
+	assert.match(html, /Edit 5 undid it\./);
+	assert.doesNotMatch(html, /file-1/, "kept edits are counted, not listed");
+	const panel = renderToStaticMarkup(<LandedPanel trace={{} as never} choose={async () => null} ask={async () => { throw new Error("not asked"); }} onSelect={() => {}} onError={() => {}} />);
+	assert.match(panel, /Check which edits landed/);
+	assert.equal(canReadProjects(), false, "a browser page offers no project check");
+}
+
 // ---- Run Diff -------------------------------------------------------------
 
 {

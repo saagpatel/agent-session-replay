@@ -42,6 +42,8 @@ export interface EditVerdict extends PlacedEdit {
 	stillThere: boolean | null;
 	/** The later edit in the same session that took these lines out again. */
 	replacedBy: number | null;
+	/** A dropped edit whose file the final report still names, with nothing kept in that file. */
+	claimed: boolean;
 }
 
 type Finding = Pick<EditVerdict, "mark" | "reason" | "share"> & { pullRequest: number | null; at: string | null };
@@ -91,12 +93,12 @@ function judge({ edit, path }: PlacedEdit, project: Project): Finding {
 }
 
 /** Mark every edit by looking for its own lines in the commits that reached its project. */
-export function judgeEdits(placed: readonly PlacedEdit[], projects: ReadonlyMap<string, Project>): EditVerdict[] {
-	return placed.map((item): EditVerdict => {
+export function judgeEdits(placed: readonly PlacedEdit[], projects: ReadonlyMap<string, Project>, finalReport = ""): EditVerdict[] {
+	const verdicts = placed.map((item): EditVerdict => {
 		const project = item.project === null ? undefined : projects.get(item.project);
-		if (!project) return { ...item, mark: "outside", reason: "outside-every-project", pullRequest: null, share: 0, stillThere: null, replacedBy: null };
+		if (!project) return { ...item, mark: "outside", reason: "outside-every-project", pullRequest: null, share: 0, stillThere: null, replacedBy: null, claimed: false };
 		const { at: _at, ...finding } = judge(item, project);
-		const verdict: EditVerdict = { ...item, ...finding, stillThere: null, replacedBy: null };
+		const verdict: EditVerdict = { ...item, ...finding, stillThere: null, replacedBy: null, claimed: false };
 		if (verdict.mark === "kept") {
 			const body = squash(project.snapshot.read(project.today, item.path) ?? "");
 			const before = project.before === null ? "" : squash(project.snapshot.read(project.before, item.path) ?? "");
@@ -109,6 +111,17 @@ export function judgeEdits(placed: readonly PlacedEdit[], projects: ReadonlyMap<
 		}
 		return verdict;
 	});
+	const file = (v: EditVerdict) => JSON.stringify([v.project, v.path]);
+	const kept = new Set(verdicts.filter((v) => v.mark === "kept").map(file));
+	for (const v of verdicts) v.claimed = v.mark === "dropped" && !kept.has(file(v)) && names(finalReport, v.path);
+	return verdicts;
+}
+
+/** Whether a report names a file: its path, or its name as a whole word. */
+function names(report: string, path: string): boolean {
+	const name = path.split("/").at(-1)!;
+	const at = report.indexOf(name);
+	return at >= 0 && !/[\w-]/.test(report[at - 1] ?? "") && !/[\w-]/.test(report[at + name.length] ?? "");
 }
 
 export interface EditSummary { kept: number; dropped: number; unknown: number; outside: number; stillThere: number }
@@ -118,7 +131,8 @@ export function summarize(verdicts: readonly EditVerdict[]): EditSummary {
 	return { kept: count("kept"), dropped: count("dropped"), unknown: count("unknown"), outside: count("outside"), stillThere: verdicts.filter((verdict) => verdict.stillThere).length };
 }
 
-export function summaryLine(s: EditSummary): string {
-	const outside = s.outside ? ` ${s.outside} more ${s.outside === 1 ? "was" : "were"} outside every project.` : "";
+export function summaryLine(s: EditSummary, where = "every project"): string {
+	const outside = s.outside ? ` ${s.outside} more ${s.outside === 1 ? "was" : "were"} outside ${where}.` : "";
+	if (s.kept + s.dropped + s.unknown === 0) return `No edits to judge.${outside.replace(" more", "")}`;
 	return `${s.kept} kept, ${s.dropped} dropped, ${s.unknown} unknown. Still in the project today: ${s.stillThere}.${outside}`;
 }

@@ -481,6 +481,8 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	let lastMode: string | null = null;
 	let modeSeq = 0;
 	const promptTimes: string[] = [];
+	let finalReport: string | undefined;
+	const pullRequests = new Map<string, { repo: string; number: number }>();
 	const inputTimes: string[] = [];
 	const permissionMarks: Array<{ at: string; mode: string }> = [];
 	const markPermission = (at: string, mode: string | undefined) => {
@@ -499,6 +501,11 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 			markPermission(ts, etype === "permission-mode" ? str(ev["permissionMode"]) : etype === "user" ? str(ev["permissionMode"]) : undefined);
 		}
 
+		if (etype === "assistant" && !ev["isSidechain"]) finalReport = contentText(ev) ?? finalReport;
+		if (etype === "pr-link" && str(ev["prRepository"]) && Number.isSafeInteger(ev["prNumber"])) {
+			const link = { repo: (ev["prRepository"] as string).toLowerCase(), number: ev["prNumber"] as number };
+			pullRequests.set(`${link.repo}#${link.number}`, link);
+		}
 		if (etype === "assistant") {
 			steps.push(llmStep(ev, subId, ts, idx));
 			contentBlocks(ev).forEach((block, j) => {
@@ -560,6 +567,8 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	promptTimes.sort(byTime);
 	return { plumbline_version: PLUMBLINE_VERSION, run, steps,
 		...(externalParents.length ? { external_parent_ids: externalParents } : {}),
+		...(finalReport ? { final_report: finalReport } : {}),
+		...(pullRequests.size ? { pull_requests: [...pullRequests.values()] } : {}),
 		...(promptTimes.length ? { human_prompt_times: promptTimes } : {}),
 		...(inputTimes.length ? { input_times: inputTimes.sort(byTime) } : {}),
 		...(permissionMarks.length ? { permission_marks: permissionMarks } : {}),

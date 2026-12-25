@@ -91,6 +91,10 @@ export interface Trace {
 	unsupported_records?: number;
 	/** Parser-known event IDs deliberately omitted from steps (for parent links). */
 	external_parent_ids?: string[];
+	/** The agent's last main-thread message: what it said it did. */
+	final_report?: string;
+	/** Pull requests Claude Code linked to this session, by GitHub name and number. */
+	pull_requests?: Array<{ repo: string; number: number }>;
 	/** Timestamps of human prompts, oldest first. Tool results, injected reminders,
 	 * slash command output and sidechain messages are not human prompts. */
 	human_prompt_times?: string[];
