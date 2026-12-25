@@ -8,14 +8,17 @@
  * Adapter resolution: --adapter flag > LOCAL_NOTIFICATION_ADAPTER env >
  * the installed local adapter path.
  *
- * Alert-only by contract: the only side effects are local adapter attempts
- * and the watchdog's dedupe-state file.
+ * Alert-only by contract: the only side effects are local adapter attempts,
+ * the watchdog's dedupe-state file and, while watching, its heartbeat file.
+ * The heartbeat is `<state file>.heartbeat` and holds the time, the process id
+ * and the boot id. It is not written with --once or --dry-run.
  */
 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { localNotificationDefaults } from "./config.ts";
+import { heartbeatWriter } from "./heartbeat.ts";
 import {
 	terminalLine,
 	terminalStateForFailure,
@@ -145,10 +148,15 @@ try {
 			`watchdog: watching (interval ${intervalMs / 1000}s, window ${config.windowMinutes}m, ` +
 				`adapter ${config.localAdapterPath}${config.dryRun ? ", DRY-RUN" : ""})`,
 		);
+		const beat = config.dryRun
+			? undefined
+			: heartbeatWriter(args.state, (message) => console.error(message));
 		// Sequential loop, never overlapping ticks; a tick failure logs and continues.
 		while (!stopping) {
 			try {
 				await runOnce();
+				// Only a finished round counts. A crashed one leaves the old beat to age.
+				beat?.(new Date());
 			} catch (err) {
 				console.error(`watchdog: tick crashed: ${String(err)}`);
 			}
