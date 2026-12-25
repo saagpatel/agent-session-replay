@@ -258,7 +258,12 @@ body {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-/* Each block pairs a color with its own pattern, so color is never the only cue. */
+/* Each block pairs a color with its own pattern, so color is never the only cue.
+   High-contrast modes would drop both and leave an empty bar. */
+.time-strip__seg,
+.time-strip__swatch {
+	forced-color-adjust: none;
+}
 .block--working {
 	background: var(--kind-llm);
 }
@@ -284,8 +289,8 @@ body {
 	margin: 0;
 	padding: 0;
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-	gap: 4px 18px;
+	grid-template-columns: repeat(3, minmax(0, 270px));
+	gap: 4px 36px;
 }
 .time-strip__legend li {
 	display: grid;
@@ -325,7 +330,8 @@ body {
 		padding: 10px 12px 12px;
 	}
 	.time-strip__legend {
-		grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		column-gap: 24px;
 	}
 }
 @media (max-width: 600px) {
@@ -333,13 +339,13 @@ body {
 	.time-strip__seg-text {
 		display: none;
 	}
+	.time-strip__legend {
+		grid-template-columns: 1fr;
+	}
 }
 @media (max-width: 480px) {
 	.time-strip__sentence strong {
 		font-size: 14px;
-	}
-	.time-strip__legend {
-		grid-template-columns: 1fr;
 	}
 }
 
@@ -354,6 +360,11 @@ body {
 	display: flex;
 	flex-direction: column;
 	min-height: 0;
+	overflow-y: auto;
+}
+/* In a small window the page scrolls, so the header and the time strip never squeeze the timeline away. */
+.session-view > .main {
+	min-height: 360px;
 }
 .waterfall-wrap {
 	flex: 1;

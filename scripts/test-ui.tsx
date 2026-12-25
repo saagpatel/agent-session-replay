@@ -420,7 +420,8 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	assert.equal(both?.name, "m.jsonl +1");
 	assert.ok(both?.text.startsWith(mainRow));
 	const empty = buildTimeStrip(parseTranscript(JSON.stringify({ type: "user", sessionId: "s", uuid: "u", timestamp: "2026-01-01T00:00:00.000Z", message: { role: "user", content: "hi" } })).trace);
-	assert.match(renderToStaticMarkup(<TimeStripView strip={empty} />), /No measurable time in this session\./);
+	assert.match(renderToStaticMarkup(<TimeStripView strip={empty} />), /label">Where the time went<\/span><span>No measurable time in this session\.</);
+	assert.match(readFileSync("src/ui/styles.css", "utf8"), /\.time-strip__seg,\s*\.time-strip__swatch \{\s*forced-color-adjust: none;/, "high contrast keeps the bar");
 }
 
 console.log("UI SSR replay checks passed");

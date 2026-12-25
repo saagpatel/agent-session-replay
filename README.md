@@ -57,7 +57,7 @@ The strip never claims more than the file shows. When the file does not say, the
 
 **Limits.** A line with no readable time of its own starts and ends nothing. It is left out and counted in a note. Only a permission mode applies without one, from its place in the file. A line repeated with the same id counts once, and a copy of a tool call without a time never replaces the one with a time. A session whose first and last events are more than 104 days apart cannot be measured exactly and says so. With several files the main transcript is read first.
 
-A session with no measurable time says so instead of drawing a strip. Blocks too thin to see in the bar still appear in the legend with their time.
+A session with no measurable time says so instead of drawing a strip. The legend under the bar names all six blocks with their time and share, also those too thin to read in the bar. Screen readers get the same words and times.
 
 ## Run Diff (experimental)
 
