@@ -1,8 +1,8 @@
-import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from "node:fs";
 import { resolve, join } from "node:path";
-import { spawnSync } from "node:child_process";
 import { parseTranscript } from "../src/core/parse.ts";
 import { toWaitTrace } from "../src/core/wait-anatomy/export.ts";
+import { measureSession } from "../src/core/wait-anatomy/time-strip.ts";
 
 /** Claude Code keeps subagent transcripts in `<session>/subagents/*.jsonl`; a missing directory is expected. */
 function readSidechains(sessionPath: string): string[] {
@@ -19,28 +19,16 @@ if (args.length !== 3 || args[1] !== "--out" || !args[0] || !args[2]) {
 	console.error("Usage: node --experimental-strip-types scripts/wait-anatomy.ts <session.jsonl> --out <dir>");
 	process.exit(1);
 }
-const { waitTrace } = toWaitTrace(parseTranscript(readFileSync(args[0], "utf8"), readSidechains(args[0])).trace);
-if (waitTrace.window_ns[1] <= waitTrace.window_ns[0]) {
-	console.log("No measurable time in this session (window is zero-length); nothing to analyze.");
-	process.exit(0);
-}
-// Traceglass storage refuses symlinked path components, so hand it the real path.
-mkdirSync(resolve(args[2]), { recursive: true });
-const out = realpathSync(resolve(args[2]));
-const tracePath = join(out, "wait-trace.json");
-const analysisPath = join(out, "analysis.json");
-const reportPath = join(out, "report.html");
-const root = process.env.TRACEGLASS_ROOT ? resolve(process.env.TRACEGLASS_ROOT) : undefined;
-if (root && (existsSync(analysisPath) || existsSync(reportPath))) throw new Error("Analysis or report output already exists");
-writeFileSync(tracePath, JSON.stringify(waitTrace, null, 2) + "\n", { flag: "wx" });
-if (!root) {
-	console.log("Set TRACEGLASS_ROOT to a traceglass checkout and run: python3 -m traceglass.wait_anatomy analyze " + tracePath + " --json " + analysisPath);
-	console.log("Then run: python3 -m traceglass.wait_anatomy report " + tracePath + " --html " + reportPath);
-} else {
-	const python = process.env.TRACEGLASS_PYTHON || "python3";
-	for (const engineArgs of [["analyze", tracePath, "--json", analysisPath], ["report", tracePath, "--html", reportPath]]) {
-		const result = spawnSync(python, ["-m", "traceglass.wait_anatomy", ...engineArgs], { cwd: root, env: { ...process.env, PYTHONPATH: root }, stdio: "inherit" });
-		if (result.error) throw result.error;
-		if (result.status !== 0) throw new Error(`Traceglass ${engineArgs[0]} failed (status ${result.status ?? "unknown"})`);
-	}
-}
+const { trace } = parseTranscript(readFileSync(args[0], "utf8"), readSidechains(args[0]));
+const { strip, analysis, path } = measureSession(trace);
+console.log(strip.sentence);
+if (!strip.measurable || !analysis) process.exit(0);
+for (const block of strip.blocks) console.log(`${block.label.padEnd(20)} ${block.text.padStart(10)}  ${(block.share * 100).toFixed(1).padStart(5)}%`);
+for (const note of strip.notes) console.log(`Note: ${note}`);
+const out = resolve(args[2]);
+mkdirSync(out, { recursive: true });
+const plain = (value: unknown) => JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? v.toString() : v), 2) + "\n";
+// Fails if the files already exist, so an earlier result is never overwritten.
+writeFileSync(join(out, "wait-trace.json"), JSON.stringify(toWaitTrace(trace).waitTrace, null, 2) + "\n", { flag: "wx" });
+writeFileSync(join(out, "time-strip.json"), plain({ strip, window_ns: analysis.window_ns, critical_path: path, totals_ns: analysis.totals_ns }), { flag: "wx" });
+console.log(`Wrote wait-trace.json and time-strip.json to ${out}`);

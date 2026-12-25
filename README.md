@@ -27,7 +27,29 @@ Run `pnpm check` before changing parser or detector behavior. Use the desktop re
 ## Features
 
 - Drop a Claude Code or Codex transcript to inspect a proportional timeline, findings, tool calls, and session integrity.
+- See where the hours went: every opened session shows one strip and one sentence, for example "Longest block: waiting on you, 41 min" (see below).
 - Compare two runs of the same task with Run Diff, for example one by Claude Code and one by Codex (see below).
+
+## Where the time went
+
+Every opened session shows one strip under the run header. Its six blocks add up exactly to wall clock time (first event to last event). The strip is built in `src/core/wait-anatomy/`: a pure TypeScript critical-path engine (`critical-path.ts`, bigint nanoseconds, so epoch-scale times stay exact) and the session rules in `time-strip.ts`. Run `node --experimental-strip-types scripts/wait-anatomy.ts <session.jsonl> --out <dir>` to print the blocks and write them as JSON.
+
+The engine walks back from the end of the run and always picks the span that finished last, so overlapping work is never counted twice. It matches the 25 synthetic worked examples in `fixtures/wait-anatomy/` to the nanosecond.
+
+| Block | What it counts |
+|---|---|
+| working | The model was producing its next step: from the last thing it received (a prompt, a tool result, a notice) to its next message. |
+| tools | A tool call that cannot have waited for a person (see the rule below). |
+| helper agents | Any time inside a helper agent. |
+| waiting on you | From the end of an agent turn to your next prompt, plus tools that exist to ask you (`AskUserQuestion`, `ExitPlanMode`). |
+| tool or permission | A tool call that may include a permission prompt. |
+| unexplained | Time no event in the file accounts for, such as quiet time before a background notice or a scheduled wakeup. |
+
+**Human prompts.** Only your own main-thread messages count: typed text, pasted images, and slash commands you ran. Tool results, injected reminders, slash command output, hook text, background task notices, interrupt markers and helper (sidechain) messages do not. For Codex, the `user_message` event is the prompt. Waiting on you needs an agent turn to have ended since the last prompt, so the start of a file and two prompts in a row are not counted. A tool still running when you type keeps its own time.
+
+**Tool or permission.** A permission prompt sits inside a tool call's own time and the file cannot separate the two. A tool call is shown as "tool or permission" when the permission mode in force at its start could have asked a person, or when the file does not say which mode was in force. It is shown as "tools" only when the mode never asks (`bypassPermissions`, `plan`, `dontAsk`, or Codex approval policy `never`), when the tool never asks in any mode (for example `ToolSearch`), or when the mode is `acceptEdits` and the tool edits files. There is no duration cutoff, because nothing in the file tells a short prompt from a short run. Allow rules in your settings are not in the transcript, so a default-mode session over-reports this block rather than guessing. Time inside a helper agent stays "helper agents" even if a permission prompt happened there.
+
+A session with no measurable time says so instead of drawing a strip. Blocks too thin to see in the bar still appear in the legend with their time.
 
 ## Run Diff (experimental)
 

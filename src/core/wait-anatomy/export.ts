@@ -9,7 +9,7 @@ export interface WaitTrace {
 	format: "traceglass-wait/0.1"; origin: "agent-session-replay"; trace_id: string;
 	window_ns: [number, number]; spans: WaitSpan[]; declared_gaps: []; notes: string[];
 }
-export function toWaitTrace(trace: Trace): { waitTrace: WaitTrace; notes: string[] } {
+export function toWaitTrace(trace: Trace): { waitTrace: WaitTrace; notes: string[]; earliestMs: number } {
 	const notes: string[] = [];
 	const diagnostics = new Map<string, { count: number; examples: string[] }>();
 	const diagnose = (kind: string, id: string) => {
@@ -92,5 +92,5 @@ export function toWaitTrace(trace: Trace): { waitTrace: WaitTrace; notes: string
 		const name = typeof candidate === "string" && candidate.trim() ? candidate.replace(/\s+/g, " ").trim().slice(0, 120) : step.kind;
 		return { id: step.step_id, parent_id: parents.get(step.step_id) ?? null, name, category: step.kind === "tool_call" ? "tool_wait" : step.kind === "agent" ? "nested_call" : "execution", start_ns: offset(start), end_ns: offset(end) };
 	});
-	return { waitTrace: { format: "traceglass-wait/0.1", origin: "agent-session-replay", trace_id: trace.run.run_id, window_ns: [0, offset(latest)], spans, declared_gaps: [], notes }, notes };
+	return { waitTrace: { format: "traceglass-wait/0.1", origin: "agent-session-replay", trace_id: trace.run.run_id, window_ns: [0, offset(latest)], spans, declared_gaps: [], notes }, notes, earliestMs: earliest };
 }

@@ -346,6 +346,8 @@ function systemStep(
 	return null;
 }
 
+const byTime = (a: string, b: string) => (Date.parse(a) - Date.parse(b)) || 0;
+
 function modeStep(
 	ev: Json,
 	etype: string,
@@ -448,6 +450,27 @@ function buildRun(events: Json[]): Run {
 	return run;
 }
 
+/** Text that Claude Code injects as a user event but a person did not type. */
+const INJECTED_TEXT =
+	/^(?:<(?:system-reminder|local-command-\w+|bash-stdout|bash-stderr|task-notification|user-prompt-submit-hook|command-stdout)\b|Caveat:|\[Request interrupted)/;
+
+/**
+ * A human prompt is a main-thread user event that carries what a person typed
+ * (or pasted, or a slash command they ran). Not: tool results, meta or compact
+ * summaries, events another producer injected (`origin.kind` other than
+ * `human`), reminder, hook and command-output text, or sidechain messages.
+ */
+export function isHumanPrompt(ev: Json): boolean {
+	if (ev["type"] !== "user" || ev["isSidechain"] || ev["isMeta"] || ev["isCompactSummary"]) return false;
+	const origin = asObj(ev["origin"])["kind"];
+	if (origin !== undefined && origin !== "human") return false;
+	const blocks = contentBlocks(ev);
+	if (blocks.some((block) => block["type"] === "tool_result")) return false;
+	const text = contentText(ev)?.trimStart();
+	if (text === undefined) return blocks.some((block) => block["type"] === "image");
+	return !INJECTED_TEXT.test(text);
+}
+
 /** Normalize a list of raw Claude Code events (main + merged subagents) into a Trace. */
 export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	const events = rawEvents.map(asObj);
@@ -457,6 +480,12 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	let lastTs = run.started_at;
 	let lastMode: string | null = null;
 	let modeSeq = 0;
+	const promptTimes: string[] = [];
+	const inputTimes: string[] = [];
+	const permissionMarks: Array<{ at: string; mode: string }> = [];
+	const markPermission = (at: string, mode: string | undefined) => {
+		if (mode && permissionMarks[permissionMarks.length - 1]?.mode !== mode) permissionMarks.push({ at, mode });
+	};
 
 	events.forEach((ev, idx) => {
 		const firstStep = steps.length;
@@ -464,6 +493,11 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 		if (str(ev["timestamp"])) lastTs = ev["timestamp"] as string;
 		const subId = ev["isSidechain"] ? (str(ev["agentId"]) ?? null) : null;
 		const etype = str(ev["type"]);
+		if (str(ev["timestamp"]) && isHumanPrompt(ev)) promptTimes.push(ts);
+		if (str(ev["timestamp"]) && etype === "user" && !ev["isSidechain"]) inputTimes.push(ts);
+		if (!ev["isSidechain"]) {
+			markPermission(ts, etype === "permission-mode" ? str(ev["permissionMode"]) : etype === "user" ? str(ev["permissionMode"]) : undefined);
+		}
 
 		if (etype === "assistant") {
 			steps.push(llmStep(ev, subId, ts, idx));
@@ -523,8 +557,12 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 		const id = str(event["uuid"]);
 		return id && !stepIds.has(id) ? [id] : [];
 	}))];
+	promptTimes.sort(byTime);
 	return { plumbline_version: PLUMBLINE_VERSION, run, steps,
 		...(externalParents.length ? { external_parent_ids: externalParents } : {}),
+		...(promptTimes.length ? { human_prompt_times: promptTimes } : {}),
+		...(inputTimes.length ? { input_times: inputTimes.sort(byTime) } : {}),
+		...(permissionMarks.length ? { permission_marks: permissionMarks } : {}),
 	};
 }
 

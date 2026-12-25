@@ -91,6 +91,14 @@ export interface Trace {
 	unsupported_records?: number;
 	/** Parser-known event IDs deliberately omitted from steps (for parent links). */
 	external_parent_ids?: string[];
+	/** Timestamps of human prompts, oldest first. Tool results, injected reminders,
+	 * slash command output and sidechain messages are not human prompts. */
+	human_prompt_times?: string[];
+	/** Timestamps of every main-thread user event, human or not (prompts, tool results,
+	 * injected messages). Each one can start a model turn. */
+	input_times?: string[];
+	/** Permission mode seen in the transcript over time, only where it changed. */
+	permission_marks?: Array<{ at: string; mode: string }>;
 }
 
 /**

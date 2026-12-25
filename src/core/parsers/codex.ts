@@ -288,6 +288,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	let lastComposite: string | null = null;
 	let prevModel: string | undefined;
 	let modeSeq = 0;
+	const promptTimes: string[] = [];
+	const permissionMarks: Array<{ at: string; mode: string }> = [];
 
 	const mergeOutput = (
 		callId: string,
@@ -381,6 +383,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		}
 
 		if (etype === "turn_context") {
+			const policy = str(p["approval_policy"]);
+			if (policy && permissionMarks[permissionMarks.length - 1]?.mode !== policy) permissionMarks.push({ at: ts, mode: policy });
 			const m = str(p["model"]);
 			model ??= m;
 			if (m) currentModel = m;
@@ -519,6 +523,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		}
 
 		if (etype === "event_msg") {
+			// The person's own message; injected context arrives as response_item messages.
+			if (ptype === "user_message") promptTimes.push(ts);
             if (!ptype || ptype === "item_completed") unsupportedRecords++;
 			if (ptype === "token_count") {
 				const usage = asObj(asObj(p["info"])["total_token_usage"]);
@@ -586,6 +592,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	);
 	return { plumbline_version: PLUMBLINE_VERSION, run, steps,
 		...(unsupportedRecords ? { unsupported_records: unsupportedRecords } : {}),
+		...(promptTimes.length ? { human_prompt_times: promptTimes } : {}),
+		...(permissionMarks.length ? { permission_marks: permissionMarks } : {}),
 	};
 }
 

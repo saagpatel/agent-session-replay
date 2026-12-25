@@ -369,3 +369,24 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 }
 
 console.log("UI SSR replay checks passed");
+
+// ---- Time strip -------------------------------------------------------------
+
+{
+	const { readFileSync } = await import("node:fs");
+	const { parseTranscript } = await import("../src/core/parse.ts");
+	const { buildTimeStrip } = await import("../src/core/wait-anatomy/time-strip.ts");
+	const { TimeStripView } = await import("../src/ui/components/TimeStrip.tsx");
+	const strip = buildTimeStrip(parseTranscript(readFileSync("fixtures/time-strip-session.jsonl", "utf8")).trace);
+	const html = renderToStaticMarkup(<TimeStripView strip={strip} />);
+	assert.match(html, /Longest block: waiting on you, 5 min/);
+	assert.match(html, /role="img" aria-label="Where the time went, 8 min in all\./);
+	for (const label of ["working", "tools", "helper agents", "waiting on you", "tool or permission", "unexplained"]) {
+		assert.match(html, new RegExp(`time-strip__name">${label}<`), `legend lists ${label}`);
+	}
+	// A block under 4 percent is too thin to label in the bar but keeps its legend row and time.
+	assert.match(html, /time-strip__name">unexplained<\/span><span class="time-strip__time">5\.0 s</);
+	assert.doesNotMatch(html, /seg-text">unexplained</);
+	const empty = buildTimeStrip(parseTranscript(JSON.stringify({ type: "user", sessionId: "s", uuid: "u", timestamp: "2026-01-01T00:00:00.000Z", message: { role: "user", content: "hi" } })).trace);
+	assert.match(renderToStaticMarkup(<TimeStripView strip={empty} />), /No measurable time in this session\./);
+}
