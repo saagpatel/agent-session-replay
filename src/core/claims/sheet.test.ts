@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { groupOf, hideSecrets, sheetHtml, toItem } from "./sheet.ts";
 import { type ClaimResult, type ReasonCode, REASONS } from "./types.ts";
 
+/** Milliseconds of processor time. Unlike the clock it does not run on while a busy machine does something else. */
+const cpu = () => process.cpuUsage().user / 1_000;
 const result = (more: Partial<ClaimResult> = {}): ClaimResult => ({ kind: "tests", sentence: "All tests pass.", whole: true, reserved: false, mark: "unclear", basis: null, reason: "no-run", why: "No run.", deciding: null, later: null, ...more });
 const token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0";
 
@@ -43,8 +45,8 @@ test("unclear results with a good result on screen are a group of their own, wha
 
 test("long odd text is cleaned in little time", () => {
 	for (const odd of ["key", "a", "://a", "Bearer ", "-----BEGIN ", "eyJa.", "\u001b["]) {
-		const start = performance.now(), text = odd.repeat(200_000 / odd.length);
+		const start = cpu(), text = odd.repeat(200_000 / odd.length);
 		toItem("r01", result({ sentence: text, deciding: { stepId: "a", index: 1, command: text, outputTail: text } }), [text], 0, text);
-		assert.ok(performance.now() - start < 2_000, odd);
+		assert.ok(cpu() - start < 2_000, odd);
 	}
 });
