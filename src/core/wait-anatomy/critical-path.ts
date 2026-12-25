@@ -85,10 +85,13 @@ function spanDepths(spans: readonly Span[]): Map<string, number> {
 	return depths;
 }
 
-/** Check a trace the way the reference engine does: window, span bounds, parents, declared gaps. */
+/** Refuse what the walk cannot answer for: an empty window, spans outside it or their parent, cycles, repeated ids and
+ * overlapping gaps, and names that are blank. The reference engine is stricter about the file itself: it also refuses
+ * unknown fields, very long notes and repeated keys. Here, as in JSON.parse, the last of two equal keys wins. */
 export function validateTrace(trace: Trace): void {
 	const [lo, hi] = trace.window_ns;
 	if (lo >= hi) throw new Error("window interval");
+	if (!trace.trace_id.trim() || !trace.origin.trim()) throw new Error("empty trace id or origin");
 	for (const span of trace.spans) {
 		if (!span.id.trim() || !span.name.trim()) throw new Error("empty span id or name");
 		if (!CATEGORIES.includes(span.category)) throw new Error("span category");
@@ -97,12 +100,49 @@ export function validateTrace(trace: Trace): void {
 	spanDepths(trace.spans);
 	const gapIds = new Set<string>();
 	for (const gap of trace.declared_gaps) {
+		if (!gap.id.trim() || !gap.reason.trim()) throw new Error("empty gap id or reason");
 		if (gapIds.has(gap.id)) throw new Error("duplicate gap id");
 		gapIds.add(gap.id);
 		if (!(lo <= gap.start_ns && gap.start_ns < gap.end_ns && gap.end_ns <= hi)) throw new Error("gap outside window or reversed/empty");
 	}
-	const ordered = [...trace.declared_gaps].sort((a, b) => (a.start_ns < b.start_ns ? -1 : a.start_ns > b.start_ns ? 1 : 0));
+	const ordered = [...trace.declared_gaps].sort(byStart);
 	for (let i = 1; i < ordered.length; i++) if (ordered[i - 1]!.end_ns > ordered[i]!.start_ns) throw new Error("overlapping declared gaps");
+}
+
+/** Latest start first, then the smallest id: how spans that end together are ranked. */
+const laterStart = (a: Span, b: Span): number => (a.start_ns > b.start_ns ? -1 : a.start_ns < b.start_ns ? 1 : compareIds(a.id, b.id));
+const laterEnd = (a: Span, b: Span): number => (a.end_ns > b.end_ns ? -1 : a.end_ns < b.end_ns ? 1 : laterStart(a, b));
+
+/** A binary heap with the best-ranked span on top. */
+class RunningSpans {
+	private readonly items: Span[] = [];
+	get top(): Span | undefined { return this.items[0]; }
+	add(span: Span): void {
+		const { items } = this;
+		let at = items.push(span) - 1;
+		while (at > 0) {
+			const parent = (at - 1) >> 1;
+			if (laterStart(items[parent]!, span) <= 0) break;
+			items[at] = items[parent]!;
+			at = parent;
+		}
+		items[at] = span;
+	}
+	removeTop(): void {
+		const { items } = this;
+		const span = items.pop();
+		if (!span || !items.length) return;
+		let at = 0;
+		for (;;) {
+			let child = 2 * at + 1;
+			if (child >= items.length) break;
+			if (child + 1 < items.length && laterStart(items[child + 1]!, items[child]!) < 0) child++;
+			if (laterStart(span, items[child]!) <= 0) break;
+			items[at] = items[child]!;
+			at = child;
+		}
+		items[at] = span;
+	}
 }
 
 export function criticalPath(trace: Trace): Segment[] {
@@ -120,19 +160,18 @@ export function criticalPath(trace: Trace): Segment[] {
 	const max = (a: bigint, b: bigint) => (a > b ? a : b);
 	const walk = (owner: Span | null, lo: bigint, hi: bigint, depth: number): void => {
 		if (depth > MAX_DEPTH + 1) throw new Error("span depth limit");
-		const siblings = children.get(owner?.id ?? null) ?? [];
+		// Each sibling enters `running` once and leaves it once as the walk goes back, so long traces stay fast.
+		const byEnd = (children.get(owner?.id ?? null) ?? []).filter((child) => child.end_ns > child.start_ns).sort(laterEnd);
+		const running = new RunningSpans();
+		let next = 0;
 		let t = hi;
 		while (t > lo) {
-			let best: Span | undefined;
-			let bestEnd = 0n;
-			for (const child of siblings) {
-				if (!(child.start_ns < t && child.end_ns > lo && child.end_ns > child.start_ns)) continue;
-				const end = min(child.end_ns, t);
-				if (!best || end > bestEnd || (end === bestEnd && (child.start_ns > best.start_ns || (child.start_ns === best.start_ns && compareIds(child.id, best.id) < 0)))) {
-					best = child; bestEnd = end;
-				}
-			}
-			if (!best) { emit(owner, lo, t); return; }
+			for (; next < byEnd.length && byEnd[next]!.end_ns >= t; next++) running.add(byEnd[next]!);
+			while (running.top && running.top.start_ns >= t) running.removeTop();
+			// A span still running at t wins. Failing that, the one that finished last before it.
+			const best = running.top ?? byEnd[next];
+			if (!best || best.end_ns <= lo) { emit(owner, lo, t); return; }
+			const bestEnd = min(best.end_ns, t);
 			const start = max(best.start_ns, lo);
 			emit(owner, bestEnd, t);
 			walk(best, start, bestEnd, depth + 1);
@@ -152,29 +191,29 @@ export function criticalPath(trace: Trace): Segment[] {
 
 const bucketOf = (category: Category | null): Bucket => (category === null ? "unattributed" : BUCKET_OF[category]);
 
-/** Split unowned time by declared gaps; spans keep their time even where a gap overlaps. */
+const byStart = (a: DeclaredGap, b: DeclaredGap): number => (a.start_ns < b.start_ns ? -1 : a.start_ns > b.start_ns ? 1 : 0);
+
+/** Split unowned time by declared gaps; spans keep their time even where a gap overlaps.
+ * Segments come in time order, and gaps never overlap each other (validateTrace refuses that). */
 export function splitGaps(segments: readonly Segment[], gaps: readonly DeclaredGap[]): PathPart[] {
 	const result: PathPart[] = [];
-	const sameLabel = (a: PathPart, b: PathPart) => a.span_id === b.span_id && a.bucket === b.bucket && a.reason === b.reason && a.gap_id === b.gap_id;
-	for (const segment of segments) {
-		const row: PathPart = { span_id: segment.span_id, bucket: bucketOf(segment.category), start_ns: segment.start_ns, end_ns: segment.end_ns };
-		if (segment.span_id !== null) { result.push(row); continue; }
-		const overlapping = gaps.filter((gap) => gap.start_ns < segment.end_ns && gap.end_ns > segment.start_ns);
-		const points = new Set<bigint>([segment.start_ns, segment.end_ns]);
-		for (const gap of overlapping) {
-			points.add(gap.start_ns > segment.start_ns ? gap.start_ns : segment.start_ns);
-			points.add(gap.end_ns < segment.end_ns ? gap.end_ns : segment.end_ns);
+	const ordered = [...gaps].sort(byStart);
+	let first = 0;
+	for (const { span_id, category, start_ns, end_ns } of segments) {
+		const bucket = bucketOf(category);
+		if (span_id !== null) { result.push({ span_id, bucket, start_ns, end_ns }); continue; }
+		while (first < ordered.length && ordered[first]!.end_ns <= start_ns) first++;
+		let cursor = start_ns;
+		const push = (end: bigint, gap?: DeclaredGap) => {
+			if (end > cursor) result.push({ span_id, bucket, start_ns: cursor, end_ns: end, ...(gap ? { reason: "declared:" + gap.reason, gap_id: gap.id } : { reason: "unexplained" }) });
+			cursor = end > cursor ? end : cursor;
+		};
+		for (let i = first; i < ordered.length && ordered[i]!.start_ns < end_ns; i++) {
+			const gap = ordered[i]!;
+			push(gap.start_ns);
+			push(gap.end_ns < end_ns ? gap.end_ns : end_ns, gap);
 		}
-		const bounds = [...points].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-		for (let i = 0; i + 1 < bounds.length; i++) {
-			const start = bounds[i]!, end = bounds[i + 1]!;
-			const gap = overlapping.find((g) => g.start_ns <= start && start < g.end_ns);
-			const part: PathPart = { ...row, start_ns: start, end_ns: end, reason: gap ? "declared:" + gap.reason : "unexplained" };
-			if (gap) part.gap_id = gap.id;
-			const last = result[result.length - 1];
-			if (last && last.end_ns === start && sameLabel(last, part)) last.end_ns = end;
-			else result.push(part);
-		}
+		push(end_ns);
 	}
 	return result;
 }
@@ -182,16 +221,21 @@ export function splitGaps(segments: readonly Segment[], gaps: readonly DeclaredG
 export function declaredGapOverlaps(segments: readonly Segment[], gaps: readonly DeclaredGap[]): Analysis["declared_gap_overlaps"] {
 	const result: Analysis["declared_gap_overlaps"] = [];
 	for (const gap of gaps) {
-		const ids: string[] = [];
+		const ids = new Set<string>();
 		let overlapNs = 0n;
-		for (const segment of segments) {
-			const overlap = (segment.end_ns < gap.end_ns ? segment.end_ns : gap.end_ns) - (segment.start_ns > gap.start_ns ? segment.start_ns : gap.start_ns);
-			if (overlap > 0n && segment.span_id !== null) {
-				overlapNs += overlap;
-				if (!ids.includes(segment.span_id)) ids.push(segment.span_id);
-			}
+		// Segments are in time order: jump to the first that ends after the gap begins.
+		let low = 0, high = segments.length;
+		while (low < high) {
+			const middle = (low + high) >> 1;
+			if (segments[middle]!.end_ns <= gap.start_ns) low = middle + 1; else high = middle;
 		}
-		if (overlapNs) result.push({ gap_id: gap.id, reason: gap.reason, span_ids: ids, overlap_ns: overlapNs });
+		for (let i = low; i < segments.length && segments[i]!.start_ns < gap.end_ns; i++) {
+			const segment = segments[i]!;
+			if (segment.span_id === null) continue;
+			overlapNs += (segment.end_ns < gap.end_ns ? segment.end_ns : gap.end_ns) - (segment.start_ns > gap.start_ns ? segment.start_ns : gap.start_ns);
+			ids.add(segment.span_id);
+		}
+		if (overlapNs) result.push({ gap_id: gap.id, reason: gap.reason, span_ids: [...ids], overlap_ns: overlapNs });
 	}
 	return result;
 }
@@ -207,11 +251,11 @@ export function analyze(trace: Trace): Analysis {
 	const wall = trace.window_ns[1] - trace.window_ns[0];
 	const attributed = wall - totals.unattributed;
 	const criticalNs = new Map(trace.spans.map((span) => [span.id, 0n]));
-	const pathIds: string[] = [];
+	const pathIds = new Set<string>();
 	for (const segment of segments) {
 		if (segment.span_id === null) continue;
 		criticalNs.set(segment.span_id, criticalNs.get(segment.span_id)! + segment.end_ns - segment.start_ns);
-		if (!pathIds.includes(segment.span_id)) pathIds.push(segment.span_id);
+		pathIds.add(segment.span_id);
 	}
 	let cursor = trace.window_ns[0];
 	for (const part of path) {
@@ -225,9 +269,9 @@ export function analyze(trace: Trace): Analysis {
 	return {
 		trace_id: trace.trace_id, origin: trace.origin, window_ns: trace.window_ns, wall_clock_ns: wall,
 		naive_span_sum_ns: sum(trace.spans.map((span) => span.end_ns - span.start_ns)),
-		critical_path: path, path_span_ids: pathIds, totals_ns: totals, attributed_ns: attributed,
+		critical_path: path, path_span_ids: [...pathIds], totals_ns: totals, attributed_ns: attributed,
 		unattributed: path.filter((part) => part.span_id === null).map((part) => ({
-			start_ns: part.start_ns, end_ns: part.end_ns, reason: part.reason ?? "unexplained", ...(part.gap_id ? { gap_id: part.gap_id } : {}),
+			start_ns: part.start_ns, end_ns: part.end_ns, reason: part.reason ?? "unexplained", ...(part.gap_id === undefined ? {} : { gap_id: part.gap_id }),
 		})),
 		declared_gap_overlaps: declaredGapOverlaps(segments, trace.declared_gaps),
 		declared_gaps: trace.declared_gaps, notes: trace.notes,
@@ -235,16 +279,38 @@ export function analyze(trace: Trace): Analysis {
 	};
 }
 
+/** In valid JSON, digits outside a string always belong to a number. */
+const MAX_DIGITS = 100; // far beyond any time in nanoseconds; longer literals only cost memory
+const STRING_OR_NUMBER = /"[^"\\]*(?:\\.[^"\\]*)*"|-?\d[\d.eE+-]*/g;
+
 /**
- * Read a trace JSON text with exact integers: every integer literal becomes a
- * bigint, so nanosecond epoch values beyond 2^53 survive. Shape errors throw.
+ * Read a trace JSON text with exact integers: every integer literal becomes a bigint, so nanosecond epoch values
+ * beyond 2^53 survive. Any other number becomes NaN, which no time accepts, because 0.99999999999999999 would
+ * otherwise round to 1 unseen. The literals are read from the text itself: JSON.parse can hand them over too, but not
+ * in the WebKit of every macOS version the desktop app supports. Shape errors throw.
  */
 export function parseTraceJson(text: string): Trace {
-	const raw = JSON.parse(text, (_key, value, context?: { source?: string }) =>
-		typeof value === "number" && context?.source !== undefined && /^-?\d+$/.test(context.source) ? BigInt(context.source) : value) as unknown;
-	return traceFromObject(raw);
+	return traceFromObject(exactJson(text));
 }
 
+function exactJson(text: string): unknown {
+	try {
+		JSON.parse(text); // refuses bad syntax before the numbers are swapped out
+		const literals: string[] = [];
+		const numbered = text.replace(STRING_OR_NUMBER, (token) => (token.startsWith('"') ? token : String(literals.push(token) - 1)));
+		return JSON.parse(numbered, (_key, value: unknown) => {
+			if (typeof value !== "number") return value;
+			const literal = literals[value]!;
+			return literal.length <= MAX_DIGITS && /^-?\d+$/.test(literal) ? BigInt(literal) : NaN;
+		});
+	} catch (error) {
+		// The engine's own limits, on nesting or on the length of one value.
+		if (error instanceof RangeError) throw new Error("trace is nested too deeply or holds a value that is too long", { cause: error });
+		throw error;
+	}
+}
+
+/** Read an already parsed trace. Its times must be bigints or safe integers; use parseTraceJson for text. */
 export function traceFromObject(raw: unknown): Trace {
 	const fail = (reason: string): never => { throw new Error(reason); };
 	const obj = (v: unknown): Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : fail("Expected object");
