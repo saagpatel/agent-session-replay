@@ -147,6 +147,13 @@ It reads the session, `git show` and `gh pr view`, and changes nothing. It never
 
 Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell command wrote. If someone else brought the same lines after the session began, the edit reads as kept.
 
+In the desktop app, open a session and press **Check which edits landed**. You choose the project folder in the system's
+own dialog, and the app shows the same line, with the dropped edits first, above all those the final report still names.
+The page itself cannot read files. It can put two fixed questions to the shell about the folder you chose: which commits
+brought the session's pull requests in, and the text of named files at one commit. The shell runs `git` and `gh` with
+fixed arguments, never checks anything out, and refuses any path outside that folder. In the browser the button
+is not there.
+
 ## Export Equivalence
 
 A replay is equivalent when it preserves evidenced causal order and its caption references; this is not frame equality. A version 1 manifest identifies the source by run ID, step count and digest, then lists scenes with inclusive source ranges, played step IDs and optional `durationMs`, plus `shows` captions with references or `because` captions with a cause and effect. The digest detects changes but is not a security hash.
