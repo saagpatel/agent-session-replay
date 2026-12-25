@@ -206,6 +206,14 @@ test("each kind of search is paid for, and stops when nothing is left", () => {
 	assert.ok(spent(1e9, (b) => traces(own, [fresh], old, b)) >= 20_000, "each new line, in both forms");
 	assert.ok(spent(100, (b) => traces(own, [fresh], old, b)) < 5_000, "no more lines are compared");
 	assert.ok(spent(1e9, (b) => traces(own, [version("y".repeat(160_000), old)], old, b)) >= 20_000, "each search through the new text");
+	assert.ok(spent(1e9, (b) => traces(["x".repeat(50)], [version("y".repeat(160_000), old)], old, b)) >= 30_000, "and the one for a wrapped line");
+	assert.ok(spent(1e9, (b) => traces(["abcdefghijklmnop"], [version("ghij#".repeat(5_000), old)], old, b)) >= 10_000, "each place where a piece is found");
+	const huge = version(`a_${own[0]}b\n${"y".repeat(160_000)}`);
+	assert.ok(spent(1e9, (b) => traces(own, [version(`c_${own[0]}d`, huge)], huge, b)) >= 20_000, "each look at what was there before");
+	assert.ok(spent(1e9, (b) => wrapped(huge, "missing", b)) >= 10_000);
+	for (const [text, after] of [[own[0]!, "const first = 1;"], ["pick(`one`,'two',3);", 'pick(\n"one",\n"two",\n3,\n)']] as const) for (let left = 0; left < (after.includes("\n") ? 200 : 1); left++) {
+		assert.ok(traces([text], [version(after, old)], old, { left }).reworked.has(text), `nobody can tell with ${left} steps`);
+	}
 	const run = version(`${"x".repeat(10_000)}y`), line = "x".repeat(50);
 	assert.ok(spent(1e9, (b) => wrapped(run, line, b)) >= 9_000, "each place where a line is found");
 	assert.ok(spent(700, (b) => wrapped(run, line, b)) < 800);
