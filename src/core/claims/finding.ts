@@ -9,14 +9,14 @@ const RUN: Record<ClaimKind, string> = { tests: "test run", types: "type check",
 /**
  * What the app says about the final report: a warning when the session contradicts it or code was edited after
  * the last run, a note when this checker found no run or push. A claim that is only unproven raises nothing, and
- * neither does a missing run when an unknown command or a helper without its file may have been it. This needs the
+ * neither does a missing run when an unknown command, a package script or a helper without its file may have been it. This needs the
  * transcript itself, because the trace keeps no tool output. The watchdog does not run it.
  */
 export function claimFindings(trace: Trace, transcript: string): Finding[] {
-	const { results, unknownCommands } = judgeSession(trace, transcript);
+	const { results, maybeMissed } = judgeSession(trace, transcript);
 	return results.flatMap((r): Finding[] => {
 		const nothing = r.reason === "no-run" || r.reason === "no-push";
-		if (r.mark !== "untrue" && (!nothing || unknownCommands)) return [];
+		if (r.mark !== "untrue" && (!nothing || maybeMissed)) return [];
 		const said = `\u201c${SAID[r.kind]}\u201d`;
 		return [{
 			id: `unbacked_report:${r.kind}`,

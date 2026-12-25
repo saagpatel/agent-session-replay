@@ -32,7 +32,7 @@ test("no run that can be read is a note; a proven, a piped and a missing claim a
 });
 
 test("nothing is said when an unknown command may have been the run or the push", () => {
-	for (const command of ["./gradlew test", "npx playwright test", "dotnet test", "pnpm check", "./ship.sh"]) assert.deepEqual(found(session(call(1, "Bash", { command }, "ok"), "All tests pass, types are clean, pushed.")), [], command);
+	for (const command of ["./gradlew test", "npx playwright test", "dotnet test", "pnpm check", "pnpm build", "./ship.sh"]) assert.deepEqual(found(session(call(1, "Bash", { command }, "ok"), "All tests pass, types are clean, pushed.")), [], command);
 });
 
 test("nothing is said when a helper may have run the tests in a file that was not loaded", () => {
