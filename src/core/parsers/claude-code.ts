@@ -476,9 +476,8 @@ function userText(ev: Json): string | undefined {
 const isShellPrompt = (ev: Json, text: string): boolean =>
 	asObj(ev["origin"])["kind"] === "human" && /^<bash-input>[\s\S]*?<\/bash-input>\s*<bash-std(?:out|err)>/.test(text);
 
-/** A main-thread user event that carries what a person typed or pasted, or a slash command or
- * newer `!` line they ran. Not: tool results, meta or
- * compact events, those of another producer (`origin.kind`), a reminder with nothing after it, hook and command-output text, sidechain messages. */
+/** A main-thread user event that carries what a person typed or pasted, or a slash command or newer `!` line
+ * they ran. Not: tool results, meta or compact events, those of another producer (`origin.kind`), a reminder with nothing after it, hook and command-output text, sidechain messages. */
 export function isHumanPrompt(ev: Json): boolean {
 	if (ev["type"] !== "user" || ev["isSidechain"] || ev["isMeta"] || ev["isCompactSummary"]) return false;
 	const origin = asObj(ev["origin"])["kind"];
