@@ -162,4 +162,7 @@ test("summaries of other runners, colours, and long odd output in little time", 
 		pushResult(readCommand("git push", APP).stages[0]!, "ok", false, odd.repeat(200_000 / odd.length));
 		assert.ok(performance.now() - start < 2_000, JSON.stringify(odd));
 	}
+	const start = performance.now();
+	for (const odd of ["= 1 passed " + "=".repeat(200_000) + "x", "= " + "1 failed ".repeat(20_000)]) readOutput(odd);
+	assert.ok(performance.now() - start < 1_000, "one very long line");
 });
