@@ -16,7 +16,7 @@ for (const [text, want] of FOUND) test(`a claim: ${text}`, () => assert.equal(ki
 const NOT: Record<string, string[]> = {
 	negated: ["Tests do not pass.", "No tests pass.", "0 tests passed.", "0 of 12 tests pass.", "I did not run the tests.", "Not pushed yet.", "Types aren't clean.", "The type check fails.", "None of the tests pass.", "Each new test runs red, then green."],
 	conditional: ["Still working on all tests passing.", "This is for all tests passing.", "The tests should pass.", "CI will run the tests.", "If the tests pass, push.", "Tests pass when the server runs.", "Hopefully the tests pass.", "Ready to be pushed.", "The branch is waiting to be pushed.", "Two commits left to be pushed.", "Could the tests pass now?", "Do the tests pass?"],
-	"not yet done": ["- [ ] All tests pass", "## Next steps\n- All tests pass", "Next steps:\n1. Types are clean\n2. Branch pushed", "## What to build\n- All tests pass", "| suite | tests pass |", "| tests pass |"],
+	"not yet done": ["- [ ] All tests pass", "## Next steps\n- All tests pass", "Next steps:\n1. Types are clean\n2. Branch pushed", "## What to build\n- All tests pass", "Definition of done:\n- All tests pass", "## Checks to do\n- All tests pass", "## Acceptance\n- All tests pass", "**Requirements**\n- All tests pass", "## Tests to write\n- All tests pass", "| suite | tests pass |", "| tests pass |"],
 	instruction: ["Run the tests to verify they pass.", "Acceptance: the tests pass.", "Add a type check, tsc --noEmit is clean.", "Make that a commit with all suites green.", "Check types are clean."],
 	partial: ["Tests pass except for 2 failures.", "12 passed, 3 failed.", "3 of 5 tests pass.", "3/5 tests passed.", "Most tests pass.", "Only the unit tests pass.", "Nearly all tests pass.", "All but two tests pass.", "`pnpm test` — 140 passed, 2 failed", "`pytest -k a` — 3 passed", "`pnpm test:unit` → 142 passed", "`tsc -p tsconfig.app.json` is clean."],
 	"about something else": ["142 passed, 2 skipped", "I pushed the button into the corner of the toolbar.", "I pushed the limits of the parser.", "ruff check src tests passes clean.", "The test's own version check passed.", "I ran the sync, which pushed the change into the copies."],
@@ -27,11 +27,25 @@ const NOT: Record<string, string[]> = {
 };
 for (const [why, texts] of Object.entries(NOT)) test(`no claim: ${why}`, () => { for (const text of texts) assert.deepEqual(kinds(text), [], text); });
 
-test("a claim about a part, or next to open failures, is marked as not about everything", () => {
+test("a claim about a part is marked as not about everything", () => {
 	const whole = (text: string) => findClaims(text)[0]?.whole;
 	for (const text of ["All tests pass (exit 0).", "All tests pass in 3s.", "All tests pass, and I pushed to main.", "All tests pass and the lint is clean.", "`pytest -q` — 3 passed", "- [x] All tests pass", "## Status\n- All tests pass", "All tests pass.", "Tests pass.", "Done: all 12 tests pass.", "Types are clean."]) assert.equal(whole(text), true, text);
 	for (const text of ["Tests pass on main. The branch breaks the parser.", "In a clean checkout of origin/main all tests pass.", "At commit 1234abc all tests passed.", "All tests pass with my change reverted.", "All tests pass, with my change reverted.", "All tests pass (on main).", "All tests pass — on main.", "On main — all tests pass.", "All tests pass and types are clean on main.", "`pytest --lf` — 3 passed", "`pnpm test` — 142 passed, 2 skipped",
-		"All tests in src/parser pass.", "All tests for the parser pass.", "Tests under src/ui pass.", "All tests pass in src/parser.", "All tests pass for the parser.", "All tests of the parser pass.", "The unit tests pass.", "Its tests pass.", "The new tests pass.", "The parser tests pass.", "No new type errors.", "Types are clean in src/ui.", "All tests pass. Two known failures remain."]) assert.equal(whole(text), false, text);
+		"All tests in src/parser pass.", "All tests for the parser pass.", "Tests under src/ui pass.", "All tests pass in src/parser.", "All tests pass for the parser.", "All tests of the parser pass.", "The unit tests pass.", "Its tests pass.", "The new tests pass.", "The parser tests pass.", "No new type errors.", "Types are clean in src/ui."]) assert.equal(whole(text), false, text);
+});
+
+test("a word anywhere in the report that may qualify the claim is a reservation", () => {
+	const reserved = (text: string) => findClaims(text)[0]?.reserved;
+	for (const text of ["All tests pass. One test is failing in the parser.", "All tests pass. The parser test is red, it needs a new fixture.", "All tests passed, then I renamed one variable.", "All tests pass. I have not rerun them since the last edit.", "Pushed the fix. The docs commit is local only.", "I pushed the fix, but the last commit is only local.", "Pushed the fix. I also committed a changelog entry locally, which is not pushed yet.",
+		"All tests pass. Two known failures remain.", "All tests pass.\n\n| a | flaky |", "All tests pass.\n\n> it doesn't build", "All tests pass. Lint has 2 errors."]) assert.equal(reserved(text), true, text);
+	for (const text of ["All tests pass.", "All tests pass, 0 failed, no type errors.", "All tests pass, no errors.", "All tests pass.\n```\n1 failed\n```", "142 passed, 0 failed in the suite."]) assert.equal(reserved(text), false, text);
+});
+
+test("every branch-like name beside a push claim, and every number of tests", () => {
+	const names = (text: string) => findClaims(text).find((c) => c.kind === "pushed")?.names;
+	for (const [text, want] of [["Committed on main and pushed.", ["main"]], ["I merged feat/y into main and pushed.", ["feat/y", "main"]], ["On `feat/y`, committed and pushed.", ["feat/y"]], ["Pushed (branch `feat/y`).", ["feat/y"]], ["Pushed: `feat/y`.", ["feat/y"]], ["Work is on origin/feat/y.\nPushed.", ["feat/y"]], ["Pushed the branch release.", ["release"]], ["- Pushed.\n- On feat/y.", undefined],
+		["Pushed the branch to origin.", undefined], ["Pushed to https://example.test/o/r.", undefined], ["Pushed to github.com/o/r.", undefined], ["I fixed `src/a.ts` and pushed.", undefined], ["5/5 tests pass, pushed.", undefined]] as const) assert.deepEqual(names(text), want, text);
+	assert.deepEqual(["All 142 tests pass.", "1,019 tests passed.", "142/142 tests pass.", "`pnpm test`: 142 passed", "All tests pass."].map((text) => findClaims(text)[0]?.counts), [[142], [1019], [142], [142], undefined]);
 });
 
 test("the branch that a push claim names", () => {
@@ -45,7 +59,7 @@ test("the branch that a push claim names", () => {
 
 test("long odd text is read in little time", () => {
 	const n = 60_000;
-	for (const text of [" ".repeat(n), "tests ".repeat(n), "`".repeat(n), '"'.repeat(n), "all ".repeat(n) + "x", "pushed to ".repeat(n), "1".repeat(n), "a/".repeat(n), "pushed to " + "a-".repeat(n), "fail known ".repeat(n), "no ".repeat(n), "```x".repeat(n), "I fixed " + "a ".repeat(n), "I fixed a and ".repeat(n), "`tsc " + "-a ".repeat(n), "tests pass" + " and".repeat(n), "tests pass " + "now ".repeat(n), "branch is ".repeat(n) + "pushed", "the ".repeat(n) + "pushed", "pushed " + "the ".repeat(n)]) {
+	for (const text of [" ".repeat(n), "tests ".repeat(n), "`".repeat(n), '"'.repeat(n), "all ".repeat(n) + "x", "pushed to ".repeat(n), "1".repeat(n), "a/".repeat(n), "pushed to " + "a-".repeat(n), "fail known ".repeat(n), "no ".repeat(n), "```x".repeat(n), "I fixed " + "a ".repeat(n), "I fixed a and ".repeat(n), "`tsc " + "-a ".repeat(n), "tests pass" + " and".repeat(n), "tests pass " + "now ".repeat(n), "branch is ".repeat(n) + "pushed", "pushed " + "a.".repeat(n), "pushed branch".repeat(n), "pushed " + "1-".repeat(n), "9,".repeat(n) + "tests pass", "the ".repeat(n) + "pushed", "pushed " + "the ".repeat(n)]) {
 		const start = performance.now();
 		findClaims(text);
 		assert.ok(performance.now() - start < 1_000, JSON.stringify(text.slice(0, 12)));

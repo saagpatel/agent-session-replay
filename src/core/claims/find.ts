@@ -61,8 +61,28 @@ export const CLAIM_KINDS: readonly ClaimKind[] = ["tests", "types", "pushed"];
 
 /** "3 of 5 tests pass" is no claim that they pass; "5/5" is. */
 const shortCount = (s: string): boolean => [...s.matchAll(/\b(\d+)\s*(?:\/|of|out of)\s*(\d+)\b/g)].some((m) => m[1] !== m[2]);
-/** The report itself names failures that are still there. */
-const OPEN_FAILURES = /\b(?:still|remain\w*|known|pre-?existing|unrelated|expected|flaky)\b[^.\n]{0,60}\bfail|\bfail\w*\b[^.\n]{0,60}\b(?:remain\w*|pre-?existing|unrelated|known|expected|on main|already)\b/i;
+/**
+ * Words that may qualify a claim, wherever in the report they stand. Broad on purpose: with one of them the session
+ * cannot make the report untrue, and a claim that the session proves stays true.
+ */
+const RESERVATION = /\b(?:fail\w*|red|br[eo]ak\w*|broke|errors?|skip\w*|flak[ey]\w*|known|remain\w*|still|yet|not|cannot|never|except\w*|but|however|(?:al)?though|local\w*|only|later|then|after\w*|before|since|re-?r[ua]n\w*|un(?:pushed|committed|verified|tested|finished)|to-?do|to do|needs?|needed|missing|pending|until|unless|without|partial\w*|pre-?existing|revert\w*)\b|n['’]t\b/i;
+const NONE = /\b(?:no|zero|0|without(?: any)?)\s+(?:[\w-]+\s+){0,2}?(?:errors?|failures?|failed|failing|skipped)\b/gi;
+/** Anywhere outside code blocks: in lists, tables and quotes as well. */
+const reserves = (report: string): boolean => RESERVATION.test(report.replace(/```[\s\S]*?(?:```|$)/g, "\n").replace(NONE, " "));
+
+/** Branch-like names: main and the like, a slash that is no path or address, and what stands next to "branch". */
+function namesIn(text: string): string[] {
+	const names = new Set<string>(), plain = text.replace(/\u2060|\b\w{1,10}:\/\/\S+|\b(?:[\w-]{1,60}\.){1,6}[a-z]{2,}\/\S*/g, " ");
+	for (const raw of plain.split(/[\s\u00a0,;:()]+/)) {
+		const word = raw.replace(/^[^\w/.~]+|[^\w]+$/g, "").replace(/^(?:origin|upstream)\//, "");
+		if (/^(?:main|master|develop|dev|trunk)$/.test(word) || (/^\w[\w.-]*(?:\/[\w.-]+)+$/.test(word) && !/^[\d/]+$/.test(word) && !/^(?:src|tests?|lib|docs?|scripts?|packages|apps?|node_modules|dist|bin)\/|\.[a-z]{1,5}$/i.test(word))) names.add(word);
+	}
+	for (const m of plain.matchAll(/\bbranch(?:es)?[\s:(]{1,3}(?:named |called )?([\w][\w./-]*)/gi)) { const word = m[1]!.replace(/\W+$/, "").replace(/^origin\//, ""); if (!/^(?:is|are|was|were|has|have|and|or|to|on|in|at|with|for|from|by|that|which|so|now|also|already|pushed|merged|committed|created|tip|head|name|protection|exists?|commits?|changes?|it|i|we|the|a)$/i.test(word)) names.add(word); }
+	for (const m of plain.matchAll(/(?<![\w./-])([\w.-]{0,80}[\d-][\w.-]{0,80}) branch\b/g)) if (!/^\d+$/.test(m[1]!)) names.add(m[1]!);
+	return [...names];
+}
+/** "142 tests", "142/142", "142 passed": every number of tests in the clause. */
+const countsIn = (clause: string): number[] => [...clause.matchAll(/\b(\d[\d,]{0,9})(?:\s*(?:\/|of)\s*\d[\d,]*)?\s+(?:(?:[a-z-]+\s+){0,2}tests?\b|pass(?:ed|ing)?\b)|\btests?:?\s+(\d[\d,]{0,9})\s+pass/gi)].map((m) => Number((m[1] ?? m[2]!).replaceAll(",", "")));
 
 const NAME = String.raw`(?:origin/)?([\w][\w./-]*)`, SMALL = "(?:(?:the|my|our|this|that|these|those|all|both|every|new|latest|final|last|\\d+)\\s+)*";
 /** What can be pushed without being a branch: "the fix for the parser". */
@@ -100,29 +120,34 @@ const DID_FIRST = /^(?:I|We|I['’]ve|We['’]ve) (?:also |then |now )?(?:added|
 /** Other ways to say that a type check is clean, or that a run passed. */
 const SAME = (clause: string): string => clause.replace(/(\b(?:tsc|mypy|pyright|type-?check)\b[^,.;:]{0,40}?) (?:(?:reports|shows|finds|found|reported) (?:no|0|zero) (?:type )?errors|exit(?:s|ed) (?:with )?(?:code )?0)\b/i, "$1 is clean");
 
+/** Further words of a heading that promises results. */
+const HEADING = /^(?:what|where|things?|stands?|i|outcome|proof|proven|shipped|recap|evidence|accomplished|statuses|tested|overall)\W*$/i;
+
 /** The agent's own words, line by line: no code blocks, quotes, tables, open boxes, or lists under a heading that does not promise results. */
-function prose(report: string): string[] {
-	const lines: string[] = [];
-	let results = true, later = false;
+function prose(report: string): Array<{ text: string; item: number }> {
+	const lines: Array<{ text: string; item: number }> = [];
+	let results = true, later = false, at = 0;
 	for (const raw of report.slice(-20_000).replace(/```[\s\S]*?(?:```|$)/g, "\n").split("\n")) {
 		const line = raw.replace(/[^\S\n]+/g, " ").trim(), item = /^(?:[-*•+]|\d+[.)]) /.test(line);
+		// Wrapped lines belong to one item.
+		if (!line || item || line.startsWith("#")) at++;
 		if (!line || /^[>|]/.test(line) || /^(?:[-*•+]|\d+[.)]) \[ \]/.test(line)) continue;
 		if (/^#{1,6} |^\*\*[^*]+\*\*:?$|^[^.]{1,120}:$/.test(line)) {
-			later = /\b(?:next|to-?do|remaining|left|open|pending|later|follow-?ups?|acceptance|criteria|plan(?:ned)?|blocked|needs?|before)\b/i.test(line);
-			results = !later && /\b(?:done|verified|verification|results?|status|state|checks?|checked|summary|tests?|testing|gates?|shipped|landed|chang(?:es|ed)|fixed|proof|outcome|built|passed|completed?|recap|evidence|proven|merged|clean|works?|stands?|finished|accomplished|commits?)\b/i.test(line);
+			later = /\b(?:next|to[- ]?do|definition|requirements?|remaining|left|open|pending|later|follow-?ups?|acceptance|criteria|plan(?:ned)?|blocked|needs?|before)\b/i.test(line);
+			results = !later && line.replace(/^#+ |[*:]/g, "").split(" ").every((w) => isKnown(w) || HEADING.test(w)) && /\b(?:done|verified|verification|results?|status|state|checks?|checked|summary|tests?|testing|gates?|shipped|landed|chang(?:es|ed)|fixed|proof|outcome|built|passed|completed?|recap|evidence|proven|merged|clean|works?|stands?|finished|accomplished|commits?)\b/i.test(line);
 			if (/:$/.test(line) || line.startsWith("#")) continue;
 		}
 		if (later || (item && !results)) continue;
-		lines.push(line.replace(/^(\S+ )\[x\] /i, "$1").replace(/\[([^\]\n]{1,200})\]\([^)\n]{1,500}\)/g, "$1").replace(/"[^"]{0,300}"|“[^”]{0,300}”/g, " … ")
+		lines.push({ item: at, text: line.replace(/^(\S+ )\[x\] /i, "$1").replace(/\[([^\]\n]{1,200})\]\([^)\n]{1,500}\)/g, "$1").replace(/"[^"]{0,300}"|“[^”]{0,300}”/g, " … ")
 			// Code keeps together as one known word, unless it is itself a quoted result.
 			.replace(/`([^`]{0,400})`/g, (_, code: string) => (/\b(?:pass(?:es|ed|ing)?|clean|green|pushed)\b/i.test(code) ? " … " : `\u2060${code.replace(/ /g, "\u00a0")}`)).replace(/[*_`]/g, "")
 			// "`pnpm test` — 142 passed": the command is the subject of the count.
-			.replace(/^((?:[-•+]|\d+[.)]) )?(\u2060(?:(?:pnpm|npm|yarn|cargo|go)\u00a0test|pytest|vitest|jest)[\w\u00a0=-]*) ?(?:—|–|-|→|->|=>|:) (?=\d+ passed\b)/, "$1$2: "));
+			.replace(/^((?:[-•+]|\d+[.)]) )?(\u2060(?:(?:pnpm|npm|yarn|cargo|go)\u00a0test|pytest|vitest|jest)[\w\u00a0=-]*) ?(?:—|–|-|→|->|=>|:) (?=\d+ passed\b)/, "$1$2: ") });
 	}
 	return lines;
 }
 
-function read(kind: ClaimKind, clause: string, open: boolean): Omit<Claim, "sentence"> | undefined {
+function read(kind: ClaimKind, clause: string, open: boolean): Omit<Claim, "sentence" | "reserved"> | undefined {
 	for (const pattern of PATTERNS[kind]) {
 		const m = pattern.exec(clause);
 		if (!m) continue;
@@ -144,7 +169,8 @@ function read(kind: ClaimKind, clause: string, open: boolean): Omit<Claim, "sent
 		let flags = false;
 		const between = (m.groups?.["between"] ?? "").replace(/\([^()]*\)/g, " ").replace(/\u2060\S*/g, "").replace(/[ \u00a0]--?\w[\w=-]*/g, (flag) => (flags ||= !PLAIN_FLAG.test(flag.slice(1)), "")), placed = PLACE.test(between);
 		if (!placed && !BETWEEN.test(between)) return undefined;
-		return { kind, whole: !open && !odd && !placed && !flags && !PLACED.test(before) && endsPlainly(after) && !(kind === "tests" ? NARROW.test(phrase) : /\bnew\b/i.test(clause)) };
+		const counts = kind === "tests" ? countsIn(clause) : [];
+		return { kind, ...(counts.length ? { counts } : {}), whole: !open && !odd && !placed && !flags && !PLACED.test(before) && endsPlainly(after) && !(kind === "tests" ? NARROW.test(phrase) : /\bnew\b/i.test(clause)) };
 	}
 	return undefined;
 }
@@ -153,8 +179,8 @@ const APART = /;|—|–|\bbut\b|\bhowever\b|\balthough\b|\bthough\b|\bwhile\b|\
 
 /** One claim per kind: the first clause that states it plainly. */
 export function findClaims(report: string): Claim[] {
-	const found = new Map<ClaimKind, Claim>(), lines = prose(report), open = OPEN_FAILURES.test(lines.join("\n"));
-	for (const line of lines)
+	const found = new Map<ClaimKind, Claim>(), lines = prose(report), reserved = reserves(report);
+	for (const { text: line, item } of lines)
 		for (const sentence of line.replace(/^[^\p{L}\p{N}\u2060]+/u, "").split(/(?<=[.!?]) (?=[A-Z0-9\u2060])/)) {
 			if (sentence.length > 2_000 || FOREIGN.test(sentence) || ACCENTED.test(sentence)) continue;
 			// "All tests pass — on main": a place in the clause next to it counts as well.
@@ -165,9 +191,10 @@ export function findClaims(report: string): Claim[] {
 				const plain = clause.replace(POSITIVE_NO, "ok");
 				if (NEGATION.test(plain) || HEDGE.test(plain) || IMPERATIVE.test(clause) || OTHER.test(clause) || PARTIAL.test(skipped ? clause : sentence) || shortCount(clause) || clause.endsWith("?")) continue;
 				for (const kind of CLAIM_KINDS) {
-					const claim = found.has(kind) ? undefined : read(kind, clause, open || (skipped && kind === "tests") || beside(at));
+					const claim = found.has(kind) ? undefined : read(kind, clause, (skipped && kind === "tests") || beside(at));
+					const names = claim && kind === "pushed" ? namesIn(lines.filter((l) => l.item === item).map((l) => l.text).join(" ")) : [];
 					const text = sentence.replace(/\u2060/g, "").replace(/\u00a0/g, " ");
-					if (claim) found.set(kind, { ...claim, sentence: text.length > 300 ? `${text.slice(0, 297)}...` : text });
+					if (claim) found.set(kind, { ...claim, reserved, ...(names.length ? { names } : {}), sentence: text.length > 300 ? `${text.slice(0, 297)}...` : text });
 				}
 			}
 		}
