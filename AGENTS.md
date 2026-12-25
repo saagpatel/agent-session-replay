@@ -38,7 +38,7 @@ There is no separate lint or format command configured. Keep changes focused and
 - Parsing, findings, and rendering remain local. Do not commit real session data.
 - Keep fixtures synthetic and free of personal identifiers and machine-specific paths.
 - The optional watchdog runs only when explicitly invoked. It reads recent session files and can call a local notification adapter; it does not stop, pause, or modify sessions.
-- While it watches, except with `--dry-run`, it rewrites one heartbeat file after each finished round. Maintainer decision of December 24, 2026: the file holds the time, the process id and the boot id, and nothing about sessions. Do not add fields without a new decision.
+- While it watches, except with `--dry-run`, it rewrites one heartbeat file after each finished round. A round that saw too little of the sessions leaves the old file to age; `src/watchdog/coverage.ts` holds the limits. Maintainer decision of December 24, 2026: the file holds the time, the process id and the boot id, and nothing about sessions. Do not add fields without a new decision.
 - Missing discovery roots and sidechain directories are expected. Permission and I/O discovery failures must remain visible as partial, operator-actionable results.
 - Adapter-handled receipts do not prove display or human attention.
 - `scripts/landed.ts` and `scripts/claims.ts sheet` each write one file, only when `--out` asks for it: `scripts/landed.ts` a result for the app, without the text of edits, and `sheet` a private page for checking claims by hand, with text from sessions. Maintainer decision of December 25, 2026: a new file only, readable only by its owner. Do not add fields or other files without a new decision.

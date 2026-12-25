@@ -15,6 +15,7 @@ import { parseClaudeCodeTranscript } from "../core/parsers/claude-code.ts";
 import { parseCodexTranscript } from "../core/parsers/codex.ts";
 import type { Finding } from "../core/detect/types.ts";
 import type { Trace } from "../core/types.ts";
+import { addLook, emptyCoverage, lookOf } from "./coverage.ts";
 import { buildEvent, liveVerdict, withEventId } from "./policy.ts";
 import { TickProgress } from "./progress.ts";
 import { scanSessions } from "./scan.ts";
@@ -286,6 +287,7 @@ async function tickWithProgress(
 		retentionCapReached: false,
 		acceptedEventIds: [],
 	};
+	const coverage = report.coverage = emptyCoverage();
 	let dirty = false;
 
 	const cutoffMs = nowMs - config.windowMinutes * 60 * 1000;
@@ -475,6 +477,7 @@ async function tickWithProgress(
 		// unlisted sidechains may be older than the cached mtime.
 		if (!session.incomplete && canSkip(state, session.path, session.mtimeMs)) {
 			report.skippedUnchanged += 1;
+			addLook(coverage, session.harness, "seen"); // any other look keeps a session pending
 			continue;
 		}
 		report.scannedSessions += 1;
@@ -496,6 +499,7 @@ async function tickWithProgress(
 			if (err instanceof TranscriptBudgetError) {
 				observedKeys.set(session.path, undefined);
 				report.skippedOversize += 1;
+				addLook(coverage, session.harness, "unseen");
 				const key = BUDGET_KEY;
 				if (!config.dryRun && resumeRetry(state, session.path, key)) dirty = true;
 				if (!hasAlerted(state, session.path, key)) {
@@ -538,12 +542,18 @@ async function tickWithProgress(
 				continue;
 			}
 			report.parseFailures += 1;
+			addLook(coverage, session.harness, "unseen");
 			console.error(
 				`watchdog: parse failed for ${session.path}: ${String(err)}`,
 			);
 			continue;
 		}
 
+		const look = lookOf(trace, session.sizeBytes);
+		addLook(coverage, session.harness, look);
+		// It is read again every round, but named only when it is new or has changed.
+		if (look === "unseen" && state.sessions[session.path]?.processedMtimeMs !== session.mtimeMs)
+			console.error(`watchdog: no known event in ${session.path}`);
 		const findings = detect(trace);
 		observe(session, findings, windowed);
 		for (const [key, retry] of Object.entries(config.dryRun ? {} : state.sessions[session.path]?.retries ?? {})) {
@@ -617,7 +627,7 @@ async function tickWithProgress(
 				state,
 				session.path,
 				session.mtimeMs,
-				held > 0 || failed > 0 || session.incomplete === true,
+				held > 0 || failed > 0 || session.incomplete === true || look !== "seen",
 				nowMs,
 			) || dirty;
 	}

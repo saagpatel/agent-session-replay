@@ -269,6 +269,55 @@ test("this machine gives a boot id that stays the same", () => {
 	assert.equal(readBootId(), readBootId());
 });
 
+test("the real loop does not beat while it sees nothing, and says why once", { timeout: 60_000 }, async () => {
+	const { root, clean } = folder();
+	const home = join(root, "home");
+	const codex = join(home, ".codex", "sessions");
+	const project = join(home, ".claude", "projects", "fixture");
+	for (const dir of [codex, project]) mkdirSync(dir, { recursive: true });
+	const state = join(root, "state.json");
+	const beat = `${state}.heartbeat`;
+	let errors = "", rounds = 0;
+	const child = spawn(process.execPath, [
+		"--experimental-strip-types", fileURLToPath(new URL("./main.ts", import.meta.url)), "--interval", "0.1",
+		"--adapter", join(root, "no-adapter"), "--receipts", join(root, "receipts"), "--state", state,
+	], { env: { HOME: home, PATH: process.env.PATH ?? "" }, stdio: ["ignore", "pipe", "pipe"] });
+	const closed = new Promise<void>((done) => child.once("close", () => done()));
+	createInterface({ input: child.stdout }).on("line", (line) => { if (line.startsWith("automation_completion: ")) rounds += 1; });
+	child.stderr.on("data", (chunk) => { errors += chunk; });
+	const until = async (what: string, condition: () => boolean) => {
+		const deadline = Date.now() + 15_000;
+		while (!condition()) {
+			if (Date.now() > deadline) throw new Error(`timed out: ${what}: ${errors}`);
+			await pause(20);
+		}
+	};
+	const text = () => existsSync(beat) ? readFileSync(beat, "utf8") : "";
+	const count = (words: string) => errors.split(words).length - 1;
+	const strange = join(project, "strange.jsonl");
+	try {
+		await until("a beat with empty folders", () => text() !== "");
+		for (const [name, hide, show] of [
+			["a missing folder", () => rmSync(codex, { recursive: true }), () => mkdirSync(codex)],
+			["an unknown format", () => writeFileSync(strange, '{"kind":"new"}\n'), () => rmSync(strange)],
+		] as const) {
+			const said = count("no heartbeat while");
+			hide();
+			await until(`${name} is noticed`, () => count("no heartbeat while") > said);
+			const old = text(), at = rounds;
+			await until("three more rounds", () => rounds > at + 3);
+			assert.equal(text(), old, `${name} must not beat`);
+			assert.equal(count("no heartbeat while"), said + 1, "said once");
+			show();
+			await until(`beats after ${name}`, () => text() !== old);
+		}
+	} finally {
+		child.kill("SIGKILL");
+		await closed;
+		clean();
+	}
+});
+
 test("the real loop beats while it turns, stops when frozen, and goes on after", { timeout: 40_000 }, async () => {
 	const { root, clean } = folder();
 	const children: ChildProcess[] = [];

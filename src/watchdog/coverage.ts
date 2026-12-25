@@ -5,20 +5,13 @@
 
 import { readdirSync } from "node:fs";
 import type { Trace } from "../core/types.ts";
-import type { DiscoveryDiagnostic, Harness } from "./types.ts";
+import type { DiscoveryDiagnostic, Harness, RoundCoverage } from "./types.ts";
 
 /**
  * seen: at least one event was recognised. unseen: the transcript could not be read, or nothing
  * in it was recognised. early: a small file that so far only names its session, or an empty one.
  */
 export type Look = "seen" | "unseen" | "early";
-
-export interface Coverage {
-	seen: number;
-	unseen: number;
-}
-
-export type RoundCoverage = Record<Harness, Coverage>;
 
 /** A session's opening lines, with the instructions Codex stores in them, stay well below this. */
 export const EARLY_MAX_BYTES = 128 * 1024;
