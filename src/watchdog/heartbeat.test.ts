@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
-	closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync,
+	chmodSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync,
 	renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync, writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { heartbeatPath, heartbeatWriter, readBootId, writeWhole } from "./heartbeat.ts";
+import { heartbeatPath, heartbeatWriter, noBeatBecause, readBootId, writeWhole } from "./heartbeat.ts";
 
 const BOOT = "00000000-0000-4000-8000-000000000000";
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -269,6 +269,86 @@ test("this machine gives a boot id that stays the same", () => {
 	assert.equal(readBootId(), readBootId());
 });
 
+test("only a round that succeeded with both session folders beats", () => {
+	assert.equal(noBeatBecause("succeeded"), undefined);
+	assert.equal(noBeatBecause("succeeded", []), undefined);
+	assert.match(noBeatBecause("succeeded", ["/a", "/b"]) ?? "", /cannot be listed: \/a, \/b$/);
+	for (const state of ["partial", "failed", "skipped"]) assert.match(noBeatBecause(state) ?? "", new RegExp(`ended ${state}`));
+});
+
+test("the real loop does not beat after a round that missed something, and says so once", { timeout: 90_000, skip: process.getuid?.() === 0 }, async () => {
+	const { root, clean } = folder();
+	const children: { child: ChildProcess; closed: Promise<void> }[] = [];
+	const start = (name: string, ...flags: string[]) => {
+		const home = join(root, name), codex = join(home, ".codex", "sessions"), projects = join(home, ".claude", "projects");
+		for (const dir of [codex, join(projects, "fixture")]) mkdirSync(dir, { recursive: true });
+		const state = join(home, "state.json");
+		const child = spawn(process.execPath, [
+			"--experimental-strip-types", fileURLToPath(new URL("./main.ts", import.meta.url)), "--interval", "0.1",
+			"--adapter", join(root, "no-adapter"), "--receipts", join(root, "receipts"), "--state", state, ...flags,
+		], { env: { HOME: home, PATH: process.env.PATH ?? "" }, stdio: ["ignore", "pipe", "pipe"] });
+		children.push({ child, closed: new Promise<void>((done) => child.once("close", () => done())) });
+		const run = { codex, project: join(projects, "fixture"), beat: `${state}.heartbeat`, errors: "", rounds: 0 };
+		createInterface({ input: child.stdout }).on("line", (line) => { if (line.startsWith("automation_completion: ")) run.rounds += 1; });
+		child.stderr.on("data", (chunk) => { run.errors += chunk; });
+		return run;
+	};
+	const until = async (what: string, condition: () => boolean) => {
+		const deadline = Date.now() + 20_000;
+		while (!condition()) {
+			if (Date.now() > deadline) throw new Error(`timed out: ${what}`);
+			await pause(20);
+		}
+	};
+	try {
+		const loop = start("loop"), dry = start("dry", "--dry-run");
+		const text = () => existsSync(loop.beat) ? readFileSync(loop.beat, "utf8") : "";
+		const count = (words: string) => loop.errors.split(words).length - 1;
+		await until("a beat with empty folders", () => text() !== "");
+		await until("a dry round", () => dry.rounds > 0);
+		let said = 0;
+		for (const [words, hide, show] of [
+			["cannot be listed", (run: typeof loop) => rmSync(run.codex, { recursive: true }), (run: typeof loop) => mkdirSync(run.codex)],
+			["the round ended partial", (run: typeof loop) => chmodSync(run.project, 0), (run: typeof loop) => chmodSync(run.project, 0o700)],
+		] as const) {
+			for (const run of [loop, dry]) hide(run);
+			await until(`${words} is noticed`, () => count(`no heartbeat while`) > said);
+			assert.equal(count(words) > 0, true);
+			const old = text(), at = loop.rounds, dryAt = dry.rounds;
+			await until("three more rounds", () => loop.rounds > at + 3 && dry.rounds > dryAt + 3);
+			assert.equal(text(), old, `${words}: must not beat`);
+			said += 1;
+			assert.equal(count("no heartbeat while"), said, "said once");
+			for (const run of [loop, dry]) show(run);
+			await until("beats again and says so", () => text() !== old && count("heartbeat goes on") === said);
+		}
+		// The folder is back, but the beat cannot be written yet: that is no recovery.
+		rmSync(loop.codex, { recursive: true });
+		await until("the missing folder is noticed", () => count("no heartbeat while") > said);
+		const stale = text();
+		chmodSync(loop.beat, 0o400);
+		mkdirSync(loop.codex);
+		await until("the write fails", () => count("cannot write heartbeat") === 1);
+		const failedAt = loop.rounds;
+		await until("three more rounds without a write", () => loop.rounds > failedAt + 3);
+		assert.equal(text(), stale, "the file stayed old");
+		assert.equal(count("heartbeat goes on"), said, "no recovery before a write succeeds");
+		chmodSync(loop.beat, 0o600);
+		said += 1;
+		await until("the write succeeds and is said", () => text() !== stale && count("heartbeat goes on") >= said);
+		const wroteAt = loop.rounds;
+		await until("three more rounds with a write", () => loop.rounds > wroteAt + 3);
+		assert.equal(count("heartbeat goes on"), said, "the recovery is said once");
+		assert.equal(count("no heartbeat while"), said, "the stop is said once");
+		const dryAt = dry.rounds;
+		await until("a dry round after that", () => dry.rounds > dryAt + 1);
+		assert.doesNotMatch(dry.errors, /heartbeat/, "a dry run has no heartbeat to speak of");
+	} finally {
+		for (const { child, closed } of children) { child.kill("SIGKILL"); await closed; }
+		clean();
+	}
+});
+
 test("the real loop beats while it turns, stops when frozen, and goes on after", { timeout: 40_000 }, async () => {
 	const { root, clean } = folder();
 	const children: ChildProcess[] = [];
@@ -281,12 +361,14 @@ test("the real loop beats while it turns, stops when frozen, and goes on after",
 			"--state", state, ...flags,
 		], { env: { HOME: join(root, "home"), PATH: process.env.PATH ?? "" }, stdio: ["ignore", "pipe", "pipe"] });
 		children.push(child);
-		const run = { child, state, beat: `${state}.heartbeat`, rounds: 0, failed: 0 };
+		const run = { child, state, beat: `${state}.heartbeat`, rounds: 0, failed: 0, stops: 0, recoveries: 0 };
 		createInterface({ input: child.stdout }).on("line", (line) => {
 			if (line.startsWith("automation_completion: ")) run.rounds += 1;
 		});
 		createInterface({ input: child.stderr }).on("line", (line) => {
 			if (line.startsWith("watchdog: tick crashed")) run.failed += 1;
+			if (line.startsWith("watchdog: no heartbeat while")) run.stops += 1;
+			if (line === "watchdog: heartbeat goes on") run.recoveries += 1;
 		});
 		return run;
 	};
@@ -335,8 +417,13 @@ test("the real loop beats while it turns, stops when frozen, and goes on after",
 		const before = time(loop.beat);
 		await until("three more crashed rounds", () => loop.failed > failures + 3);
 		assert.equal(time(loop.beat), before, "a crashed round must not beat");
+		assert.deepEqual([loop.stops, loop.recoveries], [1, 0], "crashed rounds say once that the beat stopped");
 		rmSync(lock);
 		await until("beats after the lock is gone", () => time(loop.beat) !== before);
+		await until("the recovery is said", () => loop.recoveries > 0);
+		const after = loop.rounds;
+		await until("three more rounds", () => loop.rounds > after + 3);
+		assert.deepEqual([loop.stops, loop.recoveries], [1, 1], "one stop and one recovery");
 
 		loop.child.kill("SIGKILL");
 		await closed(loop.child);

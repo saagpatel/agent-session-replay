@@ -186,6 +186,7 @@ test("expected missing discovery roots stay silent in tick and terminal state", 
 	config.codexSessionsDir = join(tmpdir(), `missing-codex-${Date.now()}`);
 	const report = await tick(config, Date.now());
 	assert.deepEqual(report.discoveryDiagnostics, []);
+	assert.deepEqual(report.missingRoots, [config.claudeProjectsDir, config.codexSessionsDir]);
 	assert.equal(reportTerminal(report, config).state, "succeeded");
 });
 

@@ -17,7 +17,9 @@ export function acquireTickLock(statePath: string): () => void {
 		fd = openSync(lockPath, "wx", 0o600);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-			throw new Error(`watchdog tick already owns state path; inspect ${lockPath}`);
+			// The number in the file proves nothing: it may be reused, or another machine's.
+			throw new Error(`watchdog tick already owns state path. If this stays: pause the watchdog's job, `
+				+ `make sure no round is running on any machine that uses this folder, look at ${lockPath}, then remove it`);
 		}
 		throw error;
 	}

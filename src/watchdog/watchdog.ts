@@ -296,6 +296,7 @@ async function tickWithProgress(
 	);
 	const sessions = scan.sessions;
 	report.discoveryDiagnostics = scan.diagnostics;
+	if (scan.missingRoots) report.missingRoots = scan.missingRoots;
 	const state = loadState(config.statePath);
 	const sessionsByPath = new Map(sessions.map(session => [session.path, session]));
 	// Missing observations (including parse failures) cannot prove resolution.

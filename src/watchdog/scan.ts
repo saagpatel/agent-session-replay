@@ -19,12 +19,13 @@ function diagnostic(operation: "readdir" | "stat", path: string, error: unknown)
 	return { operation, code, path, message: String(error) };
 }
 
-function listDir(path: string, fs: FileSystem, diagnostics: DiscoveryDiagnostic[], recursive = false): string[] {
+function listDir(path: string, fs: FileSystem, diagnostics: DiscoveryDiagnostic[], recursive = false, missing?: string[]): string[] {
 	try {
 		return (fs.readdirSync as typeof readdirSync)(path, recursive ? { recursive: true } : undefined) as string[];
 	} catch (error) {
 		const row = diagnostic("readdir", path, error);
 		if (row) diagnostics.push(row);
+		else missing?.push(path);
 		return [];
 	}
 }
@@ -40,10 +41,13 @@ function mtimeAndSize(path: string, fs: FileSystem, diagnostics: DiscoveryDiagno
 	}
 }
 
+const withMissing = (missingRoots: string[]): { missingRoots?: string[] } => missingRoots.length > 0 ? { missingRoots } : {};
+
 export function scanClaudeProjects(root: string, cutoffMs: number, fs: FileSystem = { readdirSync, statSync }): SessionScanResult {
 	const sessions: SessionFile[] = [];
 	const diagnostics: DiscoveryDiagnostic[] = [];
-	for (const project of listDir(root, fs, diagnostics)) {
+	const missingRoots: string[] = [];
+	for (const project of listDir(root, fs, diagnostics, false, missingRoots)) {
 		const projectDir = join(root, project);
 		for (const entry of listDir(projectDir, fs, diagnostics)) {
 			if (!entry.endsWith(".jsonl")) continue;
@@ -75,13 +79,14 @@ export function scanClaudeProjects(root: string, cutoffMs: number, fs: FileSyste
 			if (mtimeMs >= cutoffMs) sessions.push({ harness: "claude-code", path: main, subagentPaths, mtimeMs, sizeBytes, ...(incomplete ? { incomplete } : {}), ...(olderSidechains ? { olderSidechains } : {}) });
 		}
 	}
-	return { sessions, diagnostics };
+	return { sessions, diagnostics, ...withMissing(missingRoots) };
 }
 
 export function scanCodexSessions(root: string, cutoffMs: number, fs: FileSystem = { readdirSync, statSync }): SessionScanResult {
 	const diagnostics: DiscoveryDiagnostic[] = [];
 	// Codex resumes can revisit older date directories, so inspect the full session tree.
-	const entries = listDir(root, fs, diagnostics, true);
+	const missingRoots: string[] = [];
+	const entries = listDir(root, fs, diagnostics, true, missingRoots);
 	const sessions: SessionFile[] = [];
 	for (const rel of entries) {
 		if (!rel.endsWith(".jsonl")) continue;
@@ -90,11 +95,14 @@ export function scanCodexSessions(root: string, cutoffMs: number, fs: FileSystem
 		if (!st || st.mtimeMs < cutoffMs) continue;
 		sessions.push({ harness: "codex", path, subagentPaths: [], mtimeMs: st.mtimeMs, sizeBytes: st.size });
 	}
-	return { sessions, diagnostics };
+	return { sessions, diagnostics, ...withMissing(missingRoots) };
 }
 
 export function scanSessions(claudeRoot: string, codexRoot: string, cutoffMs: number, fs: FileSystem = { readdirSync, statSync }): SessionScanResult {
 	const claude = scanClaudeProjects(claudeRoot, cutoffMs, fs);
 	const codex = scanCodexSessions(codexRoot, cutoffMs, fs);
-	return { sessions: [...claude.sessions, ...codex.sessions], diagnostics: [...claude.diagnostics, ...codex.diagnostics] };
+	return {
+		sessions: [...claude.sessions, ...codex.sessions], diagnostics: [...claude.diagnostics, ...codex.diagnostics],
+		...withMissing([...claude.missingRoots ?? [], ...codex.missingRoots ?? []]),
+	};
 }

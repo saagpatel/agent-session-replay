@@ -38,6 +38,8 @@ export interface DiscoveryDiagnostic {
 export interface SessionScanResult {
 	sessions: SessionFile[];
 	diagnostics: DiscoveryDiagnostic[];
+	/** Session roots that were gone, in whole or in part, when this scan listed them. */
+	missingRoots?: string[];
 }
 
 export interface WatchdogConfig {
@@ -86,6 +88,8 @@ export interface TickReport {
 	discoveryDiagnostics: DiscoveryDiagnostic[];
 	/** Immutable outcome observations; excludes payloads and transcript paths. */
 	progress?: TickFailureProgress;
+	/** Session roots that were gone when the scan listed them. Expected, so the result stays as it is, but nothing was seen in them. */
+	missingRoots?: string[];
 	scannedSessions: number;
 	/** Sessions parsed from a newline-aligned recent window under the byte ceiling. */
 	windowedSessions: number;

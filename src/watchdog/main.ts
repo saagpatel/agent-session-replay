@@ -11,14 +11,15 @@
  * Alert-only by contract: the only side effects are local adapter attempts,
  * the watchdog's dedupe-state file and, while watching, its heartbeat file.
  * The heartbeat is `<state file>.heartbeat` and holds the time, the process id
- * and the boot id. It is not written with --once or --dry-run.
+ * and the boot id. It is not written with --once or --dry-run, nor after a round
+ * that ended partial or failed or found a session folder missing.
  */
 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { localNotificationDefaults } from "./config.ts";
-import { heartbeatWriter } from "./heartbeat.ts";
+import { heartbeatWriter, noBeatBecause } from "./heartbeat.ts";
 import {
 	terminalLine,
 	terminalStateForFailure,
@@ -107,7 +108,7 @@ function waitForNextTick(): Promise<void> {
 	});
 }
 
-async function runOnce(): Promise<number> {
+async function runOnce(): Promise<{ exitCode: number; noBeat: string | undefined }> {
 	const started = Date.now();
 	try {
 		const report = await tick(config, started);
@@ -121,7 +122,7 @@ async function runOnce(): Promise<number> {
 			Date.now() - started,
 		);
 		console.log(terminalLine(terminal));
-		return terminal.exit_code;
+		return { exitCode: terminal.exit_code, noBeat: noBeatBecause(terminal.state, report.missingRoots) };
 	} catch (err) {
 		const observedAt = new Date().toISOString();
 		console.log(
@@ -142,7 +143,7 @@ process.on("SIGINT", onSigint);
 process.on("SIGTERM", onSigterm);
 try {
 	if (args.once) {
-		process.exitCode = await runOnce();
+		process.exitCode = (await runOnce()).exitCode;
 	} else {
 		console.log(
 			`watchdog: watching (interval ${intervalMs / 1000}s, window ${config.windowMinutes}m, ` +
@@ -151,14 +152,24 @@ try {
 		const beat = config.dryRun
 			? undefined
 			: heartbeatWriter(args.state, (message) => console.error(message));
+		let silent: string | undefined;
 		// Sequential loop, never overlapping ticks; a tick failure logs and continues.
 		while (!stopping) {
+			let noBeat: string | undefined;
 			try {
-				await runOnce();
-				// Only a finished round counts. A crashed one leaves the old beat to age.
-				beat?.(new Date());
+				({ noBeat } = await runOnce());
 			} catch (err) {
 				console.error(`watchdog: tick crashed: ${String(err)}`);
+				noBeat = noBeatBecause("failed");
+			}
+			// Only a whole round counts. Any other, and a crashed one, leaves the old beat to age.
+			if (beat && noBeat) {
+				if (noBeat !== silent) console.error(`watchdog: no heartbeat while ${noBeat}`);
+				silent = noBeat;
+			} else if (beat?.(new Date()) && silent) {
+				// Said only once the file really is fresh again.
+				console.error("watchdog: heartbeat goes on");
+				silent = undefined;
 			}
 			if (!stopping) await waitForNextTick();
 		}

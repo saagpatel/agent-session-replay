@@ -17,6 +17,12 @@ export type Heartbeat = {
 	boot_id: string;
 };
 
+/** Why a finished round is no proof that the watchdog works. Undefined when it is one. */
+export function noBeatBecause(state: string, missingRoots: readonly string[] = []): string | undefined {
+	if (state !== "succeeded") return `the round ended ${state}`;
+	return missingRoots.length > 0 ? `these session folders cannot be listed: ${missingRoots.join(", ")}` : undefined;
+}
+
 /**
  * The state file's name with an ending of its own, in the same folder. It is
  * not configurable, so it can never be the state file, its lock or its stage.
@@ -107,14 +113,15 @@ function openOwn(path: string): number {
  * replaced or removed. A process that writes after the check is not guarded
  * against. If the state file is a link, there is no heartbeat. A failure is
  * reported once, then retried quietly every round: the watchdog keeps watching,
- * and the old beat ages, or the file is empty if a write broke off.
+ * and the old beat ages, or the file is empty if a write broke off. Returns
+ * whether this beat was written.
  */
 export function heartbeatWriter(
 	statePath: string,
 	warn: (message: string) => void,
 	bootId: () => string = readBootId,
 	pid: number = process.pid,
-): (now: Date) => void {
+): (now: Date) => boolean {
 	const state = resolve(statePath); // read as the lock and the save read it
 	const path = heartbeatPath(state);
 	let boot: string | undefined;
@@ -134,9 +141,11 @@ export function heartbeatWriter(
 				closeSync(file);
 			}
 			warned = false;
+			return true;
 		} catch (error) {
 			if (!warned) warn(`watchdog: cannot write heartbeat: ${String(error)}`);
 			warned = true;
+			return false;
 		}
 	};
 }
