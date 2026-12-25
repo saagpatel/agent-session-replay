@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { readSession } from "../../../scripts/session-files.ts";
 
 const script = (session: string, out: string) => spawnSync(process.execPath, ["--experimental-strip-types", "scripts/wait-anatomy.ts", session, "--out", out], { encoding: "utf8" });
 
@@ -33,13 +34,40 @@ test("the script reads the helper files next to a session, even when they are la
 			row(11, "assistant", { role: "assistant", id: "m2", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" }),
 		].join("\n");
 		const helper = [row(3, "user", { role: "user", content: "x".repeat(5_000) }, side), row(8, "assistant", { role: "assistant", id: "h1", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" }, side)].join("\n");
-		mkdirSync(join(dir, "session", "subagents"), { recursive: true });
-		writeFileSync(join(dir, "session.jsonl"), main);
-		writeFileSync(join(dir, "session", "subagents", "agent-a1.jsonl"), helper);
-		const run = script(join(dir, "session.jsonl"), join(dir, "out"));
-		assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
-		const blocks = (JSON.parse(readFileSync(join(dir, "out", "time-strip.json"), "utf8")) as { strip: { blocks: Array<{ kind: string; ms: number }> } }).strip.blocks;
-		assert.deepEqual(blocks.filter((b) => b.ms > 0).map((b) => [b.kind, b.ms]), [["working", 3_000], ["helpers", 8_000]]);
+		// A workflow's helpers are two folders further down, and only their own file tells what they did.
+		for (const [name, folder] of [["session", "subagents"], ["flow", "subagents/workflows/wf_1"]] as const) {
+			mkdirSync(join(dir, name, folder), { recursive: true });
+			writeFileSync(join(dir, `${name}.jsonl`), main);
+			writeFileSync(join(dir, name, folder, "agent-a1.jsonl"), helper);
+			const out = join(dir, `${name}-out`), run = script(join(dir, `${name}.jsonl`), out);
+			assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+			const blocks = (JSON.parse(readFileSync(join(out, "time-strip.json"), "utf8")) as { strip: { blocks: Array<{ kind: string; ms: number }> } }).strip.blocks;
+			assert.deepEqual(blocks.filter((b) => b.ms > 0).map((b) => [b.kind, b.ms]), [["working", 3_000], ["helpers", 8_000]]);
+			assert.ok((JSON.parse(readFileSync(join(out, "wait-trace.json"), "utf8")) as { spans: Array<{ id: string }> }).spans.some((span) => span.id === "e8"), "the helper's own steps are read");
+		}
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("only helper transcripts are read, at any depth, and links are not followed", () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "session-files-")));
+	try {
+		const flow = join(dir, "s/subagents/workflows/wf_1"), put = (path: string, text: string) => writeFileSync(path, text);
+		assert.throws(() => readSession(join(dir, "s.jsonl")), /ENOENT/);
+		put(join(dir, "s.jsonl"), "main");
+		assert.deepEqual(readSession(join(dir, "s.jsonl")), { main: "main", helpers: [] });
+		mkdirSync(join(flow, "agent-folder.jsonl"), { recursive: true });
+		for (const name of ["agent-b.jsonl", "journal.jsonl", "agent-b.meta.json", "agent-b.jsonl.part"]) put(join(flow, name), `deep ${name}`);
+		put(join(dir, "s/subagents/agent-a.jsonl"), "flat");
+		put(join(dir, "s/subagents/agent-empty.jsonl"), "");
+		put(join(dir, "s/subagents/agent-short.jsonl"), '{"type":"assis');
+		put(join(dir, "s/agent-elsewhere.jsonl"), "beside");
+		symlinkSync(join(dir, "s"), join(flow, "loop"));
+		symlinkSync(join(dir, "s.jsonl"), join(flow, "agent-link.jsonl"));
+		assert.deepEqual(readSession(join(dir, "s.jsonl")), { main: "main", helpers: ["flat", "", '{"type":"assis', "deep agent-b.jsonl"] });
+		for (const name of ["linked", "odd"]) { put(join(dir, `${name}.jsonl`), "main"); mkdirSync(join(dir, name)); }
+		symlinkSync(join(dir, "s/subagents"), join(dir, "linked/subagents"));
+		put(join(dir, "odd/subagents"), "a file");
+		for (const name of ["linked", "odd"]) assert.deepEqual(readSession(join(dir, `${name}.jsonl`)), { main: "main", helpers: [] });
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

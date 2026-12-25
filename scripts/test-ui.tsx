@@ -42,7 +42,7 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	assert.equal(steps.length, 5);
 	const edit = (n: number, more: object) => ({ number: n, step: steps[n - 1] ?? `gone${n}`, project: "app", path: `src/file-${n}.ts`, mark: "absent", reason: "not-on-default-branch", share: 0, replacedBy: null, stillThere: null, ...more });
 	const kept = { mark: "kept", reason: "landed", share: 1, stillThere: true };
-	const result = (list: object[], more: object = {}) => JSON.stringify({ format: "agent-session-replay-landed/1", session: trace.run.run_id, made: "2030-01-01T00:00:00.000Z", projects: [{ name: "app", branch: "remote", commit: "b".repeat(40) }], edits: list, ...more });
+	const result = (list: object[], more: object = {}) => JSON.stringify({ format: "agent-session-replay-landed/2", session: trace.run.run_id, made: "2030-01-01T00:00:00.000Z", projects: [{ name: "app", branch: "remote", commit: "b".repeat(40) }], edits: list, ...more });
 	const kind = "agent-session-replay-landed" as const;
 	const open = (...texts: string[]) => openResults(texts.map((one) => ({ kind, text: one })), { trace, edits }).landed;
 	const draw = (landed: ReturnType<typeof open>, selected: string | null = null) => renderToStaticMarkup(<LandedPanel landed={landed} onResults={() => {}} onSelect={() => {}} selectedStepId={selected} />);
@@ -75,6 +75,7 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	for (const page of [partial, draw(open(result([all[0]!]))), draw(open(result(all, { made: "2001-01-01T00:00:00.000Z" })))]) assert.doesNotMatch(page, /Every edit/, "an old result, or one that lacks edits, does not speak for all of them");
 	assert.match(draw(open(result([], { projects: [] }))), /The result has no edits\. Only Edit, MultiEdit and Write calls are judged\./);
 	assert.match(draw(open(result([edit(1, {}), edit(2, {})], { projects: [{ name: "app", branch: null, commit: null }, { name: "lib", branch: null, commit: null }] }))), /<code>app: src\/file-1/);
+	assert.match(draw(open(result([edit(1, { mark: "unknown", reason: "call-without-result" })]))), /The session has no result for this call, so nobody knows whether the file was changed\./);
 	const long = (count: number) => draw(open(result(Array.from({ length: count }, (_, i) => edit(i + 1, {})))));
 	assert.match(long(12), /<details open="">/);
 	assert.doesNotMatch(long(13), /<details open="">/);
@@ -184,16 +185,16 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	const sidechainTraces: import("../src/core/types.ts").Trace[] = [];
 	const sidechainMain = JSON.stringify({ type: "assistant", sessionId: "session-a", uuid: "a1", timestamp: "2026-06-20T10:00:00.000Z", message: { content: [{ type: "text", text: "Synthetic main session" }] } });
 	const sidechain = JSON.stringify({ type: "assistant", isSidechain: true, agentId: "agent-synthetic", uuid: "sa1", timestamp: "2026-06-20T10:00:01.000Z", message: { content: [{ type: "tool_use", id: "tool-synthetic", name: "Grep", input: { pattern: "synthetic" } }] } });
-	await takeRunFiles([
+	for (const folder of ["subagents", "subagents/workflows/wf_1"]) await takeRunFiles([
 		dropped("session-a.jsonl", "session-a.jsonl", `${sidechainMain}\n`),
-		dropped("session-a/subagents/agent-x.jsonl", "agent-x.jsonl", `${sidechain}\n`),
+		dropped(`session-a/${folder}/agent-x.jsonl`, "agent-x.jsonl", `${sidechain}\n`),
 	], {
 		onRun: (run) => { sidechainTraces.push(run.trace); },
 		onError: (message) => { throw new Error(message); },
 		onClearError: () => {},
 	});
 	assert.ok(sidechainTraces[0]?.steps.some((step) => step.step_id === "a1"), "the main assistant step survives the import");
-	assert.ok(sidechainTraces[0]?.steps.some((step) => step.subagent_id === "agent-synthetic"), "a main session and its sidechain should load together");
+	for (const at of [0, 1]) assert.ok(sidechainTraces[at]?.steps.some((step) => step.subagent_id === "agent-synthetic"), "a main session and its sidechain should load together");
 
 	// A clean load clears a banner an earlier bad file left behind.
 	const log: string[] = [];
@@ -542,4 +543,23 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 }
 
 console.log("UI SSR replay checks passed");
+// ---- Report claims ----------------------------------------------------------
+
+{
+	const { readFileSync } = await import("node:fs");
+	const { claimFindings } = await import("../src/core/claims/finding.ts");
+	const { FindingsPanel } = await import("../src/ui/components/FindingsPanel.tsx");
+	const { parseTranscript } = await import("../src/core/parse.ts");
+	const row = (n: number, type: string, content: object[]) => JSON.stringify({ type, sessionId: "s", cwd: "/work/app", uuid: `u${n}`, timestamp: `2025-01-01T00:00:0${n}Z`, message: { content } });
+	const text = [
+		row(1, "assistant", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "node --test" } }]),
+		row(2, "user", [{ type: "tool_result", tool_use_id: "t1", content: "ℹ pass 2\nℹ fail 1\n", is_error: true }]),
+		row(3, "assistant", [{ type: "text", text: "All tests pass." }]),
+	].join("\n");
+	const html = renderToStaticMarkup(<FindingsPanel findings={claimFindings(parseTranscript(text).trace, text)} activeId={null} onSelect={() => {}} />);
+	assert.match(html, /warning<\/span><span class="finding__title">The session contradicts the report: “tests pass”<[\s\S]*1 step cited/);
+	// App ranks this finding with those of the detectors.
+	assert.match(readFileSync("src/ui/App.tsx", "utf8"), /rankFindings\(\[\.\.\.detect\(trace\), \.\.\.claimFindings\(trace, payload\.session\.text\)\]\)/);
+}
+
 export const finished = true;

@@ -3,7 +3,7 @@
  *   node --experimental-strip-types scripts/landed.ts <session.jsonl> [--repos <folder of checkouts>] [--json] [--out <new file.json>]
  */
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, linkSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, linkSync, openSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,11 +11,14 @@ import { parseTranscript } from "../src/core/parse.ts";
 import { sessionEdits } from "../src/core/landed/edits.ts";
 import { visible, writeResult } from "../src/core/landed/result.ts";
 import { judgeEdits, summarize, summaryLine, type PlacedEdit, type Project, type RepoSnapshot } from "../src/core/landed/verdict.ts";
+import { readSession } from "./session-files.ts";
 
 /** A partial clone would fetch what it lacks, and settings can name a program to run. Neither may happen here. */
 const SAFE = ["--no-lazy-fetch", "--no-pager", "-c", "core.fsmonitor=false", "-c", "log.showRoot=true"];
+/** A git hook or `git rebase --exec` hands on variables that name its own repository, and those beat `-C`. Only the choice of settings files stays. */
+const surroundings = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name) || /^GIT_CONFIG_(GLOBAL|SYSTEM|NOSYSTEM)$/.test(name)));
 function run(args: string[], input = "", maxBuffer = 256 * 1024 * 1024) {
-	const { status, stdout } = spawnSync("git", args, { input, maxBuffer, timeout: 60_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" } });
+	const { status, stdout } = spawnSync("git", args, { input, maxBuffer, timeout: 60_000, env: { ...surroundings(), GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" } });
 	return { status, stdout };
 }
 function git(dir: string, ...args: string[]): string | null {
@@ -164,16 +167,22 @@ export class Projects {
 	private locate(file: string): Place {
 		const outside: Place = { project: null, path: file }, unknown: Place = { ...outside, doubt: "place-unknown" };
 		if (!file.startsWith("/") || file.includes("\0")) return unknown;
-		const gone = file.match(WORKTREE);
-		if (gone && !existsSync(join(gone[1]!, gone[2]!))) {
+		const gone = file.match(WORKTREE), hasGit = (folder: string) => existsSync(join(folder, ".git"));
+		let dir = dirname(file);
+		while (gone && dir.length > gone[1]!.length && !hasGit(dir)) dir = dirname(dir);
+		// A removed worktree can leave files behind. Its .git is what makes it one.
+		if (gone && dir.length <= gone[1]!.length) {
+			const left = join(gone[1]!, gone[2]!), isLeft = existsSync(left);
+			// A folder of several worktrees, not a worktree itself.
+			if (isLeft && statSync(left).isDirectory() && readdirSync(left).some((name) => hasGit(join(left, name)))) return unknown;
 			const folder = gone[2]!.toLowerCase(), path = normalize(gone[3]!);
 			const inside = /\.(claude|codex)\/worktrees$/.test(gone[1]!) ? this.top(gone[1]!.replace(/\/\.(claude|codex)\/worktrees$/, "")) : null;
 			if (inside) return { project: inside.project, path };
 			const name = this.names.find((candidate) => folder === candidate.toLowerCase() || (folder.startsWith(candidate.toLowerCase()) && /[-_.]/.test(folder[candidate.length]!)));
 			const project = name && this.top(join(this.root, name))?.project;
-			return !project ? unknown : folder === name.toLowerCase() ? { project, path } : { project, path, doubt: "project-guessed" };
+			return !project ? unknown : folder === name.toLowerCase() && !isLeft ? { project, path } : { project, path, doubt: "project-guessed" };
 		}
-		let dir = dirname(file);
+		dir = dirname(file);
 		while (!existsSync(dir)) dir = dirname(dir);
 		// The file itself can be a link, or have another case or accent form on the disk.
 		const real = existsSync(file) ? realpathSync.native(file) : join(realpathSync.native(dir), relative(dir, file)), top = this.top(existsSync(file) ? dirname(real) : dir);
@@ -201,12 +210,6 @@ export class Projects {
 			return existsSync(dirname(file)) || WORKTREE.test(file) ? outside : { ...outside, doubt: "place-unknown" };
 		});
 	}
-}
-
-export function readSession(path: string): { main: string; helpers: string[] } {
-	const folder = join(path.replace(/\.jsonl$/, ""), "subagents");
-	const helpers = existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith(".jsonl")).sort().map((name) => readFileSync(join(folder, name), "utf8")) : [];
-	return { main: readFileSync(path, "utf8"), helpers };
 }
 
 export function judgeSession(path: string, places: Projects) {

@@ -8,7 +8,18 @@ export interface Version {
 	text: string;
 	/** Where in the order the lines stand that the version before it did not have. */
 	fresh: readonly number[];
+	/** Where each line starts in the text, and its end. Only worked out when a wrapped line is looked for. */
+	starts?: ReadonlySet<number>;
 }
+
+/** What is left of the work that one edit may cost, in steps: about one compared character each. Below zero nobody can tell. */
+export interface Budget { left: number }
+/** For one whole edit, all its lines and all versions together: a second or two of work. */
+export const EDIT_STEPS = 250_000_000;
+/** Looking through text costs far less for each character than comparing two lines. */
+const SCANNED = 16;
+/** Pays for one search through a text. False when nothing is left for it. */
+const pay = (budget: Budget, text: string) => (budget.left -= 1 + text.length / SCANNED) > 0;
 
 export function version(raw: string, older?: Version): Version {
 	const order = raw.split("\n").map(squash).filter(Boolean), lines = new Map<string, number>();
@@ -17,12 +28,17 @@ export function version(raw: string, older?: Version): Version {
 }
 
 /** Whether several whole lines of this version add up to exactly this one. */
-export function wrapped({ order, text }: Version, line: string): boolean {
-	if (!text.includes(line)) return false;
-	const starts = new Set([text.length]);
-	let length = 0;
-	for (const part of order) { starts.add(length); length += part.length; }
-	for (let at = text.indexOf(line); at >= 0; at = text.indexOf(line, at + 1)) if (starts.has(at) && starts.has(at + line.length)) return true;
+export function wrapped(version: Version, line: string, budget: Budget): boolean {
+	const { order, text, lines } = version;
+	if (lines.has(line)) return true;
+	if (!pay(budget, text) || !text.includes(line)) return false;
+	if (!version.starts) {
+		const starts = new Set([text.length]);
+		let length = 0;
+		for (const part of order) { starts.add(length); length += part.length; }
+		version.starts = starts;
+	}
+	for (let at = text.indexOf(line); at >= 0 && pay(budget, line); at = text.indexOf(line, at + 1)) if (version.starts.has(at) && version.starts.has(at + line.length)) return true;
 	return false;
 }
 
@@ -40,33 +56,37 @@ const MAX_NEWS = 8_000_000;
 const loose = (text: string) => text.replace(/["'`]/g, '"').replace(/[;,]/g, "");
 
 /** The same start and end, with something put in or changed between them. */
-function alike(line: string, other: string): boolean {
+function alike(line: string, other: string, budget: Budget): boolean {
 	const most = Math.min(line.length, other.length);
 	let start = 0, end = 0;
 	while (start < most && line[start] === other[start]) start++;
 	while (end < most - start && line[line.length - end - 1] === other[other.length - end - 1]) end++;
+	budget.left -= start + end + 1;
 	return start + end >= Math.max(MIN_PIECE, line.length * ALIKE);
 }
 
 /** Most of a line in one piece that was not there before. Null when the search gets too long to tell. */
-function piece(line: string, body: string, old: string, limit: number): boolean | null {
+function piece(line: string, body: string, old: string, limit: number, budget: Budget): boolean | null {
 	const size = Math.min(line.length, Math.max(MIN_PIECE, Math.ceil(line.length * ALIKE)));
 	// A piece that long always covers the middle, so look only there and grow to both sides.
 	const from = line.length - size, middle = line.slice(from, size) || line;
 	let steps = 0;
+	if (!pay(budget, body)) return null;
 	for (let at = body.indexOf(middle); at >= 0; at = body.indexOf(middle, at + 1)) {
 		let left = 0, right = 0;
 		while (left < from && body[at - left - 1] === line[from - left - 1]) left++;
 		while (size + right < line.length && body[at + middle.length + right] === line[size + right]) right++;
-		if (left + middle.length + right >= size && !old.includes(line.slice(from - left, size + right))) return true;
+		if (left + middle.length + right >= size && pay(budget, old) && !old.includes(line.slice(from - left, size + right))) return true;
 		steps += left + right + 1;
-		if (steps > limit) return null;
+		budget.left -= left + right + 1;
+		if (steps > limit || budget.left <= 0) return null;
 	}
 	return false;
 }
 
-/** Lines that something new in these versions looks like, and long ones that a formatter may have wrapped in one of them. */
-export function traces(own: readonly string[], versions: readonly Version[], old: Version): { reworked: Set<string>; maybeWrapped: Set<string> } {
+/** Lines that something new in these versions looks like, and long ones that a formatter may have wrapped in one of them.
+ * Once the budget is used up, every line left counts as reworked. */
+export function traces(own: readonly string[], versions: readonly Version[], old: Version, budget: Budget): { reworked: Set<string>; maybeWrapped: Set<string> } {
 	const mine = new Set(own), margin = own.reduce((most, line) => Math.max(most, line.length), 0);
 	// Where a line itself still stands or stood, it is no other form of itself.
 	const text = (order: readonly string[]) => order.map((line) => (mine.has(line) ? "\n" : line)).join("");
@@ -91,8 +111,9 @@ export function traces(own: readonly string[], versions: readonly Version[], old
 	// As written and loosely: leaving a sign out can also hide what is new about a piece.
 	const forms = [(line: string) => line, loose].map((form) => {
 		const before = new Set(old.order.map(form)), others = [...new Set([...fresh].map(form))].filter((line) => !before.has(line)), news = form(raw), was = form(text(old.order));
-		return (line: string) => others.some((other) => alike(form(line), other)) || piece(form(line), news, was, limit) !== false;
+		return (raw: string) => { const line = form(raw); return others.some((other) => budget.left <= 0 || alike(line, other, budget)) || piece(line, news, was, limit, budget) !== false; };
 	});
+	const maybeWrapped = new Set(own.filter((line) => line.length >= LONG && pay(budget, raw) && raw.includes(line)));
 	const looks = (line: string) => size > MAX_NEWS || limit < 0 || forms.some((form) => form(line));
-	return { reworked: new Set(own.filter(looks)), maybeWrapped: new Set(own.filter((line) => line.length >= LONG && raw.includes(line))) };
+	return { reworked: new Set(own.filter(looks)), maybeWrapped };
 }

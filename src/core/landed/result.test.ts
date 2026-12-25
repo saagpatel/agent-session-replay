@@ -6,7 +6,7 @@ import type { EditVerdict } from "./verdict.ts";
 
 const HOME = "/Users/someone", COMMIT = "a".repeat(40), MADE = new Date("2026-06-20T12:00:00.000Z");
 const verdict = (number: number, more: Partial<EditVerdict> = {}): EditVerdict => ({
-	edit: { stepId: `toolu_${number}`, number, at: null, file: `${HOME}/app/src/a.ts`, added: ["secretadded"], removed: ["secretremoved"], copies: [["secretcopy", 1]], whole: "secretwhole" },
+	edit: { stepId: `toolu_${number}`, number, at: null, file: `${HOME}/app/src/a.ts`, added: ["secretadded"], removed: ["secretremoved"], copies: [["secretcopy", 1]], whole: "secretwhole", answered: true },
 	project: `${HOME}/app`, path: "src/a.ts", mark: "absent", reason: "not-on-default-branch", share: 0, stillThere: null, replacedBy: null, ...more,
 });
 const COMPARED = new Map([[`${HOME}/app`, { today: COMMIT, note: null }]]);
@@ -16,6 +16,7 @@ const VERDICTS = [
 	verdict(3, { mark: "kept", reason: "landed", share: 1, stillThere: false }),
 	verdict(4, { mark: "outside", reason: "outside-every-project", project: null, path: `${HOME}/notes.md` }),
 	verdict(5, { mark: "unknown", reason: "place-unknown", project: null, path: `${HOME}/gone/a.ts`, doubt: "place-unknown" }),
+	verdict(6, { mark: "unknown", reason: "call-without-result" }),
 ];
 const GOOD = write(VERDICTS), RUN = { run_id: "s", ended_at: "2026-06-20T11:00:00.000Z" };
 const files = (...numbers: number[]) => new Map(numbers.map((n) => [`toolu_${n}`, `${HOME}/app/file${n}.ts`]));
@@ -24,7 +25,8 @@ test("a result keeps the verdicts, and neither the text of an edit nor a home fo
 	const { session, made, projects, edits } = readResult(GOOD);
 	assert.deepEqual([session, made, projects], ["s", MADE.toISOString(), [{ name: "app", branch: "remote", commit: COMMIT }]]);
 	assert.deepEqual(edits[0], { number: 1, step: "toolu_1", project: "app", path: "src/a.ts", mark: "undone", reason: "taken-out-later", share: 0, replacedBy: 3, stillThere: null });
-	assert.deepEqual(edits.map((e) => e.path), ["src/a.ts", "src/a.ts", "src/a.ts", null, null]);
+	assert.deepEqual(edits.map((e) => e.path), ["src/a.ts", "src/a.ts", "src/a.ts", null, null, "src/a.ts"]);
+	assert.equal(edits[5]!.reason, "call-without-result");
 	assert.doesNotMatch(GOOD, /secret|someone|Users/);
 });
 
@@ -51,7 +53,7 @@ test("signs that steer a terminal are written as codes and read back", () => {
 
 test("a file of another kind or version is refused, and says which", () => {
 	for (const text of ["", "[]", "null", "{}", '{"format":1}', '{"format":"sank/1"}', '{"type":"user"}']) assert.throws(() => readResult(text), /^Error: This is not a result of/, text);
-	assert.throws(() => readResult(GOOD.replace("landed/1", "landed/2")), /another version/);
+	for (const other of ["landed/1", "landed/3"]) assert.throws(() => readResult(GOOD.replace("landed/2", other)), /another version/, "the first version did not know calls without a result");
 	assert.throws(() => readResult(GOOD.slice(0, -20)), /damaged/);
 	assert.throws(() => readResult(`${GOOD}${" ".repeat(8_000_000)}`), /too large/);
 	assert.throws(() => readResult(`"${"\u20ac".repeat(3_000_000)}"`), /too large/, "bytes count, not signs");
@@ -84,7 +86,7 @@ test("a result with anything off in it is refused as a whole", () => {
 		["a share above one", (r) => { r.edits[1].share = 1.1; }], ["a share below zero", (r) => { r.edits[1].share = -1; }], ["a share as text", (r) => { r.edits[1].share = "0"; }],
 		["still there but absent", (r) => { r.edits[1].stillThere = true; }], ["still there as text", (r) => { r.edits[2].stillThere = "yes"; }],
 		["undone by nothing", (r) => { r.edits[0].replacedBy = null; }], ["undone by an earlier edit", (r) => { r.edits[0].replacedBy = 1; }],
-		["undone by an edit that is not there", (r) => { r.edits[0].replacedBy = 6; }], ["undone by half an edit", (r) => { r.edits[0].replacedBy = 2.5; }], ["absent but replaced", (r) => { r.edits[1].replacedBy = 3; }],
+		["undone by an edit that is not there", (r) => { r.edits[0].replacedBy = 7; }], ["undone by half an edit", (r) => { r.edits[0].replacedBy = 2.5; }], ["absent but replaced", (r) => { r.edits[1].replacedBy = 3; }],
 	];
 	for (const [name, change] of wrong) {
 		const raw = JSON.parse(GOOD) as Raw;
@@ -98,9 +100,9 @@ test("a result with anything off in it is refused as a whole", () => {
 
 test("a result opens only beside its own session, and only steps of that session get a verdict", () => {
 	assert.throws(() => openResult(GOOD, { ...RUN, run_id: "other" }, files(1, 2, 3, 4, 5)), /belongs to another session/);
-	const view = openResult(GOOD, RUN, files(1, 2, 4, 5, 9));
-	assert.deepEqual(view.edits.map((e) => e.step), ["toolu_1", "toolu_2", null, "toolu_4", "toolu_5"]);
-	assert.deepEqual(view.edits.map((e) => e.path), ["src/a.ts", "src/a.ts", "src/a.ts", `${HOME}/app/file4.ts`, `${HOME}/app/file5.ts`], "a path left out comes from the open session");
+	const view = openResult(GOOD, RUN, files(1, 2, 4, 5, 6, 9));
+	assert.deepEqual(view.edits.map((e) => e.step), ["toolu_1", "toolu_2", null, "toolu_4", "toolu_5", "toolu_6"]);
+	assert.deepEqual(view.edits.map((e) => e.path), ["src/a.ts", "src/a.ts", "src/a.ts", `${HOME}/app/file4.ts`, `${HOME}/app/file5.ts`, "src/a.ts"], "a path left out comes from the open session");
 	assert.equal(view.missing, 1);
 	const counted = verdict(1);
 	counted.edit.stepId = "ev12_tu0";

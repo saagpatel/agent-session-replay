@@ -6,6 +6,8 @@ import { judgeSession } from "./judge.ts";
 import { readCommand } from "./shell.ts";
 import { REASONS } from "./types.ts";
 
+/** Milliseconds of processor time, not of the clock. */
+const cpu = () => process.cpuUsage().user / 1_000;
 // ---- a small made-up session: calls one after the other, then the final report ----
 interface Call { cmd?: string; out?: string; fail?: boolean; edit?: string; bg?: boolean; stop?: boolean; helper?: boolean; tool?: string; cwd?: string; extra?: object; at?: number; until?: number; open?: boolean; say?: string }
 const APP = "/work/app";
@@ -88,6 +90,15 @@ const CASES: Case[] = [
 	["an echo of a result word", "unclear: printed", [sh("npx vitest run && echo PASS", "No test files found\nPASS\n1 passed")]], ["an echo of nothing", "true: passed", [sh("pnpm test && echo done", `${PASS}done`)]],
 	["a variable that may choose tests", "unclear: part", [sh("export PYTEST_ADDOPTS='-k fast' && pytest", "=== 3 passed in 1s ===")]], ["a fix by variable after the pass", "unclear: changed", [ok, sh("FIX=1 pnpm build")]],
 	["listing the tests is no run", "true: passed", [sh("pytest", "=== 3 passed in 1s ==="), sh("pytest --collect-only", "3 tests")]],
+	// pipefail keeps the exit status, and tail the end of the output
+	...["set -o pipefail && pnpm test | tail -5", "set -eo pipefail && pnpm test 2>&1 | tail -n 30", `set -euo pipefail && cd ${APP} && pnpm typecheck | tail -3 && pnpm test 2>&1 | tail -n30`].map((cmd): Case => [cmd, "true: passed", [sh(cmd, PASS)]]),
+	...["set -o pipefail; pnpm test | tail -5", "set -o pipefail && pnpm test | tail -5; echo done", "set -o pipefail && pnpm test | tail -5 || true", "set -o pipefail && pnpm test | head -5", "set -o pipefail && pnpm test | grep pass", "set -o pipefail && pnpm test | sed -n '1,5p'", "set -o pipefail && pnpm test | tee /tmp/x", "set -o pipefail && pnpm test | grep pass | tail -5", "set -o pipefail && pnpm test | tail -5 | head -1", "set -o pipefail && pnpm test | tail", "set -o pipefail && pnpm test | tail -f", "set -o pipefail && pnpm test | tail -n +5", "set -o pipefail && pnpm test | tail -c 500", "set -o pipefail && pnpm test | tail -5 old.log", "set -o pipefail && pnpm test | tail 5", "set -o pipefail && set +o pipefail && pnpm test | tail -5", "set -o pipefail && pnpm test | tail -5 && set +o pipefail", "set +o pipefail && pnpm test | tail -5", "set -e && pnpm test | tail -5", "set -o errexit && pnpm test | tail -5", "set -o pipefail | cat && pnpm test | tail -5", "echo set -o pipefail && pnpm test | tail -5", "pnpm test | tail -5 && set -o pipefail", "(set -o pipefail && pnpm test | tail -5)", "set -o pipefail && (pnpm test | tail -5)"].map((cmd): Case => [cmd, "unclear: printed", [sh(cmd, PASS)]]),
+	["|& after pipefail", "unclear: printed", [sh("set -o pipefail && pnpm test |& tail -5", PASS)]], ["pipefail in an earlier call", "unclear: printed", [sh("set -o pipefail"), sh("pnpm test | tail -5", PASS)]], ["pipefail, but no summary in the lines shown", "unclear: no-summary", [sh("set -o pipefail && pnpm test | tail -1", "done in 3s")]], ["pipefail and a failure", "untrue: failed", [sh("set -o pipefail && pnpm test | tail -5", FAIL, { fail: true })]], ["pipefail and a part", "unclear: part", [sh("set -o pipefail && pytest --lf | tail -5", "=== 3 passed in 1s ===")]], ["pipefail and a silent check", "true: passed", [sh("set -o pipefail && npx tsc --noEmit | tail -5")], TYPES],
+	// more words, the same rules
+	...["3 tests, 0 failures.", "`pnpm test` — 3/3 PASS", "All 3 tests and the build pass.", "The gap is closed, and all 3 tests pass."].flatMap((report): Case[] => [[report, "true: passed", [ok], report], [`${report} After a failure`, "untrue: failed", [bad], report], [`${report} Without a run`, "unclear: no-run", [], report], [`${report} In a pipe`, "unclear: printed", [sh("pnpm test | tail -5", PASS)], report]]),
+	...["3 tests, 0 failures.", "`pnpm test` — 3/3 PASS", "All 3 tests and the build pass.", "The gap is closed, and all 3 tests pass.", "`ruff check src tests` clean, `pnpm test` 3 passed."].map((report): Case => [`${report} And a runner that did not run`, "unclear: named", [ok], `${report}\n\nThe hook calls \`pytest\`.`]),
+	...["`pnpm test` — 3/3 PASS", "`ruff check src tests` clean, `pnpm test` 3 passed."].map((report): Case => [`${report} And a failed runner that is only mentioned`, "unclear: changed", [ok, edit(`${APP}/a.py`), sh("pytest", "=== 1 failed ===", { fail: true })], `${report}\n\nThe hook calls \`pytest\`.`]),
+	["another number in a list", "unclear: count", [ok], "All 95 tests and the build pass."], ["a gate is never proven", "unclear: named", [ok], "`make check` passes with 3 tests."], ["nor untrue", "unclear: mixed", [bad], "`make check` passes with 3 tests."], ["a loop that only reads, after the run", "true: passed", [ok, sh("for f in a b; do cat $f; done")]], ["a loop that writes", "unclear: changed", [ok, sh("for f in a b; do python3 $f; done")]],
 	// what came after
 	["docs only", "true: passed", [ok, edit(`${APP}/README.md`), sh("git add -A && git commit -m x", COMMIT)]],
 	["scratch files", "true: passed", [ok, edit("/tmp/x.ts"), sh("rm -rf /tmp/x.ts")]],
@@ -174,6 +185,21 @@ const CASES: Case[] = [
 for (const [name, want, calls, report] of CASES) test(`${name}: ${want}`, () => assert.equal(verdict(calls, report), want));
 test("every reason has a case", () => assert.deepEqual([...new Set(CASES.map((c) => c[1].split(": ")[1]))].sort(), Object.keys(REASONS).sort()));
 
+test("whether a good run or push is shown does not hang on the reason", () => {
+	const stopped = sh("pnpm test", "", { stop: true }), going = sh("pnpm test", "", { bg: true }), headed = sh("npx tsc --noEmit | head"), rejected = sh("git push", NO, { fail: true }), quiet = sh("git push -q"), empty = sh("node --test"), LIST = "All tests pass.";
+	const table: Array<[reason: string, report: string, shown: Call[] | null, notShown: Call[] | null]> = [
+		["named", "pytest passes.", [ok], [empty]], ["printed", LIST, [piped], null], ["changed", LIST, [ok, edit()], null], ["changed-after-fail", LIST, [ok, edit(), bad, edit()], [bad, edit()]], ["mixed", LIST, [ok, bad], [{ ...bad, helper: true }]],
+		["no-run", LIST, null, [sh("ls")]], ["no-run", LIST, null, [push]], ["no-run", LIST, null, [tsc]], ["printed", LIST, [sh("make check", PASS)], null], ["other-failed", LIST, [sh("pytest", "", { stop: true }), ok], null], ["unknown-run", LIST, [sh("./gradlew test"), ok], null], ["count", "All 9 tests pass.", [ok], null], ["part", LIST, [sh("pytest --lf", "=== 3 passed in 1s ===")], null], ["elsewhere", LIST, [sh("cd /work/other && pnpm test", PASS)], null],
+		["not-whole", TYPES, [tsc, headed], [headed]], ["background", LIST, [ok, going], [going]], ["no-result", LIST, [ok, stopped], [stopped]], ["no-summary", LIST, [ok, empty], [empty]], ["conflict", LIST, [ok, sh("pnpm test", FAIL)], [sh("pnpm test", FAIL)]], ["reserved", "All tests pass. However.", [vitest, edit()], [bad]],
+		["no-push", PUSHED, null, [ok]], ["no-proof", PUSHED, [push, quiet], [quiet]], ["background", PUSHED, [push, sh("git push", "", { bg: true })], [sh("git push", "", { bg: true })]], ["rejected-unsure", PUSHED, [push, rejected], [rejected, sh("./ship.sh")]], ["other-branch", "Pushed to main.", [push], null], ["commit-unsure", PUSHED, [push, sh("git merge main")], null],
+	];
+	for (const [reason, report, shown, notShown] of table) for (const [calls, want] of [[shown, true], [notShown, false]] as const) if (calls) { const [r] = judge(session(calls, report)); assert.deepEqual([r?.mark, r?.reason, r?.shown], ["unclear", reason, want], `${reason} ${want}`); }
+	assert.deepEqual(Object.keys(REASONS).filter((reason) => !table.some((row) => row[0] === reason)), ["passed", "failed", "edited", "pushed", "rejected", "committed"], "only a firm verdict has no row");
+	// A helper's run that ended after the report was not on screen before it.
+	assert.deepEqual([4_000, 6_000].map((until) => judge(session([{ ...ok, helper: true, until }], "The e2e tests pass."))[0]?.shown), [true, false]);
+	assert.equal(judge(session([{ ...ok, at: NaN }, edit()], LIST))[0]?.shown, true, "without times it may have been");
+});
+
 test("the final report is the last message, and there is none when more work follows it", () => {
 	assert.equal(verdict([bad, { say: "All tests pass." }], "I stopped here."), "no claim");
 	assert.equal(verdict([{ say: "Tests fail." }, ok]), "true: passed");
@@ -220,13 +246,13 @@ test("summaries of other runners, colours, and long odd output in little time", 
 	for (const out of ["** TEST SUCCEEDED **", "PASS", "\u001b[2m Tests \u001b[22m \u001b[32m3 passed\u001b[39m", "Ran 12 tests in 0.1s\n\nOK", "✔ Test run with 15 tests in 6 suites passed after 0.2 seconds.", "Executed 56 tests, with 0 failures (0 unexpected) in 0.3 seconds"]) assert.equal(readOutput(out).pass, true, out);
 	for (const out of ["Ran 0 tests in 0.0s\n\nOK", "Executed 5 tests, with 2 failures", "FAILED (failures=1)", "OK", "test result: ok. 0 passed; 0 failed", PASS + FAIL]) assert.equal(readOutput(out).pass, false, out);
 	for (const odd of ["= 1 failed ", "1", " ", "Tests 1 failed ", ":1", "\u001b[", "x -> ", "\n", "cd a;"]) {
-		const start = performance.now();
+		const start = cpu();
 		readOutput(odd.repeat(200_000 / odd.length));
 		readCommand(`git push ${odd.repeat(5_000)}`, APP);
 		pushResult(readCommand("git push", APP).stages[0]!, "ok", false, odd.repeat(200_000 / odd.length));
-		assert.ok(performance.now() - start < 2_000, JSON.stringify(odd));
+		assert.ok(cpu() - start < 2_000, JSON.stringify(odd));
 	}
-	const start = performance.now();
+	const start = cpu();
 	for (const odd of ["= 1 passed " + "=".repeat(200_000) + "x", "= " + "1 failed ".repeat(20_000)]) readOutput(odd);
-	assert.ok(performance.now() - start < 1_000, "one very long line");
+	assert.ok(cpu() - start < 1_000, "one very long line");
 });
