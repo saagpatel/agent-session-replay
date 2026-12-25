@@ -38,7 +38,7 @@ The engine walks back from the end of the run and always picks the span that fin
 
 | Block | What it counts |
 |---|---|
-| working | The model was producing its next step: from the last thing it received (a prompt, a tool result, a notice, the opening of a turn) to the last output of the response that follows. It starts only from an input, so a message with no input before it, such as one long after a tool call that never got a result, is not work. A failed request, a hook or a compaction on the way is not work either: the count starts again after it, and after a failed request only when the recorded delay before the next try is over. |
+| working | The model was producing its next step: from the last thing it received (a prompt, a tool result, a notice, the opening of a turn) to the last output of the response that follows. It starts only from an input, so a message with no input before it, such as one long after a tool call that never got a result, is not work. A failed request, a hook or a compaction on the way is not work either: the count starts again after it, and after a failed request only when the recorded delay before the next try is over, whatever arrives in between. |
 | tools | A tool call under a mode that does not usually ask (see the rule below). |
 | helper agents | Any time inside a helper agent. Helper time is known only for Claude Code's `Agent` tool. Codex has none. The older Claude Code name `Task` is not recognized, so those helpers are not shown. |
 | waiting on you | From the recorded end of an agent turn to your next prompt, plus tools that exist to ask you (`AskUserQuestion`, `ExitPlanMode`, Codex `request_user_input`). |

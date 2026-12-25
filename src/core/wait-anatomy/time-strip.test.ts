@@ -38,6 +38,8 @@ test("the synthetic session splits into the hand-counted blocks", () => {
 	assert.equal(s.wallMs, 500_000);
 	assert.equal(s.sentence, "Longest block: waiting on you, 5 min");
 	assert.deepEqual(mainFirst([say(0, "x", side), say(0), say(1, "x", side), say(1)].map((e, name) => ({ name, text: JSON.stringify(e) }))).map((file) => file.name), [1, 3, 0, 2]);
+	const long = { text: `${JSON.stringify(say(0, "x".repeat(200_000), side))}\n${JSON.stringify(say(1, "x", side))}` }, main = { text: JSON.stringify(say(0)) };
+	assert.deepEqual(mainFirst([long, main]), [main, long], "however long its first line is");
 	assert.match(s.textAlternative, /Where the time went, 8 min in all\..*waiting on you 5 min, 65\.0%/);
 	assert.deepEqual([path[0]!.start_ns, path[path.length - 1]!.end_ns], analysis!.window_ns, "the path tiles the window");
 	assert.deepEqual(trace.turn_events?.filter((e) => e.kind === "prompt").map((e) => e.at), ["2026-01-01T10:00:00.000Z", "2026-01-01T10:06:40.000Z"]);
@@ -127,7 +129,9 @@ const SESSIONS: Session[] = [
 	["a meta line behind a reminder is context", [say(0), reply(10, END), say(30, `${REMINDER}go`, { ...human, isMeta: true }), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
 	["a local command behind a reminder does not end the wait", [say(0), reply(10, END), say(30, `${REMINDER}<command-name>/model</command-name>`, human), say(30, "<local-command-stdout>ok</local-command-stdout>"), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
 	["after a failed request work starts when the delay is over", [say(0), retry(10, 20_000), reply(35, END)], { working: 5_000, unexplained: 30_000 }],
-	["a delay ends with the next event at the latest, and a mode line is none", [say(0), reply(10, END), retry(20, 60_000), line(22, "permission-mode", { permissionMode: "plan" }), say(40), reply(45, END)], { working: 15_000, unexplained: 30_000 }],
+	["a prompt within the delay is no wait, and work starts when the delay is over", [say(0), reply(10, END), retry(20, 60_000), line(22, "permission-mode", { permissionMode: "plan" }), say(40), reply(85, END)], { working: 15_000, unexplained: 70_000 }],
+	["a second prompt within the delay starts no work", [say(0), retry(10, 60_000), say(20), reply(80, END), say(90), reply(95, END)], { working: 15_000, waiting_you: 10_000, unexplained: 70_000 }],
+	["an endless delay leaves the later turns alone", [say(0), retry(10, 1e308), reply(20, END), say(30), reply(35, END)], { working: 5_000, waiting_you: 10_000, unexplained: 20_000 }],
 	["an output within the delay makes no working time", [say(0), retry(10, 60_000), reply(20, "tool_use"), back(20, "none"), reply(25, END)], { working: 5_000, unexplained: 20_000 }],
 	["a wait after a failed request starts when the delay is over", [say(0), reply(10, END), retry(20, 5_000), say(70), reply(75, END)], { working: 15_000, waiting_you: 45_000, unexplained: 15_000 }],
 	...[-5_000, "20000", null].map((delay): Session => [`a delay of ${JSON.stringify(delay)} counts as none`, [say(0), retry(10, delay), reply(35, END)], { working: 25_000, unexplained: 10_000 }]),
@@ -238,6 +242,7 @@ const CODEX: Row[] = [
 		return [`a copy of a ${type} without a time does not take its result`, [policy(0, "never"), typed(0, "go"), made, untimed(made), result, said(63)], { working: 3_000, tools: 60_000 }];
 	}),
 	["a compaction after an input: the time before it is no work", [typed(0, "go"), cx(3600, "compacted", {}), said(3605)], { working: 5_000, unexplained: 3_600_000 }],
+	["a compaction that only the event names is no work either", [typed(0, "go"), cx(3600, "event_msg", { type: "context_compacted" }), said(3605)], { working: 5_000, unexplained: 3_600_000 }],
 	["a compaction after the turn end: the wait starts there", [...first, cx(301, "compacted", {}), typed(311, "on"), said(312)], { working: 2_000, waiting_you: 10_000, unexplained: 300_000 }],
 	["a call repeated after its result keeps its time", [policy(0, "never"), typed(0, "go"), shell(2, "k"), output(62, "k"), shell(2, "k"), said(63)], { working: 3_000, tools: 60_000 }],
 	["a message and its call are one response; a message after a call, a message or a usage record is another", [typed(0, "go"), said(1), shell(3, "k"), said(50), typed(60, "on"), said(61), said(100), typed(110, "on"), said(111), msg(111, "token_count"), shell(150, "l"), typed(160, "on"), said(161), cx(161, "token_usage_record", {}), shell(200, "m"), typed(210, "on"), shell(211, "p"), shell(240, "q")], { working: 7_000, unexplained: 233_000 }],

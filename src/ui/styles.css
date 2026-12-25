@@ -258,7 +258,7 @@ body {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-/* Each block pairs a color with its own pattern, so color is never the only cue.
+/* Each block pairs a color with its own pattern (working is the plain one), so color is never the only cue.
    High-contrast modes would drop both and leave an empty bar. */
 .time-strip__seg,
 .time-strip__swatch {
@@ -268,7 +268,7 @@ body {
 	background: var(--kind-llm);
 }
 .block--tools {
-	background: var(--kind-tool);
+	background: radial-gradient(circle, rgba(0, 0, 0, 0.6) 1.6px, transparent 2.1px) 0 0 / 7px 7px var(--kind-tool);
 }
 .block--helpers {
 	background: repeating-linear-gradient(45deg, var(--kind-agent) 0 5px, var(--panel-2) 5px 8px);
@@ -767,6 +767,7 @@ body {
 
 /* ---- inspector drawer ---- */
 .inspector {
+	flex-shrink: 0; /* the page scrolls before the details of a step give way */
 	border-top: 1px solid var(--line);
 	background: var(--panel);
 	max-height: 40%;

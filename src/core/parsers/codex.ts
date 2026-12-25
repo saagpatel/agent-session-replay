@@ -250,6 +250,7 @@ function turnKind(etype: string | undefined, p: Json, typedEvents: boolean): Exc
 	if (etype === "event_msg") {
 		if (ptype === "user_message") return "prompt";
 		if (ptype === "task_complete" || ptype === "turn_aborted") return "end";
+		if (ptype === "context_compacted") return "machine";
 		if (ptype !== "task_started") return undefined;
 		const cause = asObj(p["turn_attribution"]);
 		return str(cause["parent_turn_id"]) || /^(?:automation|app_tool)/.test(str(cause["turn_trigger"]) ?? "") ? "input" : "start";

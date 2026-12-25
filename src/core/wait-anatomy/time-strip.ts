@@ -70,7 +70,8 @@ interface Stretch { from: number; to: number; helper: boolean }
  * starts it. A wait runs from a turn end to a prompt with no other input or output in between;
  * one "start" in between is the prompt's own turn opening, unless something else follows it first.
  * After a "machine" line an open wait or an unanswered input counts from there; the time before it is nobody's.
- * "There" is the line's time plus its delay, but never later than the thread's next event.
+ * "There" is the line's time plus its delay. Nothing works before that, whatever else comes in, until an output shows
+ * that the delay is over.
  */
 export function readThreads(events: readonly TurnEvent[]): { working: Stretch[]; waits: Stretch[]; modes: Map<string, string | null> } {
 	const threads = new Map<string | null, Array<{ event: TurnEvent; at: number }>>();
@@ -87,16 +88,18 @@ export function readThreads(events: readonly TurnEvent[]): { working: Stretch[];
 		let answered = false; // an output has followed the last input
 		let response: string | undefined;
 		let ended: number | undefined; // the turn's end, while nothing has followed it
+		let hold = 0; // when the recorded delay after a failed request is over
 		let opened = false; // a turn has opened and nothing has said for whom
 		let mode: string | null = null;
 		list.sort((a, b) => a.at - b.at);
-		for (const [index, { event, at }] of list.entries()) {
+		for (const { event, at } of list) {
 			if (event.kind === "mode") mode = event.mode ?? null;
 			else if (event.kind === "output") {
 				if (event.step !== undefined) modes.set(event.step, mode);
 				const continues = event.response === response;
-				if (from !== undefined && (continues || !answered)) working.push({ from, to: at, helper: agent !== null });
+				if (from !== undefined && (continues || !answered)) working.push({ from: Math.min(from, at), to: at, helper: agent !== null });
 				else from = undefined;
+				hold = 0;
 				// A late line of the message that ended the turn moves the end; any other output undoes it.
 				ended = continues && ended !== undefined ? at : undefined;
 				answered = true;
@@ -106,15 +109,13 @@ export function readThreads(events: readonly TurnEvent[]): { working: Stretch[];
 				if (event.response !== response) from = undefined;
 				answered = true;
 			} else if (event.kind === "machine") {
-				let next = index + 1;
-				while (list[next]?.event.kind === "mode") next++;
-				const until = Math.min(at + Math.max(0, event.delay ?? 0), list[next]?.at ?? at);
-				if (ended !== undefined) ended = until;
-				if (from !== undefined) from = answered ? undefined : until;
+				hold = Math.max(hold, at + Math.max(0, event.delay ?? 0));
+				if (ended !== undefined) ended = hold;
+				if (from !== undefined) from = answered ? undefined : hold;
 			} else {
 				if (event.kind === "prompt" && ended !== undefined && at > ended) waits.push({ from: ended, to: at, helper: false });
 				if (event.kind === "prompt" || event.kind === "input" || (event.kind === "start" && opened)) ended = undefined;
-				from = at;
+				from = Math.max(at, hold);
 				answered = false;
 			}
 			if (event.kind !== "context" && event.kind !== "mode") opened = event.kind === "start";
@@ -127,7 +128,10 @@ export function readThreads(events: readonly TurnEvent[]): { working: Stretch[];
 export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Analysis | null; path: Array<PathPart & { block: BlockKind }> } {
 	const none = (reason: string, notes: string[] = []) => ({ analysis: null, path: [],
 		strip: { measurable: false, wallMs: 0, blocks: [], longest: null, sentence: reason, textAlternative: reason, caveats: [], notes } });
-	const cannot = (error: unknown, notes?: string[]) => none(`This session's time cannot be measured. ${error instanceof Error ? error.message : String(error)}`, notes);
+	const cannot = (error: unknown, notes: string[] = []) => {
+		const why = error instanceof Error ? error.message : String(error);
+		return none(`This session's time cannot be measured.${error instanceof RangeError ? ` ${why}` : ""}`, [...notes, why]);
+	};
 	let exported: ReturnType<typeof toWaitTrace>;
 	try { exported = toWaitTrace(trace); } catch (error) { return cannot(error); }
 	const { waitTrace, earliestMs } = exported;
