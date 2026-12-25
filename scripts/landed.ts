@@ -159,7 +159,6 @@ export class Projects {
 		const gone = file.match(WORKTREE);
 		if (gone && !existsSync(join(gone[1]!, gone[2]!))) {
 			const folder = gone[2]!.toLowerCase(), path = normalize(gone[3]!);
-			if (/^\.\.?(\/|$)/.test(path)) return unknown;
 			const inside = /\.(claude|codex)\/worktrees$/.test(gone[1]!) ? this.top(gone[1]!.replace(/\/\.(claude|codex)\/worktrees$/, "")) : null;
 			if (inside) return { project: inside.project, path };
 			const name = this.names.find((candidate) => folder === candidate.toLowerCase() || (folder.startsWith(candidate.toLowerCase()) && /[-_.]/.test(folder[candidate.length]!)));

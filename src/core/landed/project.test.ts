@@ -118,16 +118,18 @@ test("a snapshot reads files at every commit it names, and tells absent from unr
 });
 
 test("what is not plain text, a link, or known only by another spelling cannot be read", () => {
-	const dir = repo("bytes/app"), names = ["utf16.ts", "latin.ts", "lfs.ts", "filtered.dat", "link.ts", "CASE.ts", "cafe\u0301.ts", "src/a.ts"];
+	const dir = repo("bytes/app"), names = ["utf16.ts", "latin.ts", "lfs.ts", "filtered.dat", "link.ts", "CASE.ts", "cafe\u0301.ts", "src/a.ts", "Both.ts", "both.ts"];
 	put(join(dir, ".gitattributes"), "*.dat filter=secret\n");
 	for (const [name, bytes] of [["utf16.ts", Buffer.from(OLD, "utf16le")], ["latin.ts", Buffer.from("caf\u00e9 = 1;", "latin1")], ["lfs.ts", "version https://git-lfs.github.com/spec/v1\noid sha256:1\nsize 1\n"], ["filtered.dat", OLD], ["case.ts", OLD], ["caf\u00e9.ts", OLD]] as const) writeFileSync(join(dir, name), bytes);
 	symlinkSync("src/a.ts", join(dir, "link.ts"));
 	git(dir, ["add", "."]);
+	const id = git(dir, ["rev-parse", "HEAD:src/a.ts"]);
+	for (const both of ["Both.ts", "both.ts"]) git(dir, ["-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", `100644,${id},${both}`]);
 	git(dir, ["commit", "-qm", "bytes"], 5);
 	const today = git(dir, ["rev-parse", "HEAD"]);
 	for (const minute of [1, 10]) {
 		const snapshot = gitSnapshot(dir, today, names.map((path) => ({ at: at(minute), path })));
-		assert.deepEqual(names.map((path) => snapshot.read(today, path)), [...Array(7).fill(undefined), OLD], `from minute ${minute}`);
+		assert.deepEqual(names.map((path) => snapshot.read(today, path)), [...Array(7).fill(undefined), OLD, OLD, OLD], `from minute ${minute}`);
 	}
 	fetched(dir);
 	commit(dir, 20, { "src/a.ts": OLD + LINE });
@@ -194,6 +196,9 @@ test("Projects.placeAll: a removed worktree by its name, tracked files, and fold
 	assert.deepEqual(place(`${dir}/.claude/worktrees/any/src/a.ts`), [dir, "src/a.ts", undefined]);
 	assert.deepEqual(place(`${trees}/app/src//x/.././a.ts`), [dir, "src/a.ts", undefined]);
 	assert.deepEqual(place(`${trees}/app/../../a.ts`), [null, `${trees}/app/../../a.ts`, "place-unknown"]);
+	const other = repo("places/other");
+	symlinkSync(join(other, "src/a.ts"), join(dir, "other.ts"));
+	assert.deepEqual(place(`${dir}/other.ts`), [other, "src/a.ts", undefined], "a link into another project");
 	symlinkSync("src", join(dir, "folder"));
 	assert.deepEqual(places.placeAll([`${trees}/app/folder/a.ts`, `${trees}/app/src/a.ts`]).map(({ project }) => project), [null, dir], "one path that git refuses spoils no other");
 	const broken = `${trees}/broken/src/a.ts`;
