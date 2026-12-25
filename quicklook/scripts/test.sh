@@ -21,8 +21,10 @@ if [[ ${#files[@]} -eq 0 ]]; then
 fi
 for file in "${files[@]}"; do
   suite=$(basename "$file" .swift)
-  # The line after a suite's own "passed" line says how many of its tests ran.
-  if ! grep -A1 "Test Suite '$suite' passed" "$log" | grep -Eq 'Executed [1-9][0-9]* tests?'; then
+  # The line after a suite's own "passed" line says how many of its tests ran and how many of them were skipped.
+  counts=$(grep -A1 "Test Suite '$suite' passed" "$log" | sed -nE 's/.*Executed ([0-9]+) tests?.*/\1/p' | tail -1) || true
+  skipped=$(grep -A1 "Test Suite '$suite' passed" "$log" | sed -nE 's/.*with ([0-9]+) tests? skipped.*/\1/p' | tail -1) || true
+  if (( ${counts:-0} - ${skipped:-0} < 1 )); then
     echo "No test of $file ran, so it checked nothing." >&2
     exit 1
   fi

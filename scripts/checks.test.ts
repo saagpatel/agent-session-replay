@@ -57,6 +57,9 @@ test("a test run that looked at nothing fails, and a skipped test is named", (t)
 		"some.test.ts": `${head}test("works", () => {}); test("film", { skip: "no browser" }, () => {});`,
 		"bad.test.ts": `${head}test("breaks", () => { throw new Error("no"); });`,
 		"empty.test.ts": "export {};",
+		"suites.test.ts": 'import { describe, it, test } from "node:test";\ntest("outer", async (t) => { await t.test("inner", () => {}); await t.test("left out", { skip: "a\\nb 5%" }, () => {}); });\ndescribe("some", () => { it("works", () => {}); it.skip("off"); it.todo("idea"); });\ndescribe("none", () => {});',
+		"bare.test.ts": 'import { describe, it } from "node:test";\ndescribe("none", () => {}); describe("off", () => { it.skip("later"); });',
+		"early.test.ts": `${head}import { setTimeout } from "node:timers/promises";\ntest("works", () => {}); await setTimeout(500); process.exit(0); test("never", () => {});`,
 		"skipped.test.ts": `${head}test("later", { skip: true }, () => {}); test("idea", { todo: true }, () => {});`,
 	});
 	const good = nodeTest(dir, "good.test.ts");
@@ -70,7 +73,15 @@ test("a test run that looked at nothing fails, and a skipped test is named", (t)
 	const none = nodeTest(dir, "gone/*.test.ts");
 	assert.equal(none.status, 1);
 	assert.match(none.stdout, /No test file was found/);
-	for (const name of ["empty", "skipped"]) {
+	const suites = nodeTest(dir, "suites.test.ts", { GITHUB_ACTIONS: "true" });
+	assert.equal(suites.status, 0, suites.stdout);
+	assert.match(suites.stdout, /- off \(no reason given\)/);
+	assert.match(suites.stdout, /^::notice title=Tests not run::left out \(a%0Ab 5%25\); off \(no reason given\)$/m);
+	const early = nodeTest(dir, "{good,early}.test.ts");
+	assert.equal(early.status, 1);
+	assert.match(early.stdout, /early\.test\.ts ended before all its tests had run/);
+	assert.doesNotMatch(early.stdout, /good/);
+	for (const name of ["empty", "skipped", "bare"]) {
 		const idle = nodeTest(dir, `{good,${name}}.test.ts`);
 		assert.equal(idle.status, 1, name);
 		assert.match(idle.stdout, new RegExp(`No test ran in ${name}\\.test\\.ts`));
@@ -79,7 +90,7 @@ test("a test run that looked at nothing fails, and a skipped test is named", (t)
 
 test("a screen check that does not reach its end fails", (t) => {
 	for (const [runner, checks] of [["ssr-ui-run.mjs", "test-ui.tsx"], ["ssr-run.mjs", "render-smoke.tsx"]] as const) {
-		for (const [text, status] of [["", 1], ["export const finished = true;", 0]] as const) {
+		for (const [text, status] of [["", 1], ["process.exit(0); export const finished = true;", 1], ["export const finished = true;", 0]] as const) {
 			const dir = folder(t, { [`scripts/${checks}`]: text });
 			copyFileSync(join("scripts", runner), join(dir, "scripts", runner));
 			symlinkSync(resolve("node_modules"), join(dir, "node_modules"));
@@ -109,5 +120,8 @@ test("the Swift check fails when Swift fails, when no test ran, or when a test f
 	assert.equal(run(both, 1).status, 1);
 	assert.match(run(suite("All tests", 0)).stderr, /No test of Tests\/Core\/ATests\.swift ran/);
 	assert.match(run(suite("ATests", 1) + suite("BTests", 0)).stderr, /No test of Tests\/UI\/BTests\.swift ran/);
+	const skipped = (name: string, of: number) => suite(name, of).replace("with 0", "with 2 tests skipped and 0");
+	assert.match(run(suite("ATests", 1) + skipped("BTests", 2)).stderr, /No test of Tests\/UI\/BTests\.swift ran/);
+	assert.equal(run(suite("ATests", 1) + skipped("BTests", 3)).status, 0);
 	assert.match(run(both, 0, []).stderr, /No Swift test file was found/);
 });
