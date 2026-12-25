@@ -1,18 +1,13 @@
 import { useRef, useState } from "react";
 
 import { parseJsonl } from "../../core/jsonl.ts";
-import type { AfrInput } from "../../core/afr/parse.ts";
 
 const JSONL = /\.jsonl?$/i;
-const AFR_TRACE = "trace.afr.jsonl";
-const AFR_PRIVACY = "privacy-report.afr.json";
-const AFR_VALIDATION = "validation-report.afr.json";
-const AFR_RECONCILIATION = "reconciliation-report.afr.json";
-const AFR_MANIFEST = "manifest.afr.json";
 
-export type DropPayload =
-	| { kind: "transcript"; name: string; text: string }
-	| { kind: "afr"; input: AfrInput };
+export interface DropPayload {
+	name: string;
+	text: string;
+}
 
 export interface DroppedFile {
 	file: File;
@@ -112,43 +107,6 @@ export async function combine(
 	return { name, text: texts.join("\n") };
 }
 
-function parentPath(path: string): string {
-	const parts = path.split("/").filter(Boolean);
-	return parts.length > 1 ? parts.slice(0, -1).join("/") : "";
-}
-
-function archiveNameFor(trace: DroppedFile): string {
-	const key = trace.path;
-	const parts = key.split("/").filter(Boolean);
-	if (parts.length > 1) return parts[parts.length - 2] ?? trace.name;
-	return trace.name;
-}
-
-export async function afrInput(files: DroppedFile[]): Promise<AfrInput | null> {
-	const traces = files.filter((file) => file.name === AFR_TRACE);
-	if (traces.length === 0) return null;
-	const parents = new Set(traces.map((trace) => parentPath(trace.path)));
-	if (traces.length > 1 || parents.size > 1) {
-		throw new Error("Multiple AFR archives were dropped. Drop one archive at a time.");
-	}
-	const archiveParent = parentPath(traces[0]!.path);
-	const archiveFiles = files.filter((file) => parentPath(file.path) === archiveParent);
-	const byName = new Map(archiveFiles.map((file) => [file.name, file]));
-	const trace = traces[0]!;
-	const read = async (name: string): Promise<string | undefined> => {
-		const file = byName.get(name);
-		return file ? file.text() : undefined;
-	};
-	return {
-		name: archiveNameFor(trace),
-		traceText: await trace.text(),
-		privacyReportText: await read(AFR_PRIVACY),
-		validationReportText: await read(AFR_VALIDATION),
-		reconciliationReportText: await read(AFR_RECONCILIATION),
-		manifestText: await read(AFR_MANIFEST),
-	};
-}
-
 export function DropZone({
 	onLoad,
 	onError,
@@ -164,19 +122,12 @@ export function DropZone({
 
 	async function take(files: DroppedFile[]): Promise<void> {
 		try {
-			const afr = await afrInput(files);
-			if (afr) {
-				onLoad({ kind: "afr", input: afr });
-				return;
-			}
 			const merged = await combine(files);
 			if (!merged) {
-				onError(
-					"No transcript or AFR trace found. Drop a session folder, .jsonl files, or an AFR archive.",
-				);
+				onError("No transcript found. Drop a session folder or .jsonl files.");
 				return;
 			}
-			onLoad({ kind: "transcript", name: merged.name, text: merged.text });
+			onLoad(merged);
 		} catch (e) {
 			onError(e instanceof Error ? e.message : String(e));
 		}
@@ -187,7 +138,7 @@ export function DropZone({
 			<div
 				className={`drop__box${over ? " drop__box--over" : ""}`}
 				role="button"
-				aria-label="Choose a session transcript or AFR archive"
+				aria-label="Choose a session transcript"
 				aria-describedby="drop-description drop-privacy"
 				tabIndex={0}
 				onClick={() => inputRef.current?.click()}
@@ -227,16 +178,9 @@ export function DropZone({
 				<h2 className="drop__title">Replay an agent session</h2>
 				<p className="drop__desc" id="drop-description">
 					Drop a Claude Code session folder (or its .jsonl files), or a Codex
-					rollout, to see exactly where the run went wrong. Drop an AFR archive
-					to rank local control-plane findings across sources.
+					rollout, to see exactly where the run went wrong.
 				</p>
-				<p className="drop__hint">
-					For Flight Deck: run <code>pnpm afr:archives</code>, then drop the
-					printed BEST folder.
-				</p>
-				<span className="chip">
-					Drop a session folder / AFR archive / .jsonl files
-				</span>
+				<span className="chip">Drop a session folder / .jsonl files</span>
 				<input
 					ref={inputRef}
 					type="file"
