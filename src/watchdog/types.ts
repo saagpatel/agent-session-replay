@@ -81,6 +81,13 @@ export interface NotificationEvent {
 	context: Record<string, string | number | boolean>;
 }
 
+/** Alerts that were held back, as kinds and counts. The adapter writes the words. */
+export interface SummaryEvent extends Omit<NotificationEvent, "context"> {
+	event_type: "agent_watchdog.summary";
+	producer: "agent-watchdog";
+	context: { kinds: { kind: string; count: number }[]; undelivered: number; dropped: number };
+}
+
 /** How many transcripts of each harness showed at least one known event, and how many did not. */
 export type RoundCoverage = Record<Harness, { seen: number; unseen: number }>;
 

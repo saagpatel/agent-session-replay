@@ -11,6 +11,7 @@ import { dirname, resolve } from "node:path";
 
 import type { Finding } from "../core/detect/types.ts";
 import { contentEventId, eventIdFor } from "./policy.ts";
+import { parseHeldBack, type HeldBack } from "./summary.ts";
 import type { NotificationEvent } from "./types.ts";
 
 /**
@@ -46,6 +47,8 @@ interface SessionAlerts {
 
 export interface WatchdogState {
 	sessions: Record<string, SessionAlerts>;
+	/** Alerts that wait for the next summary. */
+	heldBack?: HeldBack;
 }
 
 export const STATE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -178,7 +181,8 @@ export function loadState(path: string): WatchdogState {
 					return [[sessionPath, validated] as const];
 				}),
 			);
-			return { sessions };
+			const heldBack = parseHeldBack(parsed.heldBack);
+			return { sessions, ...(heldBack && { heldBack }) };
 		}
 	} catch {
 		// corrupt -> start clean; worst case is one repeat alert

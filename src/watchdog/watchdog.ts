@@ -19,6 +19,7 @@ import { addLook, emptyCoverage, lookOf } from "./coverage.ts";
 import { buildEvent, liveVerdict, withEventId } from "./policy.ts";
 import { TickProgress } from "./progress.ts";
 import { scanSessions } from "./scan.ts";
+import { afterOffer, holdAlert, MAX_SUMMARY_DOUBTS, refreshHeldBack, summaryEvent, summaryIsDue } from "./summary.ts";
 import { acquireTickLock } from "./tick-lock.ts";
 import { eventStatus, isTerminalFailure, postEvent, undelivered, type PostResult } from "./sink.ts";
 import {
@@ -330,6 +331,53 @@ async function tickWithProgress(
 		dirty = true;
 		console.error(`watchdog: ${key} was not delivered and is not offered again: ${reason}`);
 	};
+	/** Keeps what the summary needs, before the alert's text is dropped. */
+	const hold = (path: string, key: string, reason: Parameters<typeof holdAlert>[3]): void => {
+		const payload = pendingPayloadFor(state, path, key);
+		if (payload === undefined) return;
+		state.heldBack = holdAlert(state.heldBack, payload, { path, key }, reason, nowMs);
+		console.log(`watchdog: ${key} waits for the summary (${reason}): ${path}`);
+	};
+	/** One event for everything that was held back, when it is due. */
+	const offerSummary = async (): Promise<void> => {
+		if (config.dryRun || !state.heldBack) return;
+		// Without the session folders a missing file proves nothing.
+		const complete = existsSync(config.claudeProjectsDir) && existsSync(config.codexSessionsDir);
+		const before = state.heldBack;
+		const held = refreshHeldBack(before, ({ path, key }) => {
+			const session = sessionsByPath.get(path);
+			return session ? isGone(session, key) : complete && !existsSync(path);
+		}, nowMs);
+		const removed = before.alerts.length - (held?.alerts.length ?? 0);
+		if (removed > 0) {
+			dirty = true;
+			console.log(`watchdog: ${removed} alert(s) left the summary: the finding is gone or too old`);
+		}
+		state.heldBack = held;
+		if (!held || !summaryIsDue(held, nowMs)) return;
+		dirty = true;
+		if (held.doubts >= MAX_SUMMARY_DOUBTS) { // the last offer was cut off
+			state.heldBack = undefined;
+			console.error(`watchdog: the summary of ${held.alerts.length} alert(s) may not have been shown and is not offered again`);
+			return;
+		}
+		const event = JSON.stringify(summaryEvent(held, nowMs));
+		const sent = state.heldBack = { ...held, doubts: held.doubts + 1 };
+		progress.publish(() => saveState(config.statePath, state)); // before sending, so that a crash counts as a doubt
+		const result = await progress.request(() => postEvent(config.localAdapterPath, event, config.localReceiptStore));
+		const { left, words } = afterOffer(sent, result, nowMs);
+		state.heldBack = left;
+		if (result.ok && result.eventId) {
+			report.alertsPosted += 1;
+			report.acceptedEventIds.push(result.eventId);
+		} else {
+			report.postFailures += 1;
+		}
+		console.log(`watchdog: the summary of ${sent.alerts.length} alert(s) ${words}`);
+		if (left) return;
+		for (const alert of sent.alerts)
+			console.log(`watchdog: in the summary: ${alert.key} at ${new Date(alert.atMs).toISOString()}: ${alert.path}`);
+	};
 	const statusResults = new Map<string, PostResult>();
 	/** False when the alert stays open. Only the answer to an offer plans the next one, a lookup never does. */
 	const applyOutcome = (path: string, key: string, result: PostResult, offered = true): boolean => {
@@ -339,6 +387,9 @@ async function tickWithProgress(
 				const event = JSON.parse(payload) as NotificationEvent;
 				console.log(`watchdog: handled ${event.level} '${event.title}' (state=${result.state})`);
 			}
+			// A lookup only reads an old answer: what an earlier version settled is never sent later.
+			if (offered && result.state === "suppressed_quiet_hours") hold(path, key, "quiet hours");
+			if (offered && result.state === "suppressed_hourly_cap") hold(path, key, "hourly cap");
 			markAlerted(state, path, key, nowMs);
 			dirty = true;
 			report.alertsPosted += 1;
@@ -356,6 +407,8 @@ async function tickWithProgress(
 			console.error(
 				`watchdog: TERMINAL notification failure for ${key} (state=${result.state ?? "changed_payload_rejection"}, exit=${result.status ?? "no-response"}): ${result.error ?? ""}; will not retry`,
 			);
+			// Without a plan an older version made the first offer. After an unknown answer it may have been shown.
+			if (outcome === "failed" && state.sessions[path]?.retries?.[key]?.unknown === false) hold(path, key, "undelivered");
 			markAlerted(state, path, key, nowMs);
 			dirty = true;
 			report.terminalFailures += 1;
@@ -672,6 +725,7 @@ async function tickWithProgress(
 
 	await evictObsoletePayloads(true);
 	await offerOutsideScan();
+	await offerSummary();
 	if (!config.dryRun) {
 		const pruned = pruneState(state, nowMs);
 		if (dirty || pruned > 0) progress.publish(() => saveState(config.statePath, state));
