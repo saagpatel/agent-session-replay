@@ -45,7 +45,7 @@ function alike(line: string, other: string): boolean {
 	let start = 0, end = 0;
 	while (start < most && line[start] === other[start]) start++;
 	while (end < most - start && line[line.length - end - 1] === other[other.length - end - 1]) end++;
-	return line === other || start + end >= Math.max(MIN_PIECE, line.length * ALIKE);
+	return start + end >= Math.max(MIN_PIECE, line.length * ALIKE);
 }
 
 /** Most of a line in one piece that was not there before. Null when the search gets too long to tell. */
@@ -70,7 +70,7 @@ export function traces(own: readonly string[], versions: readonly Version[], old
 	const mine = new Set(own), margin = own.reduce((most, line) => Math.max(most, line.length), 0);
 	// Where a line itself still stands or stood, it is no other form of itself.
 	const text = (order: readonly string[]) => order.map((line) => (mine.has(line) ? "\n" : line)).join("");
-	const before = new Set(old.order.map(loose)), fresh = new Set<string>(), parts: string[] = [];
+	const fresh = new Set<string>(), parts: string[] = [];
 	let size = 0;
 	for (const { order, fresh: places } of versions) {
 		// Each run of new lines, with as much around it as a wrapped line can reach.
@@ -78,7 +78,7 @@ export function traces(own: readonly string[], versions: readonly Version[], old
 		const close = () => { parts.push(text(order.slice(from, to))); size += parts.at(-1)!.length; };
 		for (const at of places) {
 			if (size > MAX_NEWS) break;
-			if (!mine.has(order[at]!)) fresh.add(loose(order[at]!));
+			if (!mine.has(order[at]!)) fresh.add(order[at]!);
 			let left = at;
 			for (let room = margin; left > to && room > 0;) room -= order[--left]!.length;
 			if (left > to) { close(); from = left; }
@@ -87,8 +87,12 @@ export function traces(own: readonly string[], versions: readonly Version[], old
 		}
 		close();
 	}
-	const raw = parts.join("\n"), news = loose(raw), was = loose(text(old.order)), others = [...fresh].filter((line) => !before.has(line));
-	const limit = MAX_STEPS - others.length;
-	const looks = (line: string) => line === "" || size > MAX_NEWS || limit < 0 || others.some((other) => alike(line, other)) || piece(line, news, was, limit) !== false;
-	return { reworked: new Set(own.filter((line) => looks(loose(line)))), maybeWrapped: new Set(own.filter((line) => line.length >= LONG && raw.includes(line))) };
+	const raw = parts.join("\n"), limit = (MAX_STEPS - fresh.size) / 2;
+	// As written and loosely: leaving a sign out can also hide what is new about a piece.
+	const forms = [(line: string) => line, loose].map((form) => {
+		const before = new Set(old.order.map(form)), others = [...new Set([...fresh].map(form))].filter((line) => !before.has(line)), news = form(raw), was = form(text(old.order));
+		return (line: string) => others.some((other) => alike(form(line), other)) || piece(form(line), news, was, limit) !== false;
+	});
+	const looks = (line: string) => size > MAX_NEWS || limit < 0 || forms.some((form) => form(line));
+	return { reworked: new Set(own.filter(looks)), maybeWrapped: new Set(own.filter((line) => line.length >= LONG && raw.includes(line))) };
 }

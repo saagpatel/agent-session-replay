@@ -78,6 +78,7 @@ test("a line that the session put in twice is undone only when no copy is left",
 	assert.equal(marks(edit(1, LINE), edit(2, LINE), write(3, OLD))[0], "undone", "a rewrite leaves only its own copies");
 	assert.equal(marks(edit(1, LINE), edit(2, "", LINE), edit(3, "", LINE), edit(4, LINE))[0], "absent", "put back after it was gone");
 	assert.equal(marks(edit(1, LINE), edit(2, LINE, "", "/work/app/src/b.ts"), edit(3, "", LINE))[0], "absent", "moved to another file first");
+	assert.equal(judge([edit(1, LINE, "", "/work/app/src/b.ts"), edit(2, LINE), edit(3, "", LINE)], project(OLD))[1]!.mark, "undone", "an earlier copy elsewhere is another line");
 });
 
 test("a line that a later edit only reworked is not undone", () => {
@@ -97,6 +98,7 @@ test("a reworked line is never proof, only doubt", () => {
 	assert.equal(reason([edit(1, "call(firstPart, second);")], project(OLD, "call(\n\tfirstPart,\n\tsecond);")), "reworked", "too short to be recognized when wrapped");
 	assert.equal(reason([edit(1, "first.part(x, second.part);")], project(OLD, "first.part(y, second.part);")), "reworked", "changed in the middle");
 	assert.equal(reason([edit(1, "pick('one', 'two')")], project(OLD, 'pick("one", "two");')), "reworked", "other quote signs and a semicolon");
+	assert.equal(reason([edit(1, "list: [first, second, third]", "list: [first, second]")], project("list: [first, second]", "list: [\nfirst,\nsecond,\nother,\nthird\n]")), "reworked", "only a comma shows that the piece is new");
 	assert.equal(reason([edit(1, "pick(`one`, 'two', 3);")], project(OLD, 'pick(\n\t"one",\n\t"two",\n\t3,\n)')), "reworked");
 	assert.equal(reason([edit(1, ",;,;,;,;,;")], project(OLD, `${OLD}// other`)), "reworked", "nothing is left to compare");
 	assert.equal(reason([edit(1, "pick('one', 'two')")], project('pick("one", "two");', 'pick("one", "two");\n// other')), "not-on-default-branch", "it stood there before");
@@ -183,5 +185,9 @@ test("edits come from successful calls only, in order, with whitespace ignored",
 		[2, "/work/c.ts", ["awholenewfile"], []],
 		[3, "/work/d.ts", ["onenewline"], ["oneoldline"]],
 	]);
+	const copies = (name: string, input: object) => sessionEdits(parseTranscript([call(1, name, { file_path: "/work/a.ts", ...input }), result(1)].map((event) => JSON.stringify(event)).join("\n")).trace)[0]!.copies;
+	assert.deepEqual(copies("Edit", { old_string: "return null;\nold line one", new_string: "return null;\nreturn null;\nreturn null;\n}" }), [["returnnull;", 2], ["oldlineone", -1]]);
+	assert.deepEqual(copies("Edit", { old_string: "old line one", new_string: "return null;", replace_all: true }), [["returnnull;", 1e9], ["oldlineone", -1e9]]);
+	assert.deepEqual(copies("MultiEdit", { edits: [{ old_string: "", new_string: "return null;" }, { old_string: "old line one", new_string: "return null;", replace_all: true }] }), [["returnnull;", 1e9 + 1], ["oldlineone", -1e9]]);
 	assert.equal(sessionEdits({ ...trace, steps: [...trace.steps, ...trace.steps] }).length, 3, "a call recorded twice is one edit");
 });

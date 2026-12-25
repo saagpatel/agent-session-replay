@@ -32,15 +32,15 @@ function proofLines(from: string, not: string): string[] {
 
 interface Pair { before: string; after: string; all?: boolean }
 
-/** Replacing every match may put in any number of copies, so those never count as taken out again. */
-const MANY = Number.MAX_SAFE_INTEGER / 2;
+/** Replacing every match puts in or takes out any number of copies, more than single edits ever undo. */
+const MANY = 1_000_000_000;
 
 function copies(changes: readonly Pair[]): Array<[string, number]> {
 	const counts = new Map<string, number>();
 	for (const { before, after, all } of changes) {
 		const change = new Map<string, number>();
 		for (const [text, sign] of [[after, 1], [before, -1]] as const) for (const line of text.split("\n").map(squash)) change.set(line, (change.get(line) ?? 0) + sign);
-		for (const [line, count] of change) counts.set(line, (counts.get(line) ?? 0) + (all && count > 0 ? MANY : count));
+		for (const [line, count] of change) counts.set(line, (counts.get(line) ?? 0) + (all ? count * MANY : count));
 	}
 	return [...counts].filter(([line, count]) => count !== 0 && line.length >= MIN_PROOF_CHARS);
 }
