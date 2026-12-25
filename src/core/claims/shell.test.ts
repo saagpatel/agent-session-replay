@@ -41,6 +41,7 @@ test("how the stages hang together", () => {
 	assert.deepEqual(["a && b", "a; b", "a || b", "a\nb", "(a)", "! a", "if a; then b; fi"].map((c) => read(c).plain), [true, false, false, false, false, false, false]);
 	assert.deepEqual(["a &", "a&", "a & b", "a 2>&1", "a && b"].map((c) => read(c).background), [true, true, true, false, false]);
 	assert.deepEqual(["cd sub && ls", "cd ../b && ls", "cd $X && ls", "cd - && ls", "cd /x && cd y && ls"].map((c) => read(c).stages.at(-1)?.folder), [`${APP}/sub`, "/work/b", null, null, "/x/y"]);
+	assert.deepEqual(["echo PASS", "echo 'Tests: ok'", "printf '3 passed'", "echo $X", "echo done", "ls"].map((c) => read(c).stages[0]?.silent), [false, false, false, false, true, true]);
 	assert.equal(read("pnpm test | tail").stages[0]?.piped, true);
 	assert.equal(read("pnpm test>out.log").stages[0]?.tool?.whole, true);
 	assert.deepEqual(read("a;".repeat(300)).stages.map((s) => s.effect), ["other"]);
@@ -51,10 +52,6 @@ test("scratch is a place outside every project, not a folder name", () => {
 	for (const path of ["/work/app/src/scratch/x.ts", "/work/app/scratchpad/x.ts", "/work/tmp/a", "/work/app/.claude/x", "/Users/x/.claude/worktrees/a/b.ts"]) assert.equal(isScratch(path), false, path);
 });
 
-test("a print of a result word is not silent", () => {
-	assert.deepEqual(["echo PASS", "echo 'Tests: ok'", "printf '3 passed'", "echo $X", "echo done", "ls"].map((c) => read(c).stages[0]?.silent), [false, false, false, false, true, true]);
-});
-
 /** A command for every entry of the two lists, with words that its options know. */
 const SAMPLES: ReadonlyArray<[start: string, words: string]> = [
 	["pytest", "--cov --cov=a --cov-report=a -q -rA -n --tb --tb=a -W a -p no:a --maxfail=1 tests ."], ["python3 -m unittest", "discover -v -s tests -t ."], ["vitest", "run --coverage --reporter --reporter=a --pool"], ["jest", "--ci -i"], ["mocha", "--exit"],
@@ -62,7 +59,7 @@ const SAMPLES: ReadonlyArray<[start: string, words: string]> = [
 	["tsc", "--noEmit --pretty true -p . -p --project=."], ["mypy", ". --strict"], ["pyright", "."], ["cargo check", "--all-targets --features=a"], ["pnpm typecheck", "--silent"], ["pnpm typecheck:a", "a"],
 	["pnpm build", "a"], ["cargo clippy", "-- -D a -p a --color=a"], ["go vet", "./a"], ["swift build", "-c a"], ["eslint", "--ext a --max-warnings=0 --max-warnings a/b"], ["biome check", "--diagnostic-level=a a"], ["prettier --check", "a ."], ["ruff check", "--output-format a --output-format=a a"], ["vite build", "a"], ["shellcheck", "a"],
 ];
-test("every option of every list, forty times with a bad ending, is read at once", () => {
+test("every option of every list, forty times with a bad ending, and long odd commands are read in little time", () => {
 	for (const name of [...RUNNERS.map((r) => r.name), ...CHECKS.map((c) => c[0])]) assert.ok(SAMPLES.some(([start]) => new RegExp(`^(?:${name})$`).test(start)), `no sample for ${name}`);
 	for (const [start, words] of SAMPLES) for (const word of [...words.split(" "), words]) {
 		const began = performance.now(), long = `${start} ${`${word} `.repeat(40)}--bad!`;
@@ -70,9 +67,6 @@ test("every option of every list, forty times with a bad ending, is read at once
 		read(`${start} ${word.repeat(400)}!`);
 		assert.ok(performance.now() - began < 100, `${start} ${word}`);
 	}
-});
-
-test("long odd commands are read in little time", () => {
 	for (const odd of ["a ", "cd a;", "git ", "-", "--x ", "$(", "'", "`", "#", ">", "1", "1>", "uv run ", "s/a/", "-n 1 ", "--tb=x "]) for (const start of ["", "pytest ", "sed ", "git diff ", "eslint "]) {
 		const began = performance.now();
 		read(start + odd.repeat(99_000 / odd.length));

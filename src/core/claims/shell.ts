@@ -76,9 +76,7 @@ const MOVES = /^(?:cp|ln|mv|rm|rmdir|touch|chmod)$/;
 const MOVE_OPTIONS = "RrfvidpPaLHns --recursive --force --verbose --parents";
 /** Folders for throwaway files, outside any project. Whoever asks must first rule out that the path lies in the project. */
 export function isScratch(path: string): boolean {
-	if (/^\/(?:private\/)?tmp\//.test(path)) return true;
-	if (/^\/(?:private\/)?var\/folders\//.test(path)) return true;
-	if (path.startsWith("/dev/")) return true;
+	if (/^\/(?:private\/)?(?:tmp|var\/folders)\//.test(path) || path.startsWith("/dev/")) return true;
 	return /^\/(?:Users|home)\/[^/]+\/\.claude\//.test(path) && !path.includes("/.claude/worktrees/");
 }
 
