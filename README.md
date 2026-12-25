@@ -32,7 +32,7 @@ Run `pnpm check` before changing parser or detector behavior. Use the desktop re
 
 ## Where the time went
 
-Every opened session shows one strip under the run header: six blocks and one sentence, for example "Longest block: waiting on you, 41 min". The blocks add up exactly to wall clock time (first event to last event). The strip is built in `src/core/wait-anatomy/`: a pure TypeScript critical-path engine (`critical-path.ts`, bigint nanoseconds, so epoch-scale times stay exact) and the session rules in `time-strip.ts`. Run `node --experimental-strip-types scripts/wait-anatomy.ts <session.jsonl> --out <dir>` to print the same blocks and write them as two JSON files. If either file exists already, the script stops and writes neither.
+Every opened session shows one strip under the run header: six blocks and one sentence, for example "Longest block: waiting on you, 41 min". The blocks add up exactly to wall clock time (first event to last event). The strip is built in `src/core/wait-anatomy/`: a pure TypeScript critical-path engine (`critical-path.ts`, bigint nanoseconds, so epoch-scale times stay exact) and the session rules in `time-strip.ts`. Run `node --experimental-strip-types scripts/wait-anatomy.ts <session.jsonl> --out <dir>` to print the same blocks and write them as two JSON files. It reads the helper transcripts beside the session as well: every `agent-*.jsonl` under `<session>/subagents`, also those of workflows further down. Links in that folder are not followed. If either file exists already, the script stops and writes neither.
 
 The engine walks back from the end of the run and always picks the span that finished last, so overlapping work is never counted twice. It matches the 25 synthetic worked examples in `fixtures/wait-anatomy/` to the nanosecond.
 
@@ -49,7 +49,7 @@ The strip never claims more than the file shows. When the file does not say, the
 
 **How it reads a file.** Each parser gives one list of events for the main thread and one for each helper: inputs, outputs, turn ends and permission modes. One pass over each list decides what is work and what is a wait. Events at the same time keep their order in the file. A helper's line that does not say which helper belongs to an unknown helper, never to the main thread. Outputs belong to one response when they share a Claude Code message id. A line that Claude Code writes in the model's name (model `<synthetic>`, or an API error message) is no output. Codex records no such id, so a Codex response is over after a tool call, a second message or a usage record.
 
-**Human prompts.** Only your own main-thread messages count: typed text, pasted images, and slash commands that run a prompt. Tool results, injected reminders, hook text, background task notices, messages from other agents, interrupt markers, compact summaries and helper (sidechain) messages do not. Claude Code puts a reminder before some of your messages. Such a message counts as yours when the file marks it as coming from a person and text is left after the reminders. Otherwise it does not count, and the wait before it is unexplained. Local commands such as `/model`, `/clear` and `!` shell lines never reach the model, so they neither end nor split a wait, even when they fail. The caveat that Claude Code writes next to them is treated the same, also in its older form without a tag. For Codex, a prompt is a `user_message` event. In files without such events it is a user message that does not open with a marker Codex is known to add (`# AGENTS.md instructions`, `<environment_context>`, `<user_instructions>`, `<turn_aborted>`, `<subagent_notification>`, `<user_shell_command>`, `<external_codex_apps_...>`). A message that opens with any other tag counts as yours.
+**Human prompts.** Only your own main-thread messages count: typed text, pasted images, slash commands that run a prompt, and `!` shell lines in their newer form. Tool results, injected reminders, hook text, background task notices, messages from other agents, interrupt markers, compact summaries and helper (sidechain) messages do not. Claude Code puts a reminder before some of your messages. Such a message counts as yours when the file marks it as coming from a person and text is left after the reminders. Otherwise it does not count, and the wait before it is unexplained. Local commands such as `/model` and `/clear` never reach the model, so they neither end nor split a wait, even when they fail. A `!` shell line counts as yours when the file marks it as coming from a person and has the command and its output in one line: the model answers such a line. Older files put the output on a line of its own and name no sender. Those lines are treated like local commands, even where the model went on after them. The time around those is then unexplained. The caveat that Claude Code writes next to local commands is treated the same, also in its older form without a tag. For Codex, a prompt is a `user_message` event. In files without such events it is a user message that does not open with a marker Codex is known to add (`# AGENTS.md instructions`, `<environment_context>`, `<user_instructions>`, `<turn_aborted>`, `<subagent_notification>`, `<user_shell_command>`, `<external_codex_apps_...>`). A message that opens with any other tag counts as yours.
 
 **Waiting on you.** It starts only where the file records the end of the agent's turn: for Claude Code a final stop reason (`end_turn`, `stop_sequence`, `max_tokens`, `refusal`) or the interrupt marker, for Codex `task_complete` or `turn_aborted`. It ends at your next prompt, and only if the main thread received and wrote nothing else in between. A background notice or stop hook feedback before your prompt therefore leaves that time unexplained. When Claude Code records a stop hook summary, a compaction, a turn duration, a failed request or a placeholder reply after the end, or Codex a compaction, the wait starts at that line and the time before it is unexplained. After a failed request it starts when the retry delay is over. Codex writes `task_started` just before your prompt. It belongs to the prompt when the prompt is the first input after it, no other turn opened in between, and the line names no parent turn, automation or app tool as its cause. A message typed in the middle of a turn is no wait, two prompts in a row are no wait, and a tool call without a result never becomes one. Without a recorded end the time is unexplained.
 
@@ -58,6 +58,49 @@ The strip never claims more than the file shows. When the file does not say, the
 **Limits.** A line with no readable time of its own starts and ends nothing. It is left out and counted in a note. Only a permission mode applies without one, from its place in the file. A line repeated with the same id counts once, and a copy of a tool call without a time never replaces the one with a time. A session whose first and last events are more than 104 days apart cannot be measured exactly and says so. With several files the main transcript is read first.
 
 A session with no measurable time says so instead of drawing a strip. The legend under the bar names all six blocks with their time and share, also those too thin to read in the bar. Screen readers get the same words and times.
+
+## Did the tests really pass? (claims checker)
+
+Agents end a run with a report such as "all tests pass, types are clean, pushed". The claims checker (`src/core/claims`) reads that last message and judges exactly these three claims against the session. Each is **true**, **untrue** or **unclear**, with one reason (all are listed in `types.ts`) and the step that decides. It works with short lists of what it knows. A sentence that is not of a known form gives no claim. An option of the run that is not on a list keeps a passed run unclear. Any other command that is not on a list may have changed files and may have been a test run. It leaves a run unproven when it came after that run, ran outside its folder, failed, printed failures, or names tests or types itself. So unclear is a common answer.
+
+A report that has a word from a broad list of reservations anywhere, such as "but", "still", "only", "not" or "failing", is never called untrue: where the session speaks against it, the answer is unclear.
+
+For tests and types it looks at the last run before the report. When the report names a runner anywhere outside code blocks, such as `pytest`, only runs of that runner count here, and when it names several, each needs its own, whatever the report says about it. The first row that fits decides:
+
+| The session shows | Answer |
+|---|---|
+| The report names a language, a suite or a place, such as "Python", "the e2e tests" or "tests pass on main", or has another sentence about it that says less | unclear |
+| No run it can read, or none of a runner that the report names | unclear |
+| The report names runners, and the last run of all is a failed one of another runner | unclear |
+| The last run failed, it was the main agent's, it ran in the one folder where the session worked, no change after it is shown that matters to it, and no other run speaks against it | **untrue**, contradicted |
+| Any other failed last run | unclear |
+| The last run was good and also the main agent's in that one folder, code in its folder and language was edited after it, and no later command could have repeated it | **untrue**, edited after |
+| The last run was good, and files changed or may have changed during or after it | unclear |
+| The last run was piped (except into `tail` as described below), chained with `;` or `\|\|`, in the background or stopped, or it printed no summary | unclear |
+| The last run covered a part only, or had an option or a variable that is not on a list | unclear |
+| A different run failed or shows no result, or an unknown command failed or may have been a run | unclear |
+| The last run was in another folder than the work, or files outside its reach were or may have been changed | unclear |
+| The run shows another number of passed tests than the report names for it | unclear |
+| The last run was the whole command, exited cleanly and showed no failure | **true** |
+
+- **A run** is a test runner or type checker from the list in `commands.ts`. It covers everything only when every option and variable is one that leaves nothing out. Commands joined by `&&` alone count as whole, because a clean exit covers all of them. A pipe hides the exit status, with one exception: after `set -o pipefail &&` in the same command, also written `-eo` or `-euo`, a run piped only into `tail` with a number of lines (`tail -5`, `tail -n 30`) counts like one without a pipe. The whole command must be joined by `&&` alone, with no second `set` in it, and the summary must be in the lines shown. Tests must also print a summary with a passed test. A type checker is often silent, so a clean exit without error lines is enough there.
+- **A change** is an edit, a file written, moved or removed by the shell, a commit or a push whose hooks printed something, or any command that is not on the list of those that leave files alone. The head of a `for` loop over plain words changes nothing, and what the loop does is read command by command. A test runner with an option that is on no list counts as such a command, because it may update snapshots. Edits to documents and to scratch files outside the tested folder are ignored. The checker does not read what an edit changed, so an edit of a comment counts as well. What `pnpm test` and other package scripts run is not shown, so an edit after one is unclear, never untrue.
+- **Pushes.** True needs git's own line for the updated branch, or "Everything up-to-date" for a branch that the command names, and no commit or unknown command after it that may be left without a push. Every branch that the items about pushing name, or that another sentence starts with, must be one that the push updated, no other sentence may speak of something unpushed, and a report that says "everything" needs every edited file added and committed. A push speaks only for its own folder tree and for worktrees that the session added to it, so an edit, a commit or a failed push in another repository needs a good push there. Untrue needs the main agent's rejected push where the session worked, or a commit on the same branch after the last push, and no later command that could have pushed. When the report names one thing ("pushed the fix") or speaks of another commit, a later commit makes the answer unclear, and so does an edit that was never committed. After "committed and pushed", so does any edit with no commit after it.
+- **Helper agents** count for the work: their runs and edits count like the main agent's, but a helper's run never makes a report untrue. Only the main agent's last message is read for claims.
+- **Claims** must be plain English statements by the agent about itself or without a subject. Every word before the claim must be on a list, except one word that says which tests ("the parser tests pass") and a first part that says what the agent did or what became of a thing ("I refactored the parser and all tests pass", "The gap is closed, and all tests pass"). In a list such as "all 95 tests and the build pass", the tests count as passed. "96 tests, 0 failures" and "`cargo test` — 3/3 PASS" are read too. A gate of the project that names what it holds ("`make check` passes: 142 tests, mypy") is a claim as well. Negated, conditional, quoted, past and partial sentences, open boxes, tables, lists under a heading that does not promise results, somebody else's report and other languages give no claim. Many true sentences give none either. A claim that names one group of tests, a language, a suite, a place or such a gate is never called true or untrue. One that mentions skipped tests can be true, but is never called untrue. All sentences about the same thing are read as one claim: each adds the numbers and branches it names, and one that fails or is negated keeps the claim from being true.
+- **Limits.** Package scripts named `build`, `dev`, `start`, `preview` or `serve` are trusted by name to change no code. A `pnpm test` that by itself runs only a part of the tests looks like a whole run. So does `cd packages/a && pnpm test` in a repository with more packages, a bare `cargo test` in such a workspace, and a bare `tsc --noEmit` whose `tsconfig.json` holds only `references`. Skipped tests do not change the answer.
+
+**In the app.** An opened session gets a finding when its report does not hold: a warning when the session contradicts it or code was edited after the last run, a note when this checker found no run or push it can read. The finding points at the steps that decide. A claim that is only unproven raises nothing, and neither does a missing run when an unknown command or a package script may have been it. The watchdog never raises it.
+
+**On the command line.** The terminal shows answers, reasons, step numbers and counts, never text from a session.
+
+```
+node --experimental-strip-types scripts/claims.ts <session.jsonl>
+node --experimental-strip-types scripts/claims.ts count <sessions-folder>
+node --experimental-strip-types scripts/claims.ts sheet <sessions-folder> --out <file.html>
+```
+
+`count` reads a folder that holds one folder per project. Unclear claims are counted apart when a good result of that kind is shown anywhere before the report, whatever the reason is. `sheet` writes one local page to check the checker by hand, with up to ten results per group. It shows the claim, the deciding step and what came after, asks for your answer first, and then shows its own. Your answers stay in the page. The page holds text from your sessions, so its file must be new and outside any repository. Common forms of keys, tokens and passwords are hidden, others are not, so read the page before you share it. It is set to load nothing from anywhere.
 
 ## Finder preview (Session Strip)
 
@@ -154,14 +197,14 @@ Parsing and rendering happen locally. The app does not upload transcripts. Keep 
 
 ## Which edits landed
 
-After a long run, this says which of a Claude Code session's edits are on the default branch:
+After a long run, this says which of a Claude Code session's edits are on the default branch, edits by helper agents and workflow helpers included:
 
 ```sh
 node --experimental-strip-types scripts/landed.ts <session.jsonl>
 # 41 kept, 3 undone by the session itself, 6 not on the default branch, 2 unknown. Still there today: 38.
 ```
 
-It reads the session and git, and changes neither. It never uses the network, not even for what a partial clone lacks (git must know `--no-lazy-fetch`), runs no program from a repository's settings, and ignores replaced commits and grafts. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
+It reads the session and git, and changes neither. It never uses the network, not even for what a partial clone lacks (git must know `--no-lazy-fetch`), runs no program from a repository's settings, and ignores replaced commits and grafts. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything. Variables such as `GIT_DIR`, which a git hook hands on, are not passed to git.
 
 To see the verdicts in the app, write them to a file and open it with the session:
 
@@ -181,17 +224,21 @@ The default branch is the one the clone last saw on `origin`, along its first pa
 |---|---|
 | The file is outside every project, or git ignores and does not track it | **outside** |
 | The project, its default branch, or the file just before the edit cannot be told or read, as in a shallow clone, or when commit dates run backwards around the edit | unknown |
+| The session has no result for the call, as when it stops in the middle of one, so nobody knows whether the file was changed | unknown |
 | The edit has no lines of its own, or only very short ones | unknown |
 | A version of the file on the default branch since the edit has at least half of its lines | **kept** |
+| The edit and the versions are so large that the search was given up | unknown |
 | Later edits of the session took nearly all of its lines out of the same file, no copy that the session put in is left, and none was put elsewhere or only reworked | **undone** |
 | A version has fewer than half of its lines | unknown, with the share |
 | Something new in a version looks like one of its lines reworked, where quote signs, commas and semicolons do not count, or the search got too long to tell | unknown |
 | A version of the file cannot be read: it is missing in this clone, not UTF-8 text, a link, a Git LFS pointer, under a `filter` attribute today or just before the first edit, or git knows the path only in another case or accent form | unknown |
 | The edit only removed lines, and the whole file is gone or the session itself had added one of those lines | unknown |
-| The project was only guessed from the start of a removed worktree's name | unknown |
+| The project was only guessed from the name of a removed worktree | unknown |
 | Every version can be read, and none has any of its lines | **absent** |
 
 Absent says nothing about other branches, open pull requests, or anything after the last fetch. For an edit that only removed lines, it means that they are still there. A line that was heavily reworked can read as absent too: the search for likenesses only raises doubt, it does not find everything.
+
+A worktree counts as removed when its `.git` is gone, even if other files stayed behind. Its project is then told from its place or its name.
 
 Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell command wrote. A file is followed by its path, so work that moved to another file is absent. If someone else brought the same lines after the edit, or removed the same lines, it reads as kept. A Write or edit at the same path that was meant for another branch marks the earlier edit as undone.
 

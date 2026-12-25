@@ -1,5 +1,5 @@
 import { CONTROL_RE, joinPath, pipeline, RUNNER_PREFIX, splitWithSeps, tokens } from "../diff/normalize.ts";
-import { BIN, CHECKS, CHOOSES, GH_OPTIONS, GH_QUIET, GIT_BEFORE, GIT_QUIET, GIT_READS, KNOWN_ENV, type Lang, LOOK, LOOK_WITH, LINTS, NO_COMMIT, NO_RUN, PLAIN_AWK, PLAIN_SED, RUNNERS, SILENT, UV_OPTIONS, UV_VALUES } from "./commands.ts";
+import { BIN, CHECKS, CHOOSES, GH_OPTIONS, GH_QUIET, GIT_BEFORE, GIT_QUIET, GIT_READS, KNOWN_ENV, type Lang, LOOK, LOOK_LINES, LOOK_WITH, LINTS, NO_COMMIT, NO_RUN, PLAIN_AWK, PLAIN_SED, RUNNERS, SILENT, UV_OPTIONS, UV_VALUES } from "./commands.ts";
 
 /** What one shell command can have done to a claim. "quiet" only looks, moves around or talks to git. "check" builds, lints or tests without changing code. Everything else, and everything this checker does not know, is "other": it may have changed files, and it may have run the tests. */
 export type Effect = "quiet" | "check" | "other";
@@ -29,10 +29,18 @@ export interface Command { stages: Stage[]; plain: boolean; background: boolean 
 export const oneOf = (patterns: readonly RegExp[], text: string): boolean => patterns.some((p) => p.test(text));
 
 type Token = ReturnType<typeof tokens>[number];
+const PLAIN_TEXT = /^\$\(cat <<'\w{1,20}'\n/;
+/** Where "$(cat <<'EOF' …" ends: at the bracket right after the line that is its end mark. */
+function closing(text: string, from: number): number {
+	const mark = text.slice(text.indexOf("'", from) + 1, text.indexOf("'\n", from)), end = text.indexOf(`\n${mark}\n`, from), at = end + mark.length + 2;
+	return end >= 0 && text.slice(at, at + 40).trimStart().startsWith(")") ? text.indexOf(")", at) : -1;
+}
+/** Such a text, and one that cannot be read as an option. */
+const isText = (word: string): boolean => PLAIN_TEXT.test(word) && !/^[^\n]*\n\s*-/.test(word);
 /** Every option is on the list: single letters first, then whole words. A cluster ends where its value starts. */
 function known(words: readonly string[], list: string): boolean {
 	const [letters = "", ...whole] = list.split(" ");
-	return words.every((w) => !/^[-$]/.test(w) || /^-(?:-|\d*)$/.test(w) || whole.includes(w.split("=")[0]!) || (/^-[A-Za-z]/.test(w) && [.../^-([A-Za-z]*)/.exec(w)![1]!].every((c) => letters.includes(c))));
+	return words.every((w) => !/^[-$]/.test(w) || isText(w) || /^-(?:-|\d*)$/.test(w) || whole.includes(w.split("=")[0]!) || (/^-[A-Za-z]/.test(w) && [.../^-([A-Za-z]*)/.exec(w)![1]!].every((c) => letters.includes(c))));
 }
 
 /** Whether every word fits the list, read once from left to right. */
@@ -86,8 +94,10 @@ function runsInside(text: string): boolean {
 		if (c === "\\") { i++; continue; }
 		if (c === '"') quote = quote ? "" : c;
 		else if (c === "'" && !quote) quote = c;
+		// A text whose end mark is quoted is taken as written, so nothing in it runs.
+		else if (c === "$" && PLAIN_TEXT.test(text.slice(i, i + 40))) { const end = closing(text, i); if (end < 0) return true; i = end; }
 		else if (c === "`" || (text[i + 1] === "(" && (c === "<" || c === ">"))) return true;
-		else if (c === "$" && text[i + 1] === "(" && !/^\$\((?:cat <<|git (?:rev-parse|branch --show-current|log|merge-base)\b[^()`$]*\)|date\b[^()`$]*\)|pwd\))/.test(text.slice(i, i + 300))) return true;
+		else if (c === "$" && text[i + 1] === "(" && !/^\$\((?:cat <<|git (?:rev-parse|branch --show-current|log|merge-base)\b[^()`$]*\)|date\b[^()`$]*\)|pwd\)|seq [\d ]+\))/.test(text.slice(i, i + 300))) return true;
 	}
 	return false;
 }
@@ -98,7 +108,7 @@ const looks = (words: readonly string[]): boolean => LOOK.has(words[0] ?? "") ||
 function effectOf(words: readonly string[], text: string): Effect {
 	const [head = "", verb = "", third = ""] = words, line = words.join(" ");
 	if (runsInside(text)) return "other";
-	if (head === "" || LOOK.has(head) || head === "tee") return "quiet";
+	if (head === "" || LOOK.has(head) || head === "tee" || oneOf(LOOK_LINES, line)) return "quiet";
 	if (MOVES.test(head)) return known(words, MOVE_OPTIONS) ? "quiet" : "other";
 	if (head === "git") {
 		const list = GIT_QUIET[`${verb} ${third}`] ?? GIT_QUIET[verb], end = words.indexOf("--");
@@ -116,8 +126,8 @@ function effectOf(words: readonly string[], text: string): Effect {
 		if (!known(words, list)) return "other";
 		const free = words.slice(1).filter((w, i, all) => !w.startsWith("-") && !(head === "awk" && /^-[Fv]$/.test(all[i - 1] ?? "")));
 		const scripts = head !== "sed" ? free.slice(0, 1) : words.some((w) => /^-\w*e$/.test(w)) ? words.filter((_, i) => /^-\w*e$/.test(words[i - 1] ?? "")) : free.slice(0, 1);
-		if (head === "sed") return scripts.length && scripts.every((s) => PLAIN_SED.test(s)) ? "quiet" : "other";
-		if (head === "awk") return scripts.every((s) => PLAIN_AWK.test(s)) ? "quiet" : "other";
+		if (head === "sed") return scripts.length && scripts.every((s) => oneOf(PLAIN_SED, s)) ? "quiet" : "other";
+		if (head === "awk") return scripts.every((s) => oneOf(PLAIN_AWK, s)) ? "quiet" : "other";
 		return head === "uniq" && free.length > 1 ? "other" : "quiet";
 	}
 	const start = words.slice(0, 5).join(" ");
@@ -165,6 +175,7 @@ export function resolvePath(path: string, folder: string | null): string | null 
 /** The folder that `git worktree add` or `remove` names. */
 export const worktreeOf = (words: readonly string[], at: string | null): string | null => resolvePath(words.slice(3).find((w, i, all) => !w.startsWith("-") && !/^-[bB]$/.test(all[i - 1] ?? "")) ?? "", at);
 
+const PIPEFAIL = /^set -(?:o|eo|euo) pipefail$/, TAIL = /^tail (?:-n ?\d+|-\d+)$/;
 /** Read a command stage by stage. `plain`: joined by `&&` alone, so a clean exit covers every stage. */
 export function readCommand(command: string, cwd: string | null, began: string | null = cwd): Command {
 	// Nobody writes a longer one by hand, and reading it would take long.
@@ -179,13 +190,14 @@ export function readCommand(command: string, cwd: string | null, began: string |
 	// A variable set or exported in one stage reaches the later ones.
 	let envKnown = true;
 	const stages = texts.map((raw): Stage => {
-		const text = raw.replace(CONTROL_RE, "");
+		const text = raw.replace(CONTROL_RE, ""), loop = /\sfor\s+$/.test(` ${raw.slice(0, raw.length - text.length)}`) && /^[A-Za-z_]\w* in\s/.test(text);
 		const bare = raw.replace(/\$\([^()]*\)/g, "");
 		control ||= text !== raw || bare.startsWith("(") || bare.endsWith(")");
 		const parts = pipeline(text.replace(/^\(+/, "").replace(/>\|/g, ">")).map((part) => {
 			const toks = tokens(part), { rest, files } = redirects(toks);
 			background ||= toks.some((t) => !t.quoted && (t.text === "&" || /[^&>]&$/.test(t.text)));
-			return { part, files, ...programWords(rest) };
+			// The head of a loop runs nothing. It sets a variable, like "f=a".
+			return { part, files, ...(loop ? { words: [], env: ["loop"] } : programWords(rest)) };
 		});
 		const { words, env } = parts[0]!, head = words[0] ?? "";
 		if (head === "cd") folder = words[1] ? resolvePath(words[1], folder) : null;
@@ -196,7 +208,7 @@ export function readCommand(command: string, cwd: string | null, began: string |
 		const effects = parts.map((p, i): Effect => {
 			if (head !== "" && head !== "export" && !(envKnown && p.env.every((e) => oneOf(KNOWN_ENV, e))) && !looks(p.words)) return "other";
 			// A worktree inside the project is a change to it. One elsewhere is not.
-			if (/^git worktree (?:add|remove) /.test(p.words.join(" "))) return known(p.words, "bBfd --detach --force") && worktree(p.words, at) ? "quiet" : "other";
+			if (/^git worktree (?:add|remove) /.test(p.words.join(" "))) return known(p.words, "bBfdq --detach --force --quiet") && worktree(p.words, at) ? "quiet" : "other";
 			return i === 0 && tool && !runsInside(p.part) ? (tool === "listing" || tool.safe ? "check" : "other") : effectOf(p.words, p.part);
 		});
 		// The last path of a copy, every path of the others. One that the shell must work out may be any file.
@@ -210,5 +222,9 @@ export function readCommand(command: string, cwd: string | null, began: string |
 			...(head === "git" ? { git: words[1] ?? "" } : /^gh repo create /.test(line) && words.includes("--push") ? { git: "push" } : {}),
 		};
 	});
-	return { stages, background, plain: !control && !background && seps.every((sep) => sep === "&&") };
+	const plain = !control && !background && seps.every((sep) => sep === "&&");
+	// With pipefail the exit status of a run survives, and `tail` with a number of lines keeps the end of its output.
+	const set = plain ? stages.findIndex((s) => PIPEFAIL.test(s.text)) : -1;
+	if (set >= 0 && stages.filter((s) => s.words[0] === "set").length === 1) for (const s of stages.slice(set + 1)) if (pipeline(s.text).slice(1).every((part) => TAIL.test(part))) s.piped = false;
+	return { stages, background, plain };
 }

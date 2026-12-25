@@ -2,9 +2,9 @@
 export type Lang = "js" | "py" | "rs" | "go" | "swift" | "any";
 
 /** Programs that write nothing whatever their options are. */
-export const LOOK = new Set("[ basename cat cd cmp cut date df diff dirname du echo exit export false file grep head jq ls lsof mkdir nl pgrep printf ps pwd readlink set shasum sleep stat tail test tr true wait wc which".split(" "));
+export const LOOK = new Set(": [ basename break cat cd cmp continue cut date df diff dirname du echo exit export false file grep head id jq ls lsof mkdir nl paste pgrep printf ps pwd readlink set shasum sleep stat tail test tr true uptime wait wc which".split(" "));
 /** Of these, what prints nothing that can look like a test result. */
-export const SILENT = new Set("cd date exit export false ls mkdir pwd set sleep test true wait which [".split(" "));
+export const SILENT = new Set(": break cd continue date exit export false ls mkdir pwd set sleep test true wait which [".split(" "));
 
 /** Programs that write only with certain options: single letters, then whole options, that do not. */
 export const LOOK_WITH: Record<string, string> = {
@@ -16,9 +16,12 @@ export const LOOK_WITH: Record<string, string> = {
 	rg: "ABCFLNPTcceghilnoqtuvwx --files --files-with-matches --glob --hidden --no-heading --no-ignore --line-number --type --count --only-matching --max-count --color --sort --json --multiline",
 	find: " -name -iname -path -not -type -maxdepth -mindepth -newer -mtime -mmin -size -print -print0 -prune -empty -o -a -L -regex -E",
 };
+/** Whole commands that only print, by their documentation. The same programs can do more with other words. */
+export const LOOK_LINES = [/^(?:cargo|claude|codex|node|npm|pnpm|python3|rustc|swift|uv) --version$/, /^(?:node|npm|pnpm) -v$/, /^command -v(?: [\w.+-]+)+$/, /^launchctl (?:list|print)(?: [\w./-]+)?$/, /^plutil -p [^-]\S*$/, /^sysctl -n(?: [\w.]+)+$/, /^xcode-select -p$/];
 /** The scripts of sed and awk can write by themselves, so only plain ones are known. */
-export const PLAIN_SED = /^(?:[\d$,~+]*|\/[^/]*\/(?:,\/[^/]*\/)?)!?[pdq=]$|^s([/|#,])(?:(?!\1).)*\1(?:(?!\1).)*\1[gpI\d]*$/;
-export const PLAIN_AWK = /^(?![\s\S]*system)[\w\s${},"'.:;+\-*/()[\]=!~%^&<\\]*$/;
+export const PLAIN_SED = [/^[\d$,~+]*[pdq=](?:; ?[\d$,~+]*[pdq=])+$/, /^(?:[\d$,~+]*|\/[^/]*\/(?:,\/[^/]*\/)?)!?[pdq=]$|^s([/|#,])(?:(?!\1).)*\1(?:(?!\1).)*\1[gpI\d]*$/];
+/** Outside braces ">" only compares, so a range of lines is plain as well. */
+export const PLAIN_AWK = [/^NR ?[<>=]=? ?\d+(?: ?&& ?NR ?[<>=]=? ?\d+)?(?: ?\{ ?print(?: ?\$\d+)? ?\})?$/, /^(?![\s\S]*system)[\w\s${},"'.:;+\-*/()[\]=!~%^&<\\]*$/];
 
 /** Options of git's reading verbs, letters first. */
 const GIT_LOOK = "abcCdeghilLMnpPqrsStuUvwxz --oneline --stat --name-only --name-status --porcelain --short --cached --staged --graph --decorate --all --format --pretty --abbrev-ref --show-toplevel --show-current --numstat --shortstat --no-color --color --author --since --until --after --before --grep --follow --diff-filter --exit-code --quiet --verify --is-ancestor --max-count --merged --no-merged --contains --heads --tags --others --exclude-standard --branch --date --reverse --first-parent --count --left-right --merges --no-merges --remotes --list --check --word-diff --ignored --untracked-files --summary --patch --no-patch --unified --git-dir --git-common-dir --is-inside-work-tree --sort --points-at --abbrev --cherry-pick --no-renames --minimal --ignore-all-space --get --no-ext-diff --dirty --always --abbrev-commit";
@@ -27,7 +30,7 @@ export const GIT_READS = "status log diff show rev-parse blame ls-files ls-tree 
 /** Git verbs that leave the files in the folder alone. */
 export const GIT_QUIET: Record<string, string> = {
 	...Object.fromEntries(GIT_READS.map((verb) => [verb, GIT_LOOK])),
-	add: "AuNpfv --all --update --intent-to-add", branch: "aAdDmMrvu --list --all --show-current --merged --no-merged --contains --delete --set-upstream-to --format --sort", tag: "aldmfnv --list --delete --sort --points-at",
+	add: "AuNpfv --all --update --intent-to-add", branch: "aAdDmMqrvu --list --all --show-current --merged --no-merged --contains --delete --set-upstream-to --format --sort", tag: "aldmfnv --list --delete --sort --points-at",
 	fetch: "apqtv --all --prune --tags --quiet --depth --unshallow --no-tags", remote: "v",
 	commit: "aFmqsSv --amend --no-edit --allow-empty --signoff --no-verify --no-gpg-sign --author --date --trailer --quiet --message --dry-run",
 	push: "ufqndov --set-upstream --force --force-with-lease --tags --follow-tags --no-verify --quiet --porcelain --atomic --delete --dry-run",
@@ -38,7 +41,7 @@ export const GIT_BEFORE = /^(?:user\.\w+|core\.pager|color\.\w+|commit\.gpgsign|
 /** Verbs that change files but never make a commit of their own. */
 export const NO_COMMIT = /^(?:git (?:checkout|switch|restore|stash|clean|worktree)|gh pr (?:merge|checkout))(?= |$)/;
 export const GH_QUIET = /^gh (?:pr (?:view|list|checks|create|diff|comment|edit|review|ready|status)|run (?:view|list|watch)|repo (?:view|list|create|edit)|issue (?:view|list|create|comment|edit|close|reopen|status)|api|auth status|release (?:view|list)|search \w+|workflow (?:view|list|run)|label (?:list|create|edit))(?= |$)/;
-export const GH_OPTIONS = "RLqXfFHtbBdlaswr --repo --json --jq --state --limit --title --body --body-file --base --head --draft --fill --label --search --author --watch --interval --fail-fast --log --log-failed --method --paginate --slurp --template --public --private --source --push --remote --description --comments --name-only --required --exit-status --ref --web --assignee --reviewer --milestone --comment --approve --request-changes --field --raw-field --header --input --silent --add-label --remove-label --add-reviewer --workflow --branch --event --job --attempt --verbose --reason --undo --color";
+export const GH_OPTIONS = "RLqXfFHtbBdlaswr --repo --json --jq --state --limit --title --body --body-file --base --head --draft --fill --label --search --author --watch --interval --fail-fast --log --log-failed --method --paginate --slurp --template --public --private --source --push --remote --description --comments --name-only --required --exit-status --ref --web --assignee --reviewer --milestone --comment --approve --request-changes --field --raw-field --header --input --silent --add-label --remove-label --add-reviewer --workflow --branch --event --job --attempt --verbose --reason --undo --color --default-branch";
 
 /** Words after a command, one pattern per word, so no word can be read in two ways. `--x=PATTERN` is an option with a value, as the next word or after an equals sign; without a pattern any value fits that is no option. `\x3d` is an equals sign inside a word. */
 const PATHS = String.raw`[\w./*][^\x3d]*`;

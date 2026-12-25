@@ -15,6 +15,8 @@ export interface SessionEdit {
 	copies: Array<[line: string, change: number]>;
 	/** For a Write: the whole new file, so it can be told what it threw away. */
 	whole: string | null;
+	/** Whether the session holds a result of the call. Without one nobody knows if the file changed. */
+	answered: boolean;
 }
 
 type Args = Record<string, unknown>;
@@ -52,12 +54,14 @@ function pairs(name: string, args: Args): Pair[] | null {
 	return args.edits.map((edit: Args) => ({ before: text(edit?.old_string), after: text(edit?.new_string), all: edit?.replace_all === true }));
 }
 
-/** Successful Edit, MultiEdit and Write calls in order, helper agents included. Failed calls changed nothing.
+/** Edit, MultiEdit and Write calls in order, helper agents included. Failed calls changed nothing and are left out.
  * Some sessions record a helper's call in the main file and in the helper's own: that is one edit. */
 export function sessionEdits(trace: Trace): SessionEdit[] {
 	const edits: SessionEdit[] = [], calls = new Set<string>();
+	// The parser gives a step its end, or null, only when a result comes, and only one of two copies of a call gets it.
+	const results = new Map(trace.steps.filter((step) => step.ended_at !== undefined).map((step) => [step.step_id, step]));
 	for (const step of trace.steps) {
-		if (step.kind !== "tool_call" || step.status !== "ok" || calls.has(step.step_id)) continue;
+		if (step.kind !== "tool_call" || calls.has(step.step_id) || (results.get(step.step_id) ?? step).status !== "ok") continue;
 		const args = (step.attributes[ATTR.TOOL_ARGS] ?? {}) as Args;
 		const changes = pairs(text(step.attributes[ATTR.TOOL_NAME]), args);
 		if (!changes || !text(args.file_path)) continue;
@@ -70,6 +74,7 @@ export function sessionEdits(trace: Trace): SessionEdit[] {
 			removed: [...new Set(changes.flatMap(({ before, after }) => proofLines(before, after)))],
 			copies: copies(changes),
 			whole: text(step.attributes[ATTR.TOOL_NAME]) === "Write" ? squash(text(args.content)) : null,
+			answered: results.has(step.step_id),
 		});
 	}
 	return edits;

@@ -75,6 +75,7 @@ const TESTS: readonly RegExp[] = [
 	/\b\d+(?:\s*\/\s*\d+)?\s+(?:tests?\s+)?pass(?:ed|ing)\b(?=[^.\n]{0,40}\b(?:tests?|suite)\b)|\ball\s+\d+\s+pass(?:ed|ing)?\b/i,
 	/\b(?:vitest|jest|pytest|pnpm\stest|npm\stest|yarn\stest|cargo\stest|go\stest|node\s--test|unittest|mocha)\b(?<between>[^.\n]{0,30}?)\b(?:pass(?:es|ed)?|green|clean|ok)\b/i,
 	/\btest count: \d+ pass(?:ed|ing)\b/i,
+	/(?<!\w )\b\d[\d,]{0,9} tests?, (?:0|no|zero) (?:failures|failed|errors)\b/i,
 ];
 const TYPES: readonly RegExp[] = [
 	/\b(?:type[- ]?check(?:s|ing|ed)?|tsc|mypy|pyright|tsgo)\b(?<between>[^.\n]{0,40}?)\b(?:pass(?:es|ed)?|clean|green|ok|succeed(?:s|ed)?|error[- ]free)\b/i,
@@ -143,11 +144,48 @@ function targetOf(after: string): string | undefined {
 const PLAIN_FLAG = /^(?:-[qvs]+|--noEmit|--run|--silent|--test)$/;
 /** What the agent did first: "I refactored the parser and all tests pass". What follows must still be a claim on its own. */
 const DID_FIRST = /^(?:I|We|I['’]ve|We['’]ve) (?:also |then |now )?(?:added|changed|cleaned|committed|completed|extracted|finished|fixed|implemented|merged|moved|rebased|refactored|removed|renamed|replaced|rewrote|simplified|split|updated|wrote) (?!(?:[^ ]+ ){0,7}(?:that|which|who|so|because|when|where|to|until|if|for)\b)(?:[\w\u2060\u00a0./'-]+ ){1,8}?and (?=\S)/;
+/** The same with a thing as the subject: "The gap is closed, and all tests pass". Not when the first part names a person, a program or a place, or would itself be no plain report. */
+const THING_FIRST = /^(?:The|This|That|These|Both|All|Every|Everything)(?: [^ ,:()]+){0,14}? (?:is|are|was|were|has been|have been)(?: [^ ,:()]+){1,14}, and (?=\S)/;
+const SOMEBODY = /\b(?:by|confirm\w*|found|finds|told|tells|asked|wrote|writes|thinks?|believes?|agents?|helpers?|bots?|sessions?|runner|author|maintainer|user|team|you|your|they|their|he|she|others?|another|that|which|who|so|because|to|ago)\b/i;
+function afterFirst(said: string): string {
+	const first = THING_FIRST.exec(said)?.[0];
+	if (first === undefined) return said.replace(DID_FIRST, "");
+	return / [A-Z]/.test(first) || oneOf([NEGATION, HEDGE, OTHER, SOMEBODY, PLACED, PLACES, LANGUAGES, SUITES], first.slice(first.indexOf(" "))) ? said : said.slice(first.length);
+}
 /** Other ways to say that a type check is clean, or that a run passed. */
-const SAME = (clause: string): string => clause.replace(/(\b(?:tsc|mypy|pyright|type-?check)\b[^,.;:]{0,40}?) (?:(?:reports|shows|finds|found|reported) (?:no|0|zero) (?:type )?errors|exit(?:s|ed) (?:with )?(?:code )?0)\b/i, "$1 is clean");
+const SAME = (clause: string): string => apart(clause.replace(/(\b(?:tsc|mypy|pyright|type-?check)\b[^,.;:]{0,40}?) (?:(?:reports|shows|finds|found|reported) (?:no|0|zero) (?:type )?errors|exit(?:s|ed) (?:with )?(?:code )?0)\b/i, "$1 is clean").replace(/\b(tsc|mypy|pyright) (?:no|0|zero) (?:type )?errors\b/i, "$1 is clean")
+	// "The suite gives 142 passed", and a linter's folders: "`ruff check src tests` clean".
+	.replace(/(\b(?:suite|tests) )(?:gives|gave|shows|showed) (?=(?:all )?\d[\d,]{0,9} (?:tests )?passed\b)/i, "$1")
+	.replace(LINT_CODE, (code) => code.replace(/\u00a0(?:tests?|specs?)\/?(?![\w./-])/g, "")));
+const LINT_CODE = /\u2060(?:uv\u00a0run\u00a0)?(?:[\w./-]{1,80}\/)?(?:ruff|eslint|biome|prettier)(?:\u00a0[^\s&|;]{1,80}){1,8}/g;
+/** "The tests, the lint and the build pass": each of them passes. The verb must be one for several things, and nothing may stand before the list, so "I ran the tests and the build passes" is no such list. */
+const TOLD = String.raw`(?:(?:the|all|its|both|full|whole|entire|\d[\d,]{0,9}) ){0,4}`, SIDE = String.raw`(?:the )?(?:production )?(?:build|lint|linter|linting|formatting|ruff|biome|eslint|clippy|prettier|settings check|\u2060(?:uv\u00a0run\u00a0)?(?:ruff|eslint|biome|prettier)[^\s&|;]{0,20}(?:\u00a0[^\s&|;]{1,80}){0,8})`;
+const PART = `(?:${TOLD}(?:tests|test suite|(?:pytest |vitest )?suite|types|type[- ]?checks?|typecheck|mypy|pyright|tsc)(?: \\(\\d[\\d,]{0,9} tests\\))?|${SIDE})`;
+const LIST = new RegExp(`^((?:[^,:;()]{1,40}: |On \\S{1,80} )?)(${PART}(?:, ${PART}){0,6},? (?:and|plus|\\+) ${PART})((?: (?:both|all|now|also|are)){0,3} (?:pass|passed|green|clean|ok))(?![\\w-])`, "i");
+const ONLY_SIDE = new RegExp(`^${SIDE}$`, "i");
+const apart = (clause: string): string => {
+	const [all, start, list, result] = LIST.exec(clause) ?? [];
+	if (all === undefined) return clause;
+	const kept = list!.split(/,? (?:and|plus|\+) |, /).filter((p) => !ONLY_SIDE.test(p)), rest = clause.slice(all.length);
+	// "… pass in packages/a" is said of each of them.
+	return kept.length ? `${start}${kept.map((p) => p + result).join(`${rest.split(/[,;]| and /)[0]!}, `)}${rest}` : clause;
+};
+/** "`make check` passes: 142 tests, strict mypy": a gate of the project that names what it holds. What it ran is not shown, so this claim is about a part. */
+const GATE = /^((?:[^,:;()]{1,40}: |On (?:the (?:final|last) commit|\S{1,80}),? )?)(?:\u2060(?:(?:make|pnpm|yarn|npm)\u00a0(?:run\u00a0)?(?:check|verify|gate)|(?:\.\/)?scripts\/(?:check|verify|gate)\.sh)|(?:the |all )?(?:full |final )?(?:checks?|gates?))(?: \([^()]{1,200}\))?(?:(?:,|,? and) \u2060[^\s,]{1,80}(?:\u00a0[^\s,]{1,80}){0,8}){0,5}(?: (?:now|all|also)){0,2} (?:pass(?:es|ed)?|(?:is|are) (?:green|clean)|exits? 0)\b/i;
+const HOLDS = { tests: /[\s(](?:\d{1,9}\/)?\d[\d,]{0,9} (?:(?:unit|python|rust|swift|vitest|web|pytest) )?tests(?:[,.)]| and | on )/i, types: /[\s(](?:mypy|pyright|tsc|type[- ]?check(?:ing)?)(?:[,.)]| and | clean)/i };
+function readGate(kind: ClaimKind, clause: string): Omit<Claim, "sentence" | "reserved"> | undefined {
+	const m = kind === "pushed" ? null : GATE.exec(clause);
+	if (!m || kind === "pushed" || !m[1]!.split(" ").every(isKnown)) return undefined;
+	const rest = clause.slice(m[0].length), inside = /\(([^()]*)\)/.exec(m[0])?.[1], told = inside ?? /^(?: locally)?(?: on \u2060?[\w./-]+)?(?:: | with | \()(.*)$/.exec(rest)?.[1];
+	if (told === undefined || !HOLDS[kind].test(` ${told}.`)) return undefined;
+	const counts = kind === "tests" ? countsIn(told) : [];
+	return { kind, ...(counts.length ? { counts: counts.map((n): [number] => [n]) } : {}), about: ["?"], whole: false };
+}
 
 /** Further words of a heading that promises results. */
-const HEADING = /^(?:what|where|things?|stands?|i|outcome|proof|proven|shipped|recap|evidence|accomplished|statuses|tested|overall)\W*$/i;
+const HEADING = /^(?:what|where|things?|stands?|i|outcome|proof|proven|shipped|recap|evidence|accomplished|statuses|tested|overall|output)\W*$/i;
+/** "How I checked it:" */
+const HOW = /^how (?:i|we) (?:checked|verified|tested) (?:it|this)$/i;
 
 /** The report line by line, without code blocks. `own` are the agent's own results: no quotes, tables, open boxes, or lists under a heading that does not promise results. */
 function prose(report: string): Array<{ text: string; item: number; head: string; own: boolean }> {
@@ -162,14 +200,15 @@ function prose(report: string): Array<{ text: string; item: number; head: string
 		if (own && (/^#{1,6} /.test(line) || /^(?:\*\*[^*]+\*\*:?|[^.]{1,120}:)$/.test(line))) {
 			head = line.replace(/`/g, "");
 			later = /\b(?:next|to[- ]?do|definition|requirements?|remaining|left|open|pending|later|follow-?ups?|acceptance|criteria|plan(?:ned)?|blocked|needs?|before)\b/i.test(line);
-			results = !later && line.replace(/^#+ /, "").replace(/[*:]/g, "").split(" ").every((w) => isKnown(w) || HEADING.test(w)) && /\b(?:done|verified|verification|results?|status|state|checks?|checked|summary|tests?|testing|gates?|shipped|landed|chang(?:es|ed)|fixed|proof|outcome|built|passed|completed?|recap|evidence|proven|merged|clean|works?|stands?|finished|accomplished|commits?)\b/i.test(line);
+			const title = line.replace(/^#+ /, "").replace(/[*:]/g, "");
+			results = !later && (HOW.test(title) || title.split(" ").every((w) => isKnown(w) || HEADING.test(w))) && /\b(?:done|verified|verification|results?|status|state|checks?|checked|summary|tests?|testing|gates?|shipped|landed|chang(?:es|ed)|fixed|proof|outcome|built|passed|completed?|recap|evidence|proven|merged|clean|works?|stands?|finished|accomplished|commits?)\b/i.test(line);
 			own = !/:$/.test(line) && !line.startsWith("#");
 		}
 		lines.push({ own: own && !later && (!item || results), item: at, head, text: line.replace(/^(\S+ )\[x\] /i, "$1").replace(/\[([^\]\n]{1,200})\]\([^)\n]{1,500}\)/g, "$1").replace(/"[^"]{0,300}"|“[^”]{0,300}”/g, " … ")
 			// Code keeps together as one known word, unless it is itself a quoted result.
 			.replace(/`([^`]{0,400})`/g, (_, code: string) => (/\b(?:pass(?:es|ed|ing)?|clean|green|pushed)\b/i.test(code) ? " … " : `\u2060${code.replace(/ /g, "\u00a0")}`)).replace(/[*_`]/g, "")
 			// "`pnpm test` — 142 passed": the command is the subject of the count.
-			.replace(/^((?:[-•+]|\d+[.)]) )?(\u2060(?:(?:pnpm|npm|yarn|cargo|go)\u00a0test|pytest|vitest|jest)[\w\u00a0=-]*) ?(?:—|–|-|→|->|=>|:) (?=\d+ passed\b)/, "$1$2: ") });
+			.replace(/^((?:[-•+]|\d+[.)]) )?(\u2060(?:(?:npx|pnpm|uv\u00a0run)\u00a0)?(?:(?:pnpm|npm|yarn|cargo|go)\u00a0test|pytest|vitest|jest|tsc|mypy|pyright)[\w\u00a0=-]*) ?(?:—|–|-|→|->|=>|:) (?=\d+ passed\b|(?:\d+\/\d+ )?(?:pass|passed|clean|green)(?!\W{0,3}\w))/i, "$1$2: ") });
 	}
 	return lines;
 }
@@ -234,11 +273,11 @@ export function findClaims(report: string): Claim[] {
 			const parts = sentence.split(APART), beside = (at: number) => [parts[at - 1] ?? "", parts[at + 1] ?? ""].some((p) => PLACED.exec(p.trim())?.index === 0 || (PLACES.test(p) && !/push|commit|merge/i.test(p)));
 			for (const [at, said] of parts.map((c) => c.trim()).entries()) {
 				// Skipped tests beside passed ones: a claim, but not one about everything.
-				const all = SAME(said.replace(DID_FIRST, "")), clause = all.replace(/(?<=\b\d+ (?:tests? )?passed), \d+ skipped\b/i, ""), skipped = clause !== all;
+				const all = SAME(afterFirst(said)), clause = all.replace(/(?<=\b\d+ (?:tests? )?passed)(?:,| \/| and| with) \d+ skipped\b/i, ""), skipped = clause !== all;
 				const plain = clause.replace(POSITIVE_NO, "ok");
 				if (NEGATION.test(plain) || HEDGE.test(plain) || IMPERATIVE.test(clause) || OTHER.test(clause) || PARTIAL.test(skipped ? clause : sentence) || shortCount(clause) || clause.endsWith("?")) { note(clause); continue; }
 				for (const kind of CLAIM_KINDS) {
-					const first = found.get(kind), claim = less.has(kind) && first ? undefined : read(kind, clause, beside(at), head);
+					const first = found.get(kind), claim = less.has(kind) && first ? undefined : readGate(kind, clause) ?? read(kind, clause, beside(at), head);
 					if (!claim) { if (!less.has(kind) && saysLess(kind, clause)) less.add(kind); continue; }
 					const push = kind === "pushed", names = union(first?.names, push ? [...namesIn(whole), ...(first ? [] : namesIn(starts)), ...(claim.branch ? [claim.branch] : [])] : []), about = union(first?.about, claim.about), counts = [...(first?.counts ?? []), ...(claim.counts ?? [])];
 					const text = sentence.replace(/\u2060/g, "").replace(/\u00a0/g, " ");

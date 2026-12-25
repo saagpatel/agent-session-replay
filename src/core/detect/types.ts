@@ -28,7 +28,8 @@ export type FindingKind =
 	| "hook_denial"
 	| "incomplete_run"
 	| "grind_loop"
-	| "silent_stall";
+	| "silent_stall"
+	| "unbacked_report";
 
 export interface Finding {
 	/** Deterministic, stable across re-parses of the same trace. */

@@ -224,6 +224,17 @@ test("Projects.placeAll: a removed worktree by its name, tracked files, and fold
 	put(join(trees, "broken/.git"), "gitdir: /nowhere\n");
 	mkdirSync(join(trees, "broken/src"));
 	assert.deepEqual(place(broken), [null, broken, "place-unknown"], "git refuses, but it is a project");
+	for (const file of ["any/src/a.ts", "any/node_modules/x.js", "old/.DS_Store"]) put(join(dir, ".claude/worktrees", file), "left behind");
+	assert.deepEqual(place(`${dir}/.claude/worktrees/any/src/a.ts`), [dir, "src/a.ts", undefined], "a removed worktree that left its folder behind");
+	for (const name of ["app", "app-left"]) {
+		put(join(trees, name, "src/a.ts"), "left behind");
+		assert.deepEqual(place(`${trees}/${name}/src/a.ts`), [dir, "src/a.ts", "project-guessed"]);
+	}
+	put(join(trees, "many/one/.git"), "gitdir: /nowhere\n");
+	put(join(trees, "many/two/src/a.ts"), "left behind");
+	assert.deepEqual(place(`${trees}/many/two/src/a.ts`), [null, `${trees}/many/two/src/a.ts`, "place-unknown"], "one of several in a folder");
+	git(dir, ["worktree", "add", "-q", join(trees, "group/live"), "-b", "group"]);
+	assert.deepEqual(place(`${trees}/group/live/src/a.ts`), [dir, "src/a.ts", undefined], "a live one, two folders down");
 	assert.deepEqual(place(`${dir}/.git/hooks/x`), [null, `${dir}/.git/hooks/x`, undefined]);
 	git(dir, ["worktree", "add", "-q", join(trees, "live"), "-b", "live"]);
 	assert.deepEqual(place(`${trees}/live/src/new/b.ts`), [dir, "src/new/b.ts", undefined]);
@@ -236,6 +247,44 @@ test("Projects.placeAll: a removed worktree by its name, tracked files, and fold
 	assert.deepEqual(place(`${root}/notes.md`), [null, `${root}/notes.md`, undefined]);
 	for (const file of [`${root}/gone/notes.md`, `${dir}/src/a\0.ts`, "src/a.ts"]) assert.deepEqual(place(file), [null, file, "place-unknown"]);
 	assert.deepEqual(judge(session([`${root}/gone/notes.md`, `${root}/notes.md`, `${dir}/src/a\0.ts`])).marks, ["unknown", "outside", "unknown"]);
+});
+
+test("a landed edit counts as kept when its removed worktree left a folder behind", () => {
+	const dir = repo("left/app"), files = [join(dir, ".claude/worktrees/x/src/a.ts"), join(root, "left/_worktrees/app-x/src/a.ts")];
+	for (const file of files) put(join(dirname(dirname(file)), "node_modules/x.js"), "");
+	commit(dir, 20, { "src/a.ts": OLD + LINE });
+	fetched(dir);
+	assert.deepEqual(judge(session(files), join(root, "left")).marks, ["kept", "kept"]);
+});
+
+test("a folder of several worktrees is none itself, and a file in the place of one is no folder", () => {
+	const dir = repo("several/app"), trees = join(root, "several/_worktrees"), places = new Projects(join(root, "several"));
+	put(join(trees, "app/one/.git"), "gitdir: /nowhere\n");
+	put(join(trees, "app-file"), "a file");
+	const left = join(trees, "app/two/src/a.ts"), under = join(trees, "app-file/a.ts");
+	assert.deepEqual(places.placeAll([left, under]), [{ project: null, path: left, doubt: "place-unknown" }, { project: dir, path: "a.ts", doubt: "project-guessed" }]);
+});
+
+test("a repository named by the surroundings, as in a git hook, is not the one that is asked", () => {
+	const dir = repo("hook/app"), other = join(repo("hook/other"), ".git"), path = session([join(dir, "src/a.ts")]);
+	commit(dir, 20, { "src/a.ts": OLD + LINE });
+	fetched(dir);
+	const marks = (env: object) => JSON.parse(script([path, "--json"], undefined, env).stdout).verdicts.map((v: { mark: string }) => v.mark);
+	for (const env of [{ GIT_DIR: other }, { GIT_DIR: other, GIT_WORK_TREE: join(root, "hook/other") }, { GIT_COMMON_DIR: other }, { GIT_OBJECT_DIRECTORY: join(other, "objects") }, { GIT_INDEX_FILE: join(other, "index") }, { GIT_NAMESPACE: "x" }, { GIT_CEILING_DIRECTORIES: dir }, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.bare", GIT_CONFIG_VALUE_0: "true" }]) assert.deepEqual(marks(env), ["kept"], Object.keys(env).join());
+	const ignore = join(root, "hook/ignore"), settings = join(root, "hook/settings"), fresh = session([join(dir, "src/new.ts")]);
+	put(ignore, "*.ts\n");
+	put(settings, `[core]\n\texcludesFile = ${ignore}\n`);
+	const mark = (env: object) => JSON.parse(script([fresh, "--json"], undefined, env).stdout).verdicts[0].mark;
+	assert.equal(mark({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.excludesFile", GIT_CONFIG_VALUE_0: ignore }), "absent", "a setting handed on with a command is not passed on");
+	assert.equal(mark({ GIT_CONFIG_GLOBAL: settings }), "outside", "the choice of settings files is");
+	assert.equal(mark({ GIT_CONFIG_NOSYSTEM: "0", GIT_CONFIG_SYSTEM: settings }), "outside");
+	assert.equal(mark({ GIT_CONFIG_SYSTEM: settings }), "absent", "GIT_CONFIG_NOSYSTEM is kept");
+});
+
+test("edits of workflow helpers are judged too", () => {
+	const dir = repo("flow/app"), path = session([join(dir, "src/a.ts")]), helper = readFileSync(session([join(dir, "src/b.ts")]), "utf8");
+	put(join(dirname(path), "s/subagents/workflows/wf_1/agent-a1.jsonl"), helper.replaceAll('"t0"', '"h0"').replaceAll('"type":"assistant"', '"type":"assistant","isSidechain":true,"agentId":"a1"'));
+	assert.deepEqual(judgeSession(path, new Projects(root)).verdicts.map((v) => v.path).sort(), ["src/a.ts", "src/b.ts"]);
 });
 
 test("the script runs through a link, and control signs never reach the terminal", () => {
