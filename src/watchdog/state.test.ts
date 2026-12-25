@@ -269,7 +269,7 @@ test("a retry plan round-trips, damaged plans are left out, and a clock set back
 	assert.equal(retryWaits(state, "/s.jsonl", key, 1000 + FIRST_RETRY_PAUSE_MS), false);
 	const fine = state.sessions["/s.jsonl"]!.retries![key]!;
 	for (const retries of [[], "x", { other: fine }, { [key]: null }, { [key]: { ...fine, attempts: -1 } },
-		{ [key]: { ...fine, nextMs: "soon" } }, { [key]: { ...fine, unknown: 1 } }]) {
+		{ [key]: { ...fine, nextMs: "soon" } }, { [key]: { ...fine, unknown: 1 } }, { [key]: { ...fine, untried: "x" } }, { [key]: { ...fine, gone: 1 } }]) {
 		const damaged = make();
 		(damaged.sessions["/s.jsonl"] as { retries: unknown }).retries = retries;
 		saveState(statePath, damaged);

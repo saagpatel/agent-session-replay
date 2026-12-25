@@ -151,6 +151,14 @@ test("changed-payload rejection is terminal but other non-zero exits are transie
 	assert.equal(isTerminalFailure({ ok: false, status: 0, state: "failed" }), false);
 });
 
+test("a receipt older than the request is marked as stored, a fresh or undated one is not", async (t) => {
+	for (const [updated, stored] of [["Date.now() / 1000 - 60", true], ["Date.now() / 1000", undefined], ["undefined", undefined]] as const) {
+		const { adapter, store } = fixture(t,
+			`console.log(JSON.stringify({state: "failed", stable_event_id: payload.event_id, updated_at: ${updated}}));`);
+		assert.equal((await postEvent(adapter, event, store)).stored, stored, updated);
+	}
+});
+
 test("status queries use the exact ID and accept the adapter's not_found response", async (t) => {
 	const { adapter, store } = fixture(t, "");
 	writeFileSync(adapter, `#!/usr/bin/env node

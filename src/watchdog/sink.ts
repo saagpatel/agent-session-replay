@@ -15,6 +15,8 @@ export interface PostResult {
 	status?: number;
 	state?: string;
 	eventId?: string;
+	/** The adapter only repeated an answer it had stored before this request, and tried nothing. */
+	stored?: boolean;
 	error?: string;
 }
 
@@ -67,6 +69,7 @@ async function adapterRequest(
 ): Promise<PostResult> {
 	try {
 		return await new Promise<PostResult>((resolve) => {
+			const askedMs = Date.now();
 			let settled = false;
 			let timedOut = false;
 			let stdout = "";
@@ -140,7 +143,10 @@ async function adapterRequest(
 					typeof id === "string" && id.trim().length > 0 &&
 					(eventId === undefined || id === eventId)) {
 					const ok = HANDLED_STATES.has(state);
-					finish({ ok, status: code, state, eventId: id,
+					// The adapter dates each attempt in seconds since 1970, on this same clock.
+					const updated = receipt["updated_at"];
+					const stored = !ok && typeof updated === "number" && updated * 1000 < askedMs;
+					finish({ ok, status: code, state, eventId: id, ...(stored ? { stored } : {}),
 						...(ok || (payload === undefined && state === "not_found") ? {} : {
 							error: "local adapter receipt did not confirm a handled stable_event_id",
 						}),

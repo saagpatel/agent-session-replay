@@ -13,6 +13,7 @@ import { basename, resolve } from "node:path";
 import { detect } from "../core/detect/engine.ts";
 import { parseClaudeCodeTranscript } from "../core/parsers/claude-code.ts";
 import { parseCodexTranscript } from "../core/parsers/codex.ts";
+import type { Finding } from "../core/detect/types.ts";
 import type { Trace } from "../core/types.ts";
 import { buildEvent, liveVerdict, withEventId } from "./policy.ts";
 import { TickProgress } from "./progress.ts";
@@ -20,6 +21,7 @@ import { scanSessions } from "./scan.ts";
 import { acquireTickLock } from "./tick-lock.ts";
 import { eventStatus, isTerminalFailure, postEvent, undelivered, type PostResult } from "./sink.ts";
 import {
+	cancelRetry,
 	canSkip,
 	dropPendingPayload,
 	dropRetry,
@@ -34,6 +36,7 @@ import {
 	pendingPayloadError,
 	planRetry,
 	pruneState,
+	resumeRetry,
 	retainPendingPayload,
 	retainedPayloadStats,
 	retryWaits,
@@ -46,6 +49,11 @@ import type {
 	TickReport,
 	WatchdogConfig,
 } from "./types.ts";
+
+const BUDGET_KEY = "transcript_budget_exceeded@critical";
+
+/** Outside the scan, in one round. A slow adapter must not hold up the heartbeat. */
+const MAX_LATE_OFFERS = 5;
 
 class TranscriptBudgetError extends Error {}
 
@@ -200,7 +208,7 @@ function parseSession(
 }
 
 function oversizeEvent(session: SessionFile, limit: number): NotificationEvent {
-	return withEventId(session.path, "transcript_budget_exceeded@critical", {
+	return withEventId(session.path, BUDGET_KEY, {
 		source: session.harness === "codex" ? "codex" : "cc",
 		level: "urgent",
 		title: "Watchdog: transcript window could not be verified",
@@ -291,7 +299,24 @@ async function tickWithProgress(
 	const state = loadState(config.statePath);
 	const sessionsByPath = new Map(sessions.map(session => [session.path, session]));
 	// Missing observations (including parse failures) cannot prove resolution.
-	const observedKeys = new Map<string, Set<string> | undefined>();
+	const observedKeys = new Map<string, Map<string, Finding> | undefined>();
+	/** Sessions read from their first line to their last, with every sidechain. */
+	const readWhole = new Set<string>();
+	const observe = (session: SessionFile, findings: Finding[], windowed: boolean): void => {
+		observedKeys.set(session.path, new Map(findings.map(finding => [findingKey(finding), finding])));
+		if (!windowed && !session.incomplete && !session.olderSidechains) readWhole.add(session.path);
+	};
+	/** Only a reading that would have shown the finding proves that it is gone. */
+	const isGone = (session: SessionFile, key: string): boolean => {
+		const keys = observedKeys.get(session.path);
+		if (!keys || keys.has(key)) return false;
+		return readWhole.has(session.path) || (key === BUDGET_KEY && !session.incomplete);
+	};
+	const cancelPlan = (path: string, key: string, reason: string): void => {
+		cancelRetry(state, path, key);
+		dirty = true;
+		console.error(`watchdog: ${key} was not delivered and is not offered again: ${reason}`);
+	};
 	const statusResults = new Map<string, PostResult>();
 	/** False when the alert stays open. Only the answer to an offer plans the next one, a lookup never does. */
 	const applyOutcome = (path: string, key: string, result: PostResult, offered = true): boolean => {
@@ -308,10 +333,10 @@ async function tickWithProgress(
 			return true;
 		}
 		const outcome = offered ? undelivered(result) : undefined;
-		const retry = outcome && planRetry(state, path, key, outcome, nowMs);
+		const retry = outcome && planRetry(state, path, key, outcome, nowMs, result.stored);
 		if (retry) {
 			dirty = true;
-			console.error(`watchdog: ${key} ${outcome === "failed" ? "was not shown" : "may not have been shown"}; next offer in ${Math.round((retry.nextMs - nowMs) / 60_000)} min${outcome === "failed" ? ` (${retry.attempts} of at most ${MAX_RETRIES})` : ", at most once more after an unknown answer"}`);
+			console.error(`watchdog: ${key} ${outcome === "failed" ? "was not shown" : "may not have been shown"}; next offer in ${Math.round((retry.nextMs - nowMs) / 60_000)} min${result.stored ? ", the adapter tried nothing this time" : outcome === "failed" ? ` (${retry.attempts} of at most ${MAX_RETRIES})` : ", at most once more after an unknown answer"}`);
 			return false;
 		}
 		if (isTerminalFailure(result)) {
@@ -325,11 +350,11 @@ async function tickWithProgress(
 		}
 		return false;
 	};
-	const keysFor = (session: SessionFile): Set<string> | undefined => {
+	const keysFor = (session: SessionFile): Map<string, Finding> | undefined => {
 		if (!observedKeys.has(session.path)) {
 			try {
-				const { trace } = parseSession(session, config.maxSessionBytes);
-				observedKeys.set(session.path, new Set(detect(trace).map(findingKey)));
+				const { trace, windowed } = parseSession(session, config.maxSessionBytes);
+				observe(session, detect(trace), windowed);
 			} catch {
 				// A coverage/budget failure cannot prove an older finding disappeared.
 				observedKeys.set(session.path, undefined);
@@ -395,22 +420,48 @@ async function tickWithProgress(
 		return progress.request(() => postEvent(config.localAdapterPath, payload, config.localReceiptStore));
 	};
 
-	/** A session leaves the scan half an hour after its last write, often before a retry is due. */
+	/**
+	 * A session leaves the scan half an hour after its last write, often before a retry is due. It may have
+	 * changed since it was last read, or be deleted, so a due alert is checked against the files first.
+	 */
 	const offerOutsideScan = async (): Promise<void> => {
 		if (config.dryRun) return;
+		let left = MAX_LATE_OFFERS;
+		let wide: { sessions: Map<string, SessionFile>; complete: boolean } | undefined;
 		for (const [path, entry] of Object.entries(state.sessions)) {
 			if (sessionsByPath.has(path)) continue; // the scan itself knows whether its finding still stands
 			for (const [key, retry] of Object.entries(entry.retries ?? {})) {
-				// Without an answer so far there is nothing to retry: the weekly lookup settles that one.
-				if (retry.attempts === 0 || retryWaits(state, path, key, nowMs)) continue;
+				if (retry.gone || retryWaits(state, path, key, nowMs)) continue;
+				if (left === 0) return; // the others stay due for the next round
+				if (!wide) {
+					const found = scanSessions(config.claudeProjectsDir, config.codexSessionsDir, nowMs - STATE_MAX_AGE_MS);
+					wide = { sessions: new Map(found.sessions.map(session => [session.path, session])), complete: found.diagnostics.length === 0 };
+				}
+				const session = wide.sessions.get(path);
+				if (!session && wide.complete) {
+					cancelPlan(path, key, "the session is no longer there");
+					continue;
+				}
+				const finding = session && keysFor(session)?.get(key);
+				if (session && isGone(session, key)) {
+					cancelPlan(path, key, "the session no longer shows it");
+					continue;
+				}
+				if (session && finding && liveVerdict(finding, nowMs - session.mtimeMs, config.stallQuietSeconds * 1000) !== "alert") continue;
+				left -= 1;
 				const payload = pendingPayloadFor(state, path, key)!;
 				const result = await postPending(path, key, () => JSON.parse(payload) as NotificationEvent);
 				if (!applyOutcome(path, key, result)) {
 					report.postFailures += 1;
 					console.error(`watchdog: post failed (${result.status ?? "no-response"}): ${result.error ?? ""}`);
+					if (undelivered(result)) continue;
 					// A broken adapter gives no usable answer. It gets the same pauses and the same limit.
-					if (!undelivered(result) && !planRetry(state, path, key, "failed", nowMs)) dropRetry(state, path, key);
 					dirty = true;
+					if (!planRetry(state, path, key, "failed", nowMs)) {
+						dropRetry(state, path, key);
+						console.error(`watchdog: ${key} was not delivered and is not offered again: the adapter gave no usable answer`);
+					}
+					return; // asking it again in this round would only take time
 				}
 			}
 		}
@@ -445,7 +496,8 @@ async function tickWithProgress(
 			if (err instanceof TranscriptBudgetError) {
 				observedKeys.set(session.path, undefined);
 				report.skippedOversize += 1;
-				const key = "transcript_budget_exceeded@critical";
+				const key = BUDGET_KEY;
+				if (!config.dryRun && resumeRetry(state, session.path, key)) dirty = true;
 				if (!hasAlerted(state, session.path, key)) {
 					if (config.dryRun) {
 						if (pendingPayloadFor(state, session.path, key) !== undefined) {
@@ -493,7 +545,11 @@ async function tickWithProgress(
 		}
 
 		const findings = detect(trace);
-		observedKeys.set(session.path, new Set(findings.map(findingKey)));
+		observe(session, findings, windowed);
+		for (const [key, retry] of Object.entries(config.dryRun ? {} : state.sessions[session.path]?.retries ?? {})) {
+			if (!retry.gone && isGone(session, key)) cancelPlan(session.path, key, "the session no longer shows it");
+			if (observedKeys.get(session.path)?.has(key) && resumeRetry(state, session.path, key)) dirty = true;
+		}
 		report.findings += findings.length;
 		// A write seen during the read is new activity: quiescence counts from it.
 		const quietMs = nowMs - Math.max(session.mtimeMs, observedMtimeMs);
