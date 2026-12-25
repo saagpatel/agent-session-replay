@@ -604,7 +604,7 @@ function retainedEvent(path: string, key = "grind_loop@warning", body = "origina
 }
 
 for (const oversize of [false, true]) {
-	for (const state of ["failed", "unknown", "abandoned_no_retry", "changed_payload"]) {
+	for (const state of ["abandoned_no_retry", "changed_payload"]) {
 		test(`${oversize ? "budget" : "finding"} alert releases terminal ${state} payload and never retries`, async (t) => {
 			const { config, claudeRoot } = fixture(oversize ? { maxSessionBytes: 32 } : {});
 			cleanupFixture(t, config);
@@ -628,6 +628,361 @@ for (const oversize of [false, true]) {
 		});
 	}
 }
+
+const MINUTE = 60_000;
+/** Offers so far; the stand-in adapter writes one line for each. */
+function offers(config: WatchdogConfig): number {
+	return existsSync(config.localReceiptStore + ".attempts") ? attemptedPayloads(config).length : 0;
+}
+/** Ticks at the given minutes after `start` and says how many offers had been made after each. */
+async function offersAt(config: WatchdogConfig, start: number, minutes: number[]): Promise<number[]> {
+	const counts: number[] = [];
+	for (const minute of minutes) {
+		await tick(config, start + minute * MINUTE);
+		counts.push(offers(config));
+	}
+	return counts;
+}
+
+for (const oversize of [false, true]) {
+	const setUp = (t: TestContext, over: Partial<WatchdogConfig> = {}) => {
+		const { config, claudeRoot } = fixture({ windowMinutes: 1e6, ...(oversize ? { maxSessionBytes: 32 } : {}), ...over });
+		cleanupFixture(t, config);
+		const errors = t.mock.method(console, "error", () => {});
+		const path = writeCcSession(claudeRoot, oversize
+			? JSON.stringify({ body: "x".repeat(128) }) : ccGrindTranscript(320));
+		const key = oversize ? "transcript_budget_exceeded@critical" : "grind_loop@warning";
+		const said = () => errors.mock.calls.map(call => String(call.arguments[0])).join("\n");
+		return { config, path, key, said };
+	};
+	const kind = oversize ? "budget" : "finding";
+
+	test(`${kind} alert that was not shown is offered again with growing pauses, then given up aloud`, async (t) => {
+		const { config, path, key, said } = setUp(t);
+		outcomeAdapter(config, "failed");
+		const start = Date.now();
+		const first = await tick(config, start);
+		assert.deepEqual([first.postFailures, first.terminalFailures, first.retainedPayloads], [1, 0, 1]);
+		assert.equal(reportTerminal(first, config).state, "partial");
+		assert.match(said(), /was not shown; next offer in 15 min \(1 of at most 5\)/);
+		const waiting = await tick(config, start + MINUTE);
+		assert.deepEqual([waiting.alertsHeld, waiting.postFailures, waiting.retainedPayloads], [1, 0, 1]);
+		// Pauses of 15, 30, 60, 120 and 240 minutes, each checked just before and at its end.
+		assert.deepEqual(await offersAt(config, start, [14, 15, 44, 45, 104, 105, 224, 225]), [1, 2, 2, 3, 3, 4, 4, 5]);
+		assert.equal(hasAlerted(loadState(config.statePath), path, key), false);
+		const before = await tick(config, start + 464 * MINUTE);
+		assert.equal(before.terminalFailures, 0);
+		const last = await tick(config, start + 465 * MINUTE);
+		assert.deepEqual([last.terminalFailures, last.retainedPayloads, offers(config)], [1, 0, 6]);
+		assert.match(said(), /TERMINAL.*state=failed/);
+		assert.ok(hasAlerted(loadState(config.statePath), path, key));
+		assert.equal(loadState(config.statePath).sessions[path]?.retries, undefined);
+		assert.deepEqual(await offersAt(config, start, [2000]), [6]);
+		assert.equal(new Set(attemptedPayloads(config)).size, 1, "always the same event, so the adapter can tell");
+	});
+
+	test(`${kind} alert is shown once when notifications work again`, async (t) => {
+		const { config, path } = setUp(t);
+		outcomeAdapter(config, "failed");
+		const start = Date.now();
+		await tick(config, start);
+		outcomeAdapter(config, "accepted_by_os");
+		assert.deepEqual(await offersAt(config, start, [14]), [1]);
+		assert.equal((await tick(config, start + 15 * MINUTE)).alertsPosted, 1);
+		assert.equal(loadState(config.statePath).sessions[path]?.retries, undefined);
+		assert.deepEqual(await offersAt(config, start, [16, 100, 1000]), [2, 2, 2]);
+	});
+
+	test(`${kind} alert with an unknown delivery is offered once more and never a third time`, async (t) => {
+		const { config, path, key, said } = setUp(t);
+		outcomeAdapter(config, "unknown");
+		const start = Date.now();
+		assert.equal((await tick(config, start)).postFailures, 1);
+		assert.match(said(), /may not have been shown; next offer in 15 min/);
+		assert.deepEqual(await offersAt(config, start, [14]), [1]);
+		assert.equal((await tick(config, start + 15 * MINUTE)).terminalFailures, 1);
+		assert.match(said(), /TERMINAL.*state=unknown/);
+		assert.ok(hasAlerted(loadState(config.statePath), path, key));
+		assert.deepEqual(await offersAt(config, start, [1000]), [2]);
+	});
+}
+
+test("an unknown delivery stays in doubt when the next answer is failed", async (t) => {
+	const { config, claudeRoot } = fixture({ windowMinutes: 1e6 });
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	writeCcSession(claudeRoot, ccGrindTranscript(320));
+	const start = Date.now();
+	outcomeAdapter(config, "unknown");
+	await tick(config, start);
+	outcomeAdapter(config, "failed");
+	await tick(config, start + 15 * MINUTE);
+	outcomeAdapter(config, "unknown");
+	assert.equal((await tick(config, start + 45 * MINUTE)).terminalFailures, 1);
+	assert.equal(offers(config), 3);
+});
+
+test("a due alert of a session that left the scan is still offered, and only once it is due", async (t) => {
+	const { config, claudeRoot } = fixture();
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	const path = writeCcSession(claudeRoot, ccGrindTranscript(320));
+	const start = Date.now();
+	outcomeAdapter(config, "failed");
+	assert.deepEqual(await offersAt(config, start, [0, 15]), [1, 2]);
+	const away = await tick(config, start + 44 * MINUTE);
+	assert.deepEqual([away.scannedSessions, offers(config)], [0, 2]);
+	assert.equal((await tick({ ...config, dryRun: true }, start + 45 * MINUTE)).alertsPosted, 0);
+	assert.equal(offers(config), 2);
+	const failed = await tick(config, start + 45 * MINUTE);
+	assert.deepEqual([failed.postFailures, offers(config)], [1, 3]);
+	outcomeAdapter(config, "accepted_by_os");
+	assert.equal((await tick(config, start + 105 * MINUTE)).alertsPosted, 1);
+	assert.ok(hasAlerted(loadState(config.statePath), path, "grind_loop@warning"));
+	assert.deepEqual(await offersAt(config, start, [1000]), [4]);
+});
+
+test("a broken adapter does not get an alert outside the scan on every tick", async (t) => {
+	const { config, claudeRoot } = fixture();
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	const path = writeCcSession(claudeRoot, ccGrindTranscript(320));
+	const start = Date.now();
+	outcomeAdapter(config, "failed");
+	assert.deepEqual(await offersAt(config, start, [0, 15]), [1, 2]);
+	outcomeAdapter(config, "no such state");
+	assert.deepEqual(await offersAt(config, start, [45, 46, 104, 105, 225, 465, 466, 2000]), [3, 3, 3, 4, 5, 6, 6, 6]);
+	const entry = loadState(config.statePath).sessions[path]!;
+	assert.equal(entry.retries, undefined);
+	assert.equal(Object.keys(entry.pendingPayloads!).length, 1, "nobody said it was shown or not, so it stays");
+});
+
+/** What the version before retries leaves behind: it reads every other field and writes no plan. */
+function asWrittenByOlderVersion(config: WatchdogConfig): void {
+	const saved = JSON.parse(readFileSync(config.statePath, "utf8")) as { sessions: Record<string, { retries?: unknown }> };
+	for (const entry of Object.values(saved.sessions)) delete entry.retries;
+	writeFileSync(config.statePath, JSON.stringify(saved));
+}
+
+test("hundreds of alerts settled by an older version are never offered, also after going back and forward", async (t) => {
+	const { config, claudeRoot } = fixture({ windowMinutes: 1e6 });
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	const start = Date.now();
+	const day = 24 * 60 * MINUTE;
+	const text = ccGrindTranscript(320);
+	const project = join(claudeRoot, "old");
+	mkdirSync(project);
+	const sessions: Record<string, unknown> = {};
+	for (let i = 0; i < 300; i++) {
+		const path = join(project, `s${i}.jsonl`);
+		// A few still show their finding and are read again; the others are long gone.
+		if (i < 6) writeFileSync(path, text);
+		sessions[path] = { findings: ["grind_loop@warning", "silent_stall@critical"], updatedMs: start - (i % 60) * day, pending: i % 2 === 0 };
+	}
+	writeFileSync(config.statePath, JSON.stringify({ sessions }));
+	outcomeAdapter(config, "failed", {}, "failed");
+	for (const minute of [0, 1, 15, 45, 500]) await tick(config, start + minute * MINUTE);
+	asWrittenByOlderVersion(config);
+	for (const minute of [501, 516, 1000, 2000]) await tick(config, start + minute * MINUTE);
+	assert.equal(offers(config), 0);
+	assert.equal(existsSync(config.localReceiptStore + ".queries"), false, "nothing is even asked");
+});
+
+test("an alert first offered by an older version gets no retries", async (t) => {
+	for (const answer of ["failed", "unknown"]) {
+		const { config, claudeRoot } = fixture();
+		cleanupFixture(t, config);
+		t.mock.method(console, "error", () => {});
+		const path = writeCcSession(claudeRoot, ccGrindTranscript(320));
+		const start = Date.now();
+		outcomeAdapter(config, answer);
+		await tick(config, start);
+		asWrittenByOlderVersion(config);
+		// Outside the scan it stays where it is. Inside, an open alert is settled with one offer, as before.
+		assert.deepEqual(await offersAt(config, start, [100, 1000]), [1, 1]);
+		assert.equal((await tick(config, start + MINUTE)).terminalFailures, 1);
+		assert.ok(hasAlerted(loadState(config.statePath), path, "grind_loop@warning"));
+		assert.deepEqual(await offersAt(config, start, [20, 1000]), [2, 2]);
+	}
+});
+
+/** One alert whose first offer was answered with `answer`, for a session that ends 30 minutes after `start`. */
+async function undeliveredAlert(t: TestContext, answer = "failed", over: Partial<WatchdogConfig> = {}) {
+	const { config, claudeRoot } = fixture(over);
+	cleanupFixture(t, config);
+	const errors = t.mock.method(console, "error", () => {});
+	const path = writeCcSession(claudeRoot, ccGrindTranscript(320));
+	const start = Date.now();
+	const write = (file: string, text: string, minute: number) => {
+		writeFileSync(file, text);
+		const at = (start + minute * MINUTE) / 1000;
+		fs.utimesSync(file, at, at);
+	};
+	write(path, readFileSync(path, "utf8"), 0);
+	outcomeAdapter(config, answer);
+	await tick(config, start);
+	assert.equal(offers(config), 1);
+	const plan = () => loadState(config.statePath).sessions[path]?.retries?.["grind_loop@warning"];
+	const said = () => errors.mock.calls.map(call => String(call.arguments[0])).join("\n");
+	return { config, path, start, write, plan, said };
+}
+
+for (const answer of ["failed", "unknown"]) {
+	test(`a finding that is gone ends the offers after ${answer}, also outside the scan`, async (t) => {
+		const { config, path, start, write, plan, said } = await undeliveredAlert(t, answer);
+		write(path, ccGrindTranscript(2), 1);
+		await tick(config, start + 2 * MINUTE);
+		assert.equal(plan()!.gone, true);
+		assert.match(said(), /not offered again: the session no longer shows it/);
+		assert.notEqual(pendingPayloadFor(loadState(config.statePath), path, "grind_loop@warning"), undefined, "a late receipt can still be matched");
+		assert.deepEqual(await offersAt(config, start, [20, 60, 500]), [1, 1, 1]);
+	});
+}
+
+test("a finding that comes back is offered again as the same event, after the running pause", async (t) => {
+	const { config, path, start, write, plan } = await undeliveredAlert(t);
+	write(path, ccGrindTranscript(2), 1);
+	await tick(config, start + 2 * MINUTE);
+	write(path, ccGrindTranscript(320), 3);
+	assert.deepEqual(await offersAt(config, start, [4, 14, 15]), [1, 1, 2]);
+	assert.equal(plan()!.attempts, 1, "a new plan");
+	assert.equal(new Set(attemptedPayloads(config)).size, 1);
+});
+
+test("one unknown answer still counts when the finding comes back", async (t) => {
+	const { config, path, start, write } = await undeliveredAlert(t, "unknown");
+	write(path, ccGrindTranscript(2), 1);
+	await tick(config, start + 2 * MINUTE);
+	write(path, ccGrindTranscript(320), 3);
+	assert.equal((await tick(config, start + 15 * MINUTE)).terminalFailures, 1);
+	assert.deepEqual(await offersAt(config, start, [1000]), [2]);
+});
+
+test("a reading that failed, saw only a part or left out sidechains ends no offers", async (t) => {
+	const first = await undeliveredAlert(t);
+	first.write(first.path, ccGrindTranscript(2), 1);
+	await tick({ ...first.config, maxSessionBytes: 1 }, first.start + 2 * MINUTE);
+	assert.equal(first.plan()!.attempts, 1, "failed");
+	const lines = ccGrindTranscript(320).split("\n").slice(0, 320);
+	first.write(first.path, `${lines.join("\n")}\n`, 3);
+	await tick({ ...first.config, maxSessionBytes: 2000 }, first.start + 4 * MINUTE);
+	assert.equal(first.plan()!.attempts, 1, "only the end was read");
+
+	const second = await undeliveredAlert(t);
+	const helpers = join(second.path.slice(0, -6), "subagents");
+	mkdirSync(helpers, { recursive: true });
+	second.write(join(helpers, "agent-a.jsonl"), ccGrindTranscript(2), -60);
+	second.write(second.path, ccGrindTranscript(2), 1);
+	await tick(second.config, second.start + 2 * MINUTE);
+	assert.equal(second.plan()!.attempts, 1, "an older sidechain was left out");
+	assert.deepEqual(await offersAt(second.config, second.start, [60]), [1], "the check outside the scan reads it too");
+	assert.equal(second.plan()!.gone, true);
+});
+
+test("a failed reading outside the scan keeps the offer, a deleted or changed session ends it", async (t) => {
+	const kept = await undeliveredAlert(t);
+	await tick({ ...kept.config, maxSessionBytes: 1 }, kept.start + 60 * MINUTE);
+	assert.equal(offers(kept.config), 2);
+
+	const deleted = await undeliveredAlert(t);
+	rmSync(deleted.path);
+	assert.deepEqual(await offersAt(deleted.config, deleted.start, [60, 500]), [1, 1]);
+	assert.match(deleted.said(), /no longer there/);
+
+	const changed = await undeliveredAlert(t);
+	// Written while no watchdog was running, and already outside the scan when it starts again.
+	changed.write(changed.path, ccGrindTranscript(2), 10);
+	assert.deepEqual(await offersAt(changed.config, changed.start, [60, 500]), [1, 1]);
+	assert.equal(changed.plan()!.gone, true);
+});
+
+test("a finding that got worse ends the offers of the milder alert", async (t) => {
+	const { config, path, start, write, plan } = await undeliveredAlert(t);
+	write(path, ccGrindTranscript(5000), 1);
+	await tick(config, start + 2 * MINUTE);
+	const events = attemptedPayloads(config).map(text => (JSON.parse(text) as NotificationEvent).context.severity);
+	assert.deepEqual(events, ["warning", "critical"]);
+	assert.equal(plan()!.gone, true);
+});
+
+test("a late receipt ends the offers", async (t) => {
+	const { config, path, start } = await undeliveredAlert(t);
+	outcomeAdapter(config, "failed", {}, "accepted_by_os");
+	const state = loadState(config.statePath);
+	state.sessions[path]!.updatedMs = start - STATE_MAX_AGE_MS;
+	saveState(config.statePath, state);
+	await tick(config, start + 60 * MINUTE);
+	assert.ok(hasAlerted(loadState(config.statePath), path, "grind_loop@warning"));
+	assert.equal(offers(config), 1);
+});
+
+test("an adapter that was broken from the first offer gets the alert once it works", async (t) => {
+	for (const works of [true, false]) {
+		const { config, start, plan, said } = await undeliveredAlert(t, "no such state");
+		assert.deepEqual(await offersAt(config, start, [1, 10, 29]), [2, 3, 4]);
+		assert.equal(plan()!.attempts, 0);
+		if (works) {
+			outcomeAdapter(config, "accepted_by_os");
+			assert.equal((await tick(config, start + 60 * MINUTE)).alertsPosted, 1);
+			assert.deepEqual(await offersAt(config, start, [1000]), [5]);
+			continue;
+		}
+		assert.deepEqual(await offersAt(config, start, [60, 61, 75, 105, 165, 285]), [5, 5, 6, 7, 8, 9]);
+		assert.doesNotMatch(said(), /not offered again/);
+		const last = await tick(config, start + 525 * MINUTE);
+		assert.equal(reportTerminal(last, config).state, "partial");
+		assert.match(said(), /not offered again: the adapter gave no usable answer/);
+		assert.deepEqual(await offersAt(config, start, [2000]), [10]);
+	}
+});
+
+test("one round outside the scan makes five offers at most, and one after an unusable answer", async (t) => {
+	const { config, claudeRoot } = fixture();
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	const text = ccGrindTranscript(320);
+	mkdirSync(join(claudeRoot, "many"));
+	for (let i = 0; i < 7; i++) writeFileSync(join(claudeRoot, "many", `s${i}.jsonl`), text);
+	const start = Date.now();
+	outcomeAdapter(config, "failed");
+	assert.deepEqual(await offersAt(config, start, [0, 60, 61, 62]), [7, 12, 14, 14]);
+	outcomeAdapter(config, "no such state");
+	assert.deepEqual(await offersAt(config, start, [200, 201]), [15, 16]);
+});
+
+test("an answer that the adapter only repeats uses up no offer, for a day", async (t) => {
+	const { config, start, plan, said } = await undeliveredAlert(t);
+	const stored = readFileSync(config.localAdapterPath, "utf8")
+		.replace('state: "failed", stable_event_id', 'updated_at: 1, state: "failed", stable_event_id');
+	assert.match(stored, /updated_at: 1/);
+	writeFileSync(config.localAdapterPath, stored);
+	assert.deepEqual(await offersAt(config, start, [15, 44, 45]), [2, 2, 3]);
+	assert.deepEqual([plan()!.attempts, plan()!.untried], [1, 2]);
+	assert.match(said(), /the adapter tried nothing this time/);
+	outcomeAdapter(config, "accepted_by_os");
+	assert.equal((await tick(config, start + 75 * MINUTE)).alertsPosted, 1);
+
+	const long = await undeliveredAlert(t);
+	writeFileSync(long.config.localAdapterPath, stored);
+	for (let i = 0; i < 48; i++) await tick(long.config, long.start + (15 + i * 30) * MINUTE);
+	assert.deepEqual([long.plan()!.attempts, long.plan()!.untried], [1, 48]);
+	await tick(long.config, long.start + (15 + 48 * 30) * MINUTE);
+	assert.equal(long.plan()!.attempts, 2, "then it counts");
+});
+
+test("a budget alert ends once the transcript can be read again", async (t) => {
+	const { config, claudeRoot } = fixture({ maxSessionBytes: 32 });
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	const path = writeCcSession(claudeRoot, JSON.stringify({ body: "x".repeat(128) }));
+	const start = Date.now();
+	outcomeAdapter(config, "failed");
+	await tick(config, start);
+	await tick({ ...config, maxSessionBytes: 1e6 }, start + MINUTE);
+	assert.equal(loadState(config.statePath).sessions[path]!.retries!["transcript_budget_exceeded@critical"]!.gone, true);
+	assert.deepEqual(await offersAt({ ...config, maxSessionBytes: 1e6 }, start, [60]), [1]);
+});
 
 for (const oversize of [false, true]) {
 	test(`dry ${oversize ? "budget" : "finding"} tick neither creates state nor overwrites a concurrent live save`, async (t) => {
