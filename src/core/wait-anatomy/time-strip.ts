@@ -12,8 +12,8 @@
  * The rule for every choice: never claim more than the file shows. The README states each
  * block's rule in full ("Waiting on you", "Tool or permission", "Limits").
  */
-import { ATTR, type Step, type Trace } from "../types.ts";
-import { analyze, type Analysis, type PathPart, type Span, type Trace as WaitTrace } from "./critical-path.ts";
+import { ATTR, type Trace, type TurnEvent } from "../types.ts";
+import { analyze, type Analysis, type PathPart, type Span } from "./critical-path.ts";
 import { timedSteps, toWaitTrace } from "./export.ts";
 
 export const BLOCKS = ["working", "tools", "helpers", "waiting_you", "tool_or_permission", "unexplained"] as const;
@@ -30,12 +30,9 @@ export interface TimeStrip {
 	blocks: StripBlock[];
 	longest: StripBlock | null;
 	sentence: string;
-	/** One plain sentence for screen readers: every block with its time. */
-	textAlternative: string;
-	/** What a reader of the strip should know, in plain words. */
-	caveats: string[];
-	/** Technical remarks with step ids, for the command line. */
-	notes: string[];
+	textAlternative: string; // one plain sentence for screen readers: every block with its time
+	caveats: string[]; // what a reader of the strip should know, in plain words
+	notes: string[]; // technical remarks with step ids, for the command line
 }
 
 /** Tools that ask the person by design, so their time is waiting on you. */
@@ -57,26 +54,6 @@ export function fmtSpan(ms: number): string {
 /** A share as the legend and the screen reader text both say it. */
 export const fmtShare = (share: number): string => (share === 0 ? "0%" : share < 0.001 ? "<0.1%" : `${(share * 100).toFixed(1)}%`);
 
-/** How many of the sorted times lie before `at`, by halving, so long sessions stay fast. */
-function countBefore(times: readonly number[], at: number): number {
-	let low = 0, high = times.length;
-	while (low < high) {
-		const middle = (low + high) >> 1;
-		if (times[middle]! < at) low = middle + 1; else high = middle;
-	}
-	return low;
-}
-const lastBefore = (times: readonly number[], at: number): number | undefined => times[countBefore(times, at) - 1];
-/** Times are whole milliseconds, so "at or before" is "before the next millisecond". */
-const lastAtOrBefore = (times: readonly number[], at: number): number | undefined => lastBefore(times, at + 1);
-
-/** The permission mode in force at a moment: a word, null when the file gives none usable, undefined before any mark. */
-function modeLookup(trace: Trace): (ms: number) => string | null | undefined {
-	const seen = (trace.permission_marks ?? []).flatMap((mark) => { const at = Date.parse(mark.at); return Number.isFinite(at) ? [{ at, mode: mark.mode }] : []; }).sort((a, b) => a.at - b.at);
-	const times = seen.map((mark) => mark.at);
-	return (ms) => seen[countBefore(times, ms + 1) - 1]?.mode;
-}
-
 /** True when this tool call's time may include a permission prompt (see the rule above). */
 function mayHavePrompted(mode: string | null | undefined, tool: string): boolean {
 	if (NEVER_ASKS.has(tool)) return false;
@@ -84,16 +61,67 @@ function mayHavePrompted(mode: string | null | undefined, tool: string): boolean
 	return !(mode === "acceptEdits" && FILE_EDITS.has(tool));
 }
 
-function unmeasurable(reason: string, notes: string[] = []): TimeStrip {
-	return { measurable: false, wallMs: 0, blocks: [], longest: null, sentence: reason, textAlternative: reason, caveats: [], notes };
-}
-
 const NS_PER_MS = 1_000_000n;
-type Moments = Map<string | null, number[]>;
+interface Stretch { from: number; to: number; helper: boolean }
+
+/**
+ * One pass over each thread's events, oldest first; the file's order settles equal times.
+ * Working runs from an input to the outputs of the response that follows it, and nothing else
+ * starts it. A wait runs from a turn end to a prompt with no other input or output in between;
+ * one "start" in between is the prompt's own turn opening, unless something else follows it first.
+ * After a "machine" line an open wait or an unanswered input counts from there; the time before it is nobody's.
+ */
+export function readThreads(events: readonly TurnEvent[]): { working: Stretch[]; waits: Stretch[]; modes: Map<string, string | null> } {
+	const threads = new Map<string | null, Array<{ event: TurnEvent; at: number }>>();
+	for (const event of events) {
+		const at = Date.parse(event.at), agent = event.agent ?? null;
+		if (!Number.isFinite(at)) continue;
+		threads.set(agent, threads.get(agent) ?? []);
+		threads.get(agent)!.push({ event, at });
+	}
+	const working: Stretch[] = [], waits: Stretch[] = [];
+	const modes = new Map<string, string | null>();
+	for (const [agent, list] of threads) {
+		let from: number | undefined; // the input that the current response answers
+		let answered = false; // an output has followed the last input
+		let response: string | undefined;
+		let ended: number | undefined; // the turn's end, while nothing has followed it
+		let opened = false; // a turn has opened and nothing has said for whom
+		let mode: string | null = null;
+		for (const { event, at } of list.sort((a, b) => a.at - b.at)) {
+			if (event.kind === "mode") mode = event.mode ?? null;
+			else if (event.kind === "output") {
+				if (event.step !== undefined) modes.set(event.step, mode);
+				const continues = event.response === response;
+				if (from !== undefined && (continues || !answered)) working.push({ from, to: at, helper: agent !== null });
+				else from = undefined;
+				// A late line of the message that ended the turn moves the end; any other output undoes it.
+				ended = continues && ended !== undefined ? at : undefined;
+				answered = true;
+				response = event.response;
+			} else if (event.kind === "end") {
+				ended = at;
+				if (event.response !== response) from = undefined;
+				answered = true;
+			} else if (event.kind === "machine") {
+				if (ended !== undefined) ended = at;
+				if (from !== undefined) from = answered ? undefined : at;
+			} else {
+				if (event.kind === "prompt" && ended !== undefined && at > ended) waits.push({ from: ended, to: at, helper: false });
+				if (event.kind === "prompt" || event.kind === "input" || (event.kind === "start" && opened)) ended = undefined;
+				from = at;
+				answered = false;
+			}
+			if (event.kind !== "context" && event.kind !== "mode") opened = event.kind === "start";
+		}
+	}
+	return { working, waits, modes };
+}
 
 /** Run the critical path over a session and return both the strip and the full analysis. */
 export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Analysis | null; path: Array<PathPart & { block: BlockKind }> } {
-	const none = (reason: string, notes?: string[]) => ({ strip: unmeasurable(reason, notes), analysis: null, path: [] });
+	const none = (reason: string, notes: string[] = []) => ({ analysis: null, path: [],
+		strip: { measurable: false, wallMs: 0, blocks: [], longest: null, sentence: reason, textAlternative: reason, caveats: [], notes } });
 	const cannot = (error: unknown, notes?: string[]) => none(`This session's time cannot be measured. ${error instanceof Error ? error.message : String(error)}`, notes);
 	let exported: ReturnType<typeof toWaitTrace>;
 	try { exported = toWaitTrace(trace); } catch (error) { return cannot(error); }
@@ -105,83 +133,20 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 	const stepById = new Map(steps.map((step) => [step.step_id, step]));
 
 	// Tool and helper spans come from the existing export. Model turns are instants there,
-	// so working spans are rebuilt below from the gap before each model output.
-	const kept = new Map<string, Span>();
-	for (const span of waitTrace.spans) {
-		if (stepById.get(span.id)?.kind === "llm") continue;
-		kept.set(span.id, { ...span, start_ns: BigInt(span.start_ns), end_ns: BigInt(span.end_ns) });
-	}
+	// so working spans come from the threads below.
+	const kept = new Map(waitTrace.spans.filter((span) => stepById.get(span.id)?.kind !== "llm")
+		.map((span): [string, Span] => [span.id, { ...span, start_ns: BigInt(span.start_ns), end_ns: BigInt(span.end_ns) }]));
 	for (const span of kept.values()) if (span.parent_id !== null && !kept.has(span.parent_id)) span.parent_id = null;
-	const spawnedBy = new Map<string, Span>();
-	for (const step of steps) {
-		const spawned = step.attributes[ATTR.AGENT_SPAWNS];
-		const span = kept.get(step.step_id);
-		if (step.kind === "agent" && typeof spawned === "string" && span) spawnedBy.set(spawned, span);
-	}
-
-	// Per agent context (null: the main thread): what it did or received (marks), what
-	// started its model work (inputs), and where the file says its turn ended.
-	const marks: Moments = new Map(), inputs: Moments = new Map(), ends: Moments = new Map();
-	const add = (lists: Moments, context: string | null, ms: number) => {
-		if (!Number.isFinite(ms)) return;
-		const list = lists.get(context);
-		if (list) list.push(ms); else lists.set(context, [ms]);
-	};
-	const prompts: number[] = [];
-	for (const event of trace.turn_events ?? []) {
-		const ms = Date.parse(event.at), context = event.agent ?? null;
-		if (event.kind === "end") { add(ends, context, ms); continue; }
-		add(inputs, context, ms);
-		add(marks, context, ms);
-		if (event.kind === "prompt" && Number.isFinite(ms)) prompts.push(ms);
-	}
-	// Model outputs: a message, and a tool or helper call (the model's own output, so model time ends at its start).
-	const outputs = steps.filter((step) => step.kind === "llm" || step.kind === "tool_call" || step.kind === "agent");
-	const mainOutputs: number[] = [];
-	for (const step of outputs) {
-		const context = step.subagent_id ?? null;
-		add(marks, context, Date.parse(step.started_at));
-		if (context === null) mainOutputs.push(Date.parse(step.started_at));
-		if (step.kind !== "llm" && step.ended_at) add(marks, context, Date.parse(step.ended_at));
-	}
-	for (const list of [prompts, mainOutputs, ...marks.values(), ...inputs.values(), ...ends.values()]) list.sort((a, b) => a - b);
-
+	const { working, waits, modes } = readThreads(trace.turn_events ?? []);
 	const spans: Span[] = [...kept.values()];
-	for (const step of outputs) {
-		const at = Date.parse(step.started_at);
-		const context = step.subagent_id ?? null;
-		const before = lastBefore(marks.get(context) ?? [], at);
-		const agent = context === null ? undefined : spawnedBy.get(context);
-		const input = lastAtOrBefore(inputs.get(context) ?? [], at);
-		const end = lastBefore(ends.get(context) ?? [], at);
-		// No work reaches back over a quiet stretch: an output at the very moment of an input, or
-		// after a recorded turn end with no input since, is not model work.
-		if (before === undefined || (input !== undefined && input >= at) || (end !== undefined && (input === undefined || input <= end))) continue;
-		let start = offset(before);
-		const finish = offset(at);
-		let parent: string | null = null;
-		// Inside its helper's span when it fits there; a helper that outlived its own
-		// span (a background agent) stays at top level, as in the export.
-		if (agent && finish >= agent.start_ns && finish <= agent.end_ns) { parent = agent.id; }
-		if (start >= finish) continue;
-		spans.push({ id: `work:${step.step_id}`, parent_id: parent, name: "working", category: "execution", start_ns: start, end_ns: finish });
-	}
-
-	// Waiting on you: from the last recorded turn end before a prompt, if the agent did nothing
-	// and no other prompt came in between.
-	const declared_gaps: WaitTrace["declared_gaps"] = [];
-	prompts.forEach((prompt, index) => {
-		const end = lastBefore(ends.get(null) ?? [], prompt);
-		if (end === undefined || prompt === prompts[index - 1] || (lastBefore(prompts, prompt) ?? -Infinity) >= end || (lastBefore(mainOutputs, prompt) ?? -Infinity) > end) return;
-		declared_gaps.push({ id: `wait-${index}`, start_ns: offset(end), end_ns: offset(prompt), reason: "waiting on you" });
-	});
+	working.forEach(({ from, to }, index) => spans.push({ id: `work:${index}`, parent_id: null, name: "working", category: "execution", start_ns: offset(from), end_ns: offset(to) }));
+	const declared_gaps = waits.map(({ from, to }, index) => ({ id: `wait-${index}`, start_ns: offset(from), end_ns: offset(to), reason: "waiting on you" }));
 
 	let analysis: Analysis;
 	try {
 		analysis = analyze({ origin: waitTrace.origin, trace_id: waitTrace.trace_id, window_ns: [BigInt(waitTrace.window_ns[0]), BigInt(waitTrace.window_ns[1])], spans, declared_gaps, notes: [] });
 	} catch (error) { return cannot(error, notes); }
 
-	const modeAt = modeLookup(trace);
 	const spanById = new Map(spans.map((span) => [span.id, span]));
 	const totals = Object.fromEntries(BLOCKS.map((kind) => [kind, 0n])) as Record<BlockKind, bigint>;
 	const unknownMode = new Set<string>();
@@ -190,11 +155,11 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 		const span = part.span_id === null ? undefined : spanById.get(part.span_id);
 		const step = span ? stepById.get(span.id) : undefined;
 		if (!span) block = part.reason?.startsWith("declared:") ? "waiting_you" : "unexplained";
-		else if (!step) block = stepById.get(span.id.slice(5))?.subagent_id ? "helpers" : "working";
+		else if (!step) block = working[Number(span.id.slice(5))]?.helper ? "helpers" : "working";
 		else if (step.kind === "agent" || step.subagent_id) block = "helpers";
 		else if (step.kind === "tool_call") {
 			const name = String(step.attributes[ATTR.TOOL_NAME] ?? "");
-			const mode = modeAt(Date.parse(step.started_at));
+			const mode = modes.get(step.step_id);
 			if (ASKS_PERSON.has(name)) block = "waiting_you";
 			else if (mayHavePrompted(mode, name)) { block = "tool_or_permission"; if (mode == null) unknownMode.add(step.step_id); }
 			else block = "tools";
@@ -210,12 +175,11 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 	if (blocks.reduce((sum, block) => sum + block.ms, 0) !== wallMs) return none("This session's blocks do not add up to its wall clock time.", notes);
 	const longest = blocks.reduce((best, block) => (block.ms > best.ms ? block : best));
 	const tied = blocks.filter((block) => block.ms === longest.ms);
-	const isTimed = (step: Step) => Number.isFinite(Date.parse(step.started_at)) && !step.attributes[ATTR.CLAUDE_TIMESTAMP_INFERRED];
-	const untimed = trace.steps.filter((step) => (step.kind === "llm" || step.kind === "tool_call" || step.kind === "agent") && !isTimed(step)).length;
+	const untimed = trace.untimed_lines ?? 0;
 	const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 	const caveats = [
 		...(unknownMode.size ? [`The file does not say which permission mode applied to ${count(unknownMode.size, "tool call")}, so their time is shown as tool or permission.`] : []),
-		...(untimed ? [`${count(untimed, "step")} without a time of ${untimed === 1 ? "its" : "their"} own ${untimed === 1 ? "is" : "are"} left out.`] : []),
+		...(untimed ? [`${count(untimed, "line")} without a time of ${untimed === 1 ? "its" : "their"} own ${untimed === 1 ? "is" : "are"} left out.`] : []),
 	];
 	const sentence = tied.length === 1 ? `Longest block: ${longest.label}, ${longest.text}` : `Longest blocks, tied: ${tied.map((block) => block.label).join(" and ")}, ${longest.text} each`;
 	return {
@@ -227,6 +191,4 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 	};
 }
 
-export function buildTimeStrip(trace: Trace): TimeStrip {
-	return measureSession(trace).strip;
-}
+export const buildTimeStrip = (trace: Trace): TimeStrip => measureSession(trace).strip;

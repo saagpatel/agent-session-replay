@@ -64,16 +64,12 @@ export function parseTranscript(
 	};
 }
 
-/**
- * Put the file that holds the main thread first and the helper files after it, each group
- * in the order given. Used by the app and the command line, so both read the same session
- * the same way. A file is a helper's when its first events are all flagged `isSidechain`.
- */
+/** The file that holds the main thread first, then the helper files, each group in the order given.
+ * A file is a helper's when its first events are all flagged `isSidechain`. */
 export function mainFirst<T extends { text: string }>(files: readonly T[]): T[] {
 	const isHelper = (file: T) => {
 		const rows = parseJsonl(file.text.slice(0, 100_000)).filter((row): row is Record<string, unknown> => typeof row === "object" && row !== null && ("payload" in row || "type" in row));
 		return rows.length > 0 && rows.every((row) => row["isSidechain"] === true);
 	};
-	const helper = new Map(files.map((file) => [file, isHelper(file)]));
-	return [...files.filter((file) => !helper.get(file)), ...files.filter((file) => helper.get(file))];
+	return files.map((file) => ({ file, late: Number(isHelper(file)) })).sort((a, b) => a.late - b.late).map(({ file }) => file);
 }

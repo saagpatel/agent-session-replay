@@ -24,7 +24,7 @@
 import { literalExecCalls } from "../diff/normalize.ts";
 import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
-import { byTime, modeChanges } from "./times.ts";
+import { ownTime } from "./times.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import {
 	ATTR,
@@ -33,6 +33,7 @@ import {
 	type Run,
 	type Step,
 	type Trace,
+	type TurnEvent,
 } from "../types.ts";
 
 const PLUMBLINE_VERSION = "0.1.0";
@@ -236,8 +237,32 @@ function toolStep(
 	};
 }
 
-/** Context that Codex adds as a user message. A reply to a question it asked is the person's own. */
-const INJECTED = /^\s*(?:# AGENTS\.md|<(?!send_user_message_question_reply)[a-z]+_[a-z_]+[\s>])/i;
+/** Context that Codex adds as a user message when a turn opens. Known markers only: a person can type tags too. */
+const CONTEXT = /^\s*(?:# AGENTS\.md instructions|<(?:environment_context|user_instructions|turn_aborted)>)/;
+/** News that reaches the model as a user message but that nobody typed. */
+const NOTICE = /^\s*<(?:subagent_notification|user_shell_command|external_codex_apps_\w+)[\s>]/;
+
+/** What a line is to the conversation. A `task_started` that names a parent turn, an automation or an app tool was not
+ * started by a person, so it is an input. Any other is a "start" (see `readThreads` for the prompt it belongs to). */
+function turnKind(etype: string | undefined, p: Json, typedEvents: boolean): Exclude<TurnEvent["kind"], "mode"> | undefined {
+	const ptype = str(p["type"]) ?? "";
+	if (etype === "event_msg") {
+		if (ptype === "user_message") return "prompt";
+		if (ptype === "task_complete" || ptype === "turn_aborted") return "end";
+		if (ptype !== "task_started") return undefined;
+		const cause = asObj(p["turn_attribution"]);
+		return str(cause["parent_turn_id"]) || /^(?:automation|app_tool)/.test(str(cause["turn_trigger"]) ?? "") ? "input" : "start";
+	}
+	if (etype !== "response_item") return undefined;
+	if (ptype.endsWith("_call")) return "output";
+	if (ptype.endsWith("_output") || ptype === "agent_message") return "input";
+	if (ptype !== "message") return undefined;
+	if (p["role"] !== "user") return p["role"] === "assistant" ? "output" : undefined;
+	const text = messageText(p) ?? "";
+	if (NOTICE.test(text)) return "input";
+	// Older files record what a person typed as a user_message event; then the plain message proves nothing.
+	return typedEvents || CONTEXT.test(text) ? "context" : "prompt";
+}
 
 /** function_call arguments arrive as a JSON string; parse defensively. */
 function parseArgs(raw: unknown): unknown {
@@ -293,19 +318,22 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	let prevModel: string | undefined;
 	let modeSeq = 0;
 	const turns: NonNullable<Trace["turn_events"]> = [];
-	const permissionMarks: Array<{ at: string; mode: string | null }> = [];
-	let first = Infinity, last = -Infinity;
+	let untimedLines = 0;
+	const typedEvents = events.some((ev) => ev["type"] === "event_msg" && asObj(ev["payload"])["type"] === "user_message");
+	// The file gives a response no id. One is over after a call, a second message or a usage record.
+	let response = 0, spoke = false;
+	const nextResponse = () => { response++; spoke = false; };
 
 	const mergeOutput = (
 		callId: string,
 		rawOutput: unknown,
-		when: string,
+		when: string | undefined,
 		status?: unknown,
 	): void => {
 		const step = toolSteps.get(callId);
 		if (!step) return;
 		const output = outputText(rawOutput);
-		step.ended_at = when;
+		step.ended_at = when ?? step.ended_at ?? null;
 		if (status === "incomplete" || status === "failed") step.status = "error";
 		// A legacy string output carries its exit code in the header; current
 		// exec cells (a list of parts) carry one JSON chunk per inner command.
@@ -369,13 +397,13 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		else if (hasTestPasses(output)) step.attributes[ATTR.TEST_PASSES] = true;
 	};
 
-	events.forEach((ev, idx) => {
-		const ts = str(ev["timestamp"]) ?? lastTs;
-		if (str(ev["timestamp"])) lastTs = ev["timestamp"] as string;
+	const readEvent = (ev: Json, idx: number): void => {
+		const when = ownTime(ev);
+		const ts = when ?? lastTs;
+		lastTs = ts;
 		// The run runs from the earliest to the latest time the file can be read at, wherever those lines sit.
-		const own = Date.parse(str(ev["timestamp"]) ?? "");
-		if (own < first) { first = own; started = ts; }
-		if (own > last) { last = own; ended = ts; }
+		if (when && !(Date.parse(when) >= Date.parse(started ?? ""))) started = when;
+		if (when && !(Date.parse(when) <= Date.parse(ended ?? ""))) ended = when;
 
 		const etype = str(ev["type"]);
 		const p = asObj(ev["payload"]);
@@ -390,7 +418,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		}
 
 		if (etype === "turn_context") {
-			permissionMarks.push({ at: ts, mode: str(p["approval_policy"]) ?? null });
+			turns.push({ at: ts, kind: "mode", mode: str(p["approval_policy"]) ?? null });
 			const m = str(p["model"]);
 			model ??= m;
 			if (m) currentModel = m;
@@ -457,8 +485,6 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 					if (text) outSummary = text;
 				} else if (role === "user") {
 					planText ??= text;
-					// Newer files hold what a person typed only here, beside context that opens with a tag or a heading of its own.
-					turns.push({ at: ts, kind: INJECTED.test(text ?? "") ? "input" : "prompt" });
 				}
 			} else if (ptype === "reasoning") {
 				pendingReasoning = true;
@@ -474,7 +500,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 				steps.push(step);
 				toolSteps.set(callId, step);
 			} else if (ptype === "function_call_output") {
-				mergeOutput(str(p["call_id"]) ?? "", p["output"], ts);
+				mergeOutput(str(p["call_id"]) ?? "", p["output"], when);
 			} else if (ptype === "local_shell_call") {
 				// Current Codex rollouts use a nested action and persist the output
 				// with the item's `id` (the call_id is optional in older records).
@@ -495,7 +521,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 				mergeOutput(
 					str(p["call_id"]) ?? str(p["id"]) ?? "",
 					p["output"],
-					ts,
+					when,
 					p["status"],
 				);
 			} else if (ptype === "custom_tool_call") {
@@ -512,7 +538,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 				steps.push(step);
 				toolSteps.set(callId, step);
 			} else if (ptype === "custom_tool_call_output") {
-				mergeOutput(str(p["call_id"]) ?? "", p["output"], ts);
+				mergeOutput(str(p["call_id"]) ?? "", p["output"], when);
 			} else if (ptype === "web_search_call") {
 				const action = asObj(p["action"]);
 				const step = toolStep(
@@ -531,8 +557,6 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		}
 
 		if (etype === "event_msg") {
-			// Older files hold the person's message here as well. Two at one moment are one prompt.
-			if (ptype === "user_message") turns.push({ at: ts, kind: "prompt" });
             if (!ptype || ptype === "item_completed") unsupportedRecords++;
 			if (ptype === "token_count") {
 				const usage = asObj(asObj(p["info"])["total_token_usage"]);
@@ -556,22 +580,31 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 			} else if (ptype === "context_compacted") {
 				steps.push(compactionStep(`compact${idx}`, ts));
 			} else if (ptype === "task_started") {
-				turns.push({ at: ts, kind: "input" });
 				// A new turn reopens the run: an earlier turn's completion or abort
 				// no longer describes it.
 				outStatus = undefined;
 				outSummary = undefined;
 			} else if (ptype === "task_complete") {
-				turns.push({ at: ts, kind: "end" });
 				outStatus = "completed";
 				const last = str(p["last_agent_message"]);
 				if (last) outSummary = last;
 			} else if (ptype === "turn_aborted") {
-				turns.push({ at: ts, kind: "end" });
 				outStatus = "aborted";
 				outSummary = undefined;
 			}
 		}
+	};
+	events.forEach((ev, idx) => {
+		const firstStep = steps.length;
+		readEvent(ev, idx);
+		const at = ownTime(ev), p = asObj(ev["payload"]), ptype = str(p["type"]);
+		const kind = turnKind(str(ev["type"]), p, typedEvents), speaks = kind === "output" && ptype === "message";
+		if (!at) for (const step of steps.slice(firstStep)) step.attributes[ATTR.CLAUDE_TIMESTAMP_INFERRED] = true;
+		if (speaks && spoke) nextResponse();
+		if (kind && !at) untimedLines++;
+		else if (kind && at) turns.push({ at, kind, ...(kind === "output" ? { response: `r${response}`, step: steps[firstStep]?.step_id } : {}) });
+		if (speaks) spoke = true;
+		else if ((kind === "output" && ptype !== "web_search_call") || ev["type"] === "token_usage_record" || ptype === "token_count") nextResponse();
 	});
 
 	const run: Run = {
@@ -603,8 +636,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	);
 	return { plumbline_version: PLUMBLINE_VERSION, run, steps,
 		...(unsupportedRecords ? { unsupported_records: unsupportedRecords } : {}),
-		...(turns.length ? { turn_events: turns.sort((a, b) => byTime(a.at, b.at)) } : {}),
-		...(permissionMarks.length ? { permission_marks: modeChanges(permissionMarks) } : {}),
+		...(turns.length ? { turn_events: turns } : {}),
+		...(untimedLines ? { untimed_lines: untimedLines } : {}),
 	};
 }
 

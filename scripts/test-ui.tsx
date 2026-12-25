@@ -372,7 +372,6 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	assert.match(rule, /flex-shrink:\s*0/);
 }
 
-
 // ---- Time strip -------------------------------------------------------------
 
 {
@@ -400,7 +399,7 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	const messyStrip = buildTimeStrip(parseTranscript(messy).trace);
 	const messyHtml = renderToStaticMarkup(<TimeStripView strip={messyStrip} />);
 	assert.ok(messyStrip.notes.length > 0, "the command line still gets the details");
-	assert.match(messyHtml, /2 steps without a time of their own are left out\./);
+	assert.match(messyHtml, /1 line without a time of its own is left out\./);
 	assert.doesNotMatch(messyHtml, /[0-9a-f]{8}-[0-9a-f]{4}|top level|Examples/);
 	// The legend and the screen reader text round alike; a block of zero keeps a row that says so.
 	const legend = [...html.matchAll(/time-strip__pct">([^<]*)</g)].map((m) => m[1]);
