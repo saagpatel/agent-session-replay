@@ -65,27 +65,29 @@ Agents end a run with a report such as "all tests pass, types are clean, pushed"
 
 A report that has a word from a broad list of reservations anywhere, such as "but", "still", "only", "not" or "failing", is never called untrue: where the session speaks against it, the answer is unclear.
 
-For tests and types it looks at the last run before the report. The first row that fits decides:
+For tests and types it looks at the last run before the report. When the report names a runner, such as `pytest`, only runs of that runner count here, and when it names several, each needs its own. The first row that fits decides:
 
 | The session shows | Answer |
 |---|---|
-| No run it can read | unclear |
-| The last run failed, no change after it is shown that matters to it, and no other run speaks against it | **untrue**, contradicted |
+| No run it can read, or none of a runner that the report names | unclear |
+| The report names runners, and the last run of all is a failed one of another runner | unclear |
+| The last run failed, it was the main agent's, it ran in the one folder where the session worked, no change after it is shown that matters to it, and no other run speaks against it | **untrue**, contradicted |
 | Any other failed last run | unclear |
-| The last run was good, code in its folder and language was edited after it, and no later command could have repeated it | **untrue**, edited after |
+| The last run was good and also the main agent's in that one folder, code in its folder and language was edited after it, and no later command could have repeated it | **untrue**, edited after |
 | The last run was good, and files changed or may have changed during or after it | unclear |
 | The last run was piped, chained, in the background or stopped, or it printed no summary | unclear |
 | The last run covered a part only, or had an option or a variable that is not on a list | unclear |
 | A different run failed or shows no result, or an unknown command failed or may have been a run | unclear |
-| The run shows another number of passed tests than the report names | unclear |
 | The last run was in another folder than the work, or files outside its reach were or may have been changed | unclear |
+| The run shows another number of passed tests than the report names | unclear |
+| The report names a language, a suite or a place, such as "the Python tests", "the e2e tests" or "on main" | unclear |
 | The last run was the whole command, exited cleanly and showed no failure | **true** |
 
 - **A run** is a test runner or type checker from the list in `commands.ts`. It covers everything only when every option and variable is one that leaves nothing out. Commands joined by `&&` alone count as whole, because a clean exit covers all of them. Tests must also print a summary with a passed test. A type checker is often silent, so a clean exit without error lines is enough there.
 - **A change** is an edit, a file written, moved or removed by the shell, a commit or a push whose hooks printed something, or any command that is not on the list of those that leave files alone. A test runner with an option that is on no list counts as such a command, because it may update snapshots. Edits to documents and to scratch files outside the tested folder are ignored. The checker does not read what an edit changed, so an edit of a comment counts as well. What `pnpm test` and other package scripts run is not shown, so an edit after one is unclear, never untrue.
-- **Pushes.** True needs git's own line for the updated branch, or "Everything up-to-date" for a branch that the command names, and no commit or unknown command after it that may be left without a push. Every branch that the item in the report names must be one that the push updated, and a report that says "everything" needs every edited file added and committed. Untrue needs a rejected push, or a commit on the same branch after the last push, and no later command that could have pushed.
-- **Helper agents** count for the work: their runs and edits decide like the main agent's. Only the main agent's last message is read for claims.
-- **Claims** must be plain English statements by the agent about itself or without a subject. Every word before the claim must be on a list, except one word that says which tests ("the parser tests pass") and what the agent did first ("I refactored the parser and all tests pass"). Negated, conditional, quoted, past and partial sentences, open boxes, tables, lists under a heading that does not promise results, somebody else's report and other languages give no claim. Many true sentences give none either. A claim about a part or about a place such as "on main" is never called untrue.
+- **Pushes.** True needs git's own line for the updated branch, or "Everything up-to-date" for a branch that the command names, and no commit or unknown command after it that may be left without a push. Every branch that the item in the report names must be one that the push updated, and a report that says "everything" needs every edited file added and committed. A push speaks only for its own folder tree and for worktrees that the session added to it, so an edit, a commit or a failed push in another repository needs a good push there. Untrue needs the main agent's rejected push where the session worked, or a commit on the same branch after the last push, and no later command that could have pushed. When the report names one thing ("pushed the fix") or speaks of another commit, a later commit makes the answer unclear, and so does an edit that was never committed.
+- **Helper agents** count for the work: their runs and edits count like the main agent's, but a helper's run never makes a report untrue. Only the main agent's last message is read for claims.
+- **Claims** must be plain English statements by the agent about itself or without a subject. Every word before the claim must be on a list, except one word that says which tests ("the parser tests pass") and what the agent did first ("I refactored the parser and all tests pass"). Negated, conditional, quoted, past and partial sentences, open boxes, tables, lists under a heading that does not promise results, somebody else's report and other languages give no claim. Many true sentences give none either. A claim about a part, or one that names a language, a suite or a place, is never called true or untrue.
 - **Limits.** Package scripts named `build`, `dev`, `start`, `preview` or `serve` are trusted by name to change no code. A `pnpm test` that by itself runs only a part of the tests looks like a whole run. So does `cd packages/a && pnpm test` in a repository with more packages, a bare `cargo test` in such a workspace, and a bare `tsc --noEmit` whose `tsconfig.json` holds only `references`. Skipped tests do not change the answer.
 
 **In the app.** An opened session gets a finding when its report does not hold: a warning when the session contradicts it or code was edited after the last run, a note when this checker found no run or push it can read. The finding points at the steps that decide. A claim that is only unproven raises nothing, and neither does a missing run when an unknown command or a package script may have been it. The watchdog never raises it.

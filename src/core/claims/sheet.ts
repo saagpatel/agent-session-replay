@@ -2,7 +2,7 @@ import type { ClaimResult, ReasonCode } from "./types.ts";
 
 /** Unclear results fall in two groups: a good result is on screen but does not settle the claim, or none is. */
 export const GROUPS = ["true", "untrue", "unclear, good result shown", "unclear"] as const;
-const SHOWN = new Set<ReasonCode>(["printed", "changed", "other-failed", "unknown-run", "count", "part", "elsewhere"]);
+const SHOWN = new Set<ReasonCode>(["printed", "changed", "other-failed", "unknown-run", "count", "named", "part", "elsewhere"]);
 export const groupOf = (r: ClaimResult): (typeof GROUPS)[number] => (SHOWN.has(r.reason) ? "unclear, good result shown" : r.mark);
 
 /** One result on the hand check sheet, already cleaned. */
