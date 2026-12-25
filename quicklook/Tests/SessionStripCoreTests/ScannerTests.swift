@@ -68,6 +68,41 @@ final class ScannerTests: XCTestCase {
         XCTAssertEqual(try SessionStrip.scan(fileAt: url).lastMessage, "Main answer")
     }
 
+    func testAHelpersOwnFileShowsItsLastMessage() throws {
+        let task = "{\"type\":\"user\",\"isSidechain\":true,\"agentId\":\"h1\",\"sessionId\":\"s1\",\"message\":{\"role\":\"user\",\"content\":\"Look around\"}}"
+        let first = Synth.assistantCalls(["h"], at: 1, text: "Looking", sidechain: true)
+        let last = Synth.assistantCalls([], at: 2, text: "Found it", sidechain: true)
+        let scan = try SessionStrip.scan(fileAt: Synth.write([task, first, last]))
+        XCTAssertEqual(scan.lastMessage, "Found it")
+        XCTAssertFalse(scan.lastMessageIsAPIError)
+        XCTAssertEqual(SessionSummary(scan: scan).lastMessage, "Found it")
+        let error = last.replacingOccurrences(of: "\"sessionId\"", with: "\"isApiErrorMessage\":true,\"sessionId\"")
+        XCTAssertTrue(try SessionStrip.scan(fileAt: Synth.write([task, first, error])).lastMessageIsAPIError)
+    }
+
+    func testHelperTextIsNotShownWhenTheMainThreadWroteNone() throws {
+        let main = Synth.assistantCalls(["m"], at: 1)
+        let helper = Synth.assistantCalls([], at: 2, text: "Helper chatter", sidechain: true)
+        for lines in [[main, helper], [helper, main]] {
+            XCTAssertNil(try SessionStrip.scan(fileAt: Synth.write(lines)).lastMessage)
+        }
+    }
+
+    func testHelperTextIsNotShownWhenALineWasTooLongToRead() throws {
+        let words = String(repeating: "m", count: 500)
+        let main = Synth.assistantCalls([], at: 1, text: words)
+        let helper = Synth.assistantCalls([], at: 2, text: "Helper chatter", sidechain: true)
+        for lines in [[main, helper], [helper, main]] {
+            for tooLong in [true, false] {
+                let scanner = SessionScanner(maxLine: main.utf8.count - (tooLong ? 1 : 0))
+                Data(lines.joined(separator: "\n").utf8).withUnsafeBytes { scanner.consume($0) }
+                let scan = scanner.finish()
+                XCTAssertEqual(scan.skippedOversizedLines, tooLong ? 1 : 0)
+                XCTAssertEqual(scan.lastMessage, tooLong ? nil : words)
+            }
+        }
+    }
+
     func testEscapesInLastMessage() throws {
         let url = try Synth.write([Synth.assistantCalls([], at: 1, text: "Line one\nsay \"hi\" \u{1F600} \\ done")])
         XCTAssertEqual(try SessionStrip.scan(fileAt: url).lastMessage, "Line one\nsay \"hi\" \u{1F600} \\ done")
