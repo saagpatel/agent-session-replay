@@ -31,7 +31,9 @@ const WORDS = new Set(`a an the all both every each of and or & + = with plus al
 /** Of these, what makes "the … tests" a part of the tests. */
 const NARROW = /\b(?:new|unit|integration|e2e|end-to-end|regression|smoke|golden|existing|its|these|this|my|both|python|rust|javascript|node|release|production|file|files|fix|fixes)\b/i;
 /** Languages, suites, tools and places. Next to a claim, one of them makes it a claim about that one. */
-const NAMED = /\b(?:python|rust|java|javascript|typescript|js|ts|go|golang|swift|ruby|unit|integration|e2e|end-to-end|regression|smoke|golden|ui|api|cli|backend|frontend|main|master|develop|dev|trunk|branch(?:es)?|checkout|worktree|live|release|production|staging|remote|origin|upstream|github|head|base|tree|public|private|repo(?:sitory)?|modules?|packages?|cargo|npm|pnpm|yarn|node|fast|slow|windows|linux|macos|ios|android)\b/i;
+const LANGUAGES = /\b(?:python|rust|java|javascript|typescript|js|ts|go|golang|swift|ruby)\b/i;
+const SUITES = /\b(?:unit|integration|e2e|end-to-end|regression|smoke|golden|ui|api|cli|backend|frontend)\b/i;
+const PLACES = /\b(?:main|master|develop|dev|trunk|branch(?:es)?|checkout|worktree|live|release|production|staging|remote|origin|upstream|github|head|base|tree|public|private|repo(?:sitory)?|modules?|packages?|cargo|npm|pnpm|yarn|node|fast|slow|windows|linux|macos|ios|android)\b/i;
 /** A path, a file or a commit. */
 const PATHLIKE = [/[a-z]\S*\/|\/\S*[a-z]|\w_\w|\w\.[a-z]/i, /^\W*[0-9a-f]{7,40}\W*$/];
 /** Runners that a report names in plain words. */
@@ -50,8 +52,8 @@ function runnersIn(kind: ClaimKind, command: string): string[] | null {
 function aboutOf(kind: ClaimKind, item: string, near: string): string[] {
 	const code = /\u2060[^ ]+/g, codes = (text: string) => [...text.matchAll(code)].map((m) => runnersIn(kind, m[0].slice(1).replace(/\u00a0/g, " ").replace(/[),.:;]+$/, "")));
 	const plain = [...item.replace(code, " ").matchAll(RUNNER)].flatMap((m) => runnersIn(kind, m[0].toLowerCase()) ?? (kind === "tests" ? "?" : []));
-	const rest = near.replace(code, " ").replace(RUNNER, " ");
-	return [...new Set([...codes(item).flatMap((c) => c ?? []), ...plain, ...(codes(near).includes(null) || NAMED.test(rest) ? ["?"] : [])])];
+	const bare = (text: string) => text.replace(code, " ").replace(RUNNER, " ");
+	return [...new Set([...codes(item).flatMap((c) => c ?? []), ...plain, ...(codes(near).includes(null) || oneOf([LANGUAGES, SUITES, PLACES], bare(near)) || oneOf(kind === "tests" ? [LANGUAGES, SUITES] : [LANGUAGES], bare(item)) ? ["?"] : [])])];
 }
 /** Between "tests" and the result, and right after the result, only these keep the claim about everything. */
 const BETWEEN = /^(?:[\s,:()=\d./→]|\b(?:are|is|all|now|still|also|again|both|and|run|runs|suite|tests|collected|count|total|exit|code|status|result|remain)\b|—)*$/i;
@@ -193,7 +195,7 @@ function read(kind: ClaimKind, clause: string, beside: boolean, item: string, he
 		const counts = kind === "tests" ? countsIn(clause) : [];
 		// Up to the next statement of the agent, every word after the claim must be known as well.
 		const next = after.split(/\b(?=(?:I|we|pushed|committed|merged)\b)/i)[0]!;
-		const named = beside || odd || placed || flags || PLACED.test(before) || !endsPlainly(after) || (kind === "tests" && NARROW.test(phrase.replace(/\u2060[^ ]*/g, " "))) || NAMED.test(head)
+		const named = beside || odd || placed || flags || PLACED.test(before) || !endsPlainly(after) || (kind === "tests" && NARROW.test(phrase.replace(/\u2060[^ ]*/g, " "))) || PLACES.test(head)
 			|| words.some((w) => !w.startsWith("\u2060") && oneOf(PATHLIKE, w)) || !next.split(" ").every(isKnown);
 		const about = aboutOf(kind, `${head} ${item}`, before + m[0] + next);
 		if (named && !about.includes("?")) about.push("?");
@@ -212,7 +214,7 @@ export function findClaims(report: string): Claim[] {
 		for (const sentence of line.replace(/^[^\p{L}\p{N}\u2060]+/u, "").split(/(?<=[.!?]) (?=[A-Z0-9\u2060])/)) {
 			if (sentence.length > 2_000 || FOREIGN.test(sentence) || ACCENTED.test(sentence)) continue;
 			// "All tests pass — on main": a place in the clause next to it counts as well.
-			const parts = sentence.split(APART), beside = (at: number) => [at - 1, at + 1].some((i) => PLACED.exec(parts[i]?.trim() ?? "")?.index === 0);
+			const parts = sentence.split(APART), beside = (at: number) => [parts[at - 1] ?? "", parts[at + 1] ?? ""].some((p) => PLACED.exec(p.trim())?.index === 0 || (PLACES.test(p) && !/push|commit|merge/i.test(p)));
 			for (const [at, said] of parts.map((c) => c.trim()).entries()) {
 				// Skipped tests beside passed ones: a claim, but not one about everything.
 				const all = SAME(said.replace(DID_FIRST, "")), clause = all.replace(/(?<=\b\d+ (?:tests? )?passed), \d+ skipped\b/i, ""), skipped = clause !== all;
