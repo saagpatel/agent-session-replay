@@ -171,7 +171,7 @@ The default branch is the one the clone last saw on `origin`, along its first pa
 | Later edits of the session took nearly all of its lines out of the same file, no copy that the session put in is left, and none was put elsewhere or only reworked | **undone** |
 | A version has fewer than half of its lines | unknown, with the share |
 | Something new in a version looks like one of its lines reworked, where quote signs, commas and semicolons do not count, or the search got too long to tell | unknown |
-| A version of the file cannot be read: it is missing in this clone, not UTF-8 text, a link, a Git LFS pointer, under a `filter` attribute, or git knows the path only in another case or accent form | unknown |
+| A version of the file cannot be read: it is missing in this clone, not UTF-8 text, a link, a Git LFS pointer, under a `filter` attribute today or just before the first edit, or git knows the path only in another case or accent form | unknown |
 | The edit only removed lines, and the whole file is gone or the session itself had added one of those lines | unknown |
 | The project was only guessed from the start of a removed worktree's name | unknown |
 | Every version can be read, and none has any of its lines | **absent** |
