@@ -96,12 +96,14 @@ function read(kind: ClaimKind, clause: string, open: boolean): Omit<Claim, "sent
 		// "It pushed" and "pushed by …" are about somebody or something else.
 		if (/\bby (?!me\b|hand\b)/i.test(after) || (kind === "pushed" && /\b(?:it|this|these) (?:also |then |just )?$/i.test(before))) return undefined;
 		if (kind === "pushed") return words.every(isKnown) ? { kind, whole: /\b(?:everything|all)\s+(?:\w+\s+){0,2}$/i.test(before) || /^\s+(?:everything|all)\b/i.test(after), branch: branchOf(after) } : undefined;
+		const phrase = before.split(/[,:;()+]|\band\b/).at(-1)!;
+		// "ruff check src tests passes" speaks of a linter and names a folder.
+		if (kind === "tests" && /\b(?:ruff|lint\w*|eslint|biome|clippy|prettier|format\w*|checks?|mypy|pyright|tsc|builds?)\b/i.test(phrase)) return undefined;
 		// One unknown word may say which tests: "the parser tests pass".
 		const odd = kind === "tests" && words.length > 0 && !isKnown(words.at(-1)!) && /^[A-Za-z][\w-]*$/.test(words.at(-1)!);
 		if (!(odd ? words.slice(0, -1) : words).every(isKnown)) return undefined;
 		const between = (m.groups?.["between"] ?? "").replace(/\([^()]*\)/g, " ").replace(/\u2060\S*| --?\w[\w=-]*/g, ""), placed = PLACE.test(between);
 		if (!placed && !BETWEEN.test(between)) return undefined;
-		const phrase = before.split(/[,:;()+]|\band\b/).at(-1)!;
 		return { kind, whole: !open && !odd && !placed && AFTER.test(after) && !(kind === "tests" ? NARROW.test(phrase) : /\bnew\b/i.test(clause)) };
 	}
 	return undefined;

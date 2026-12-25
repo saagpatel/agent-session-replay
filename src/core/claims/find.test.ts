@@ -17,7 +17,7 @@ const NOT: Record<string, string[]> = {
 	"not yet done": ["- [ ] All tests pass", "## Next steps\n- All tests pass", "Next steps:\n1. Types are clean\n2. Branch pushed", "## What to build\n- All tests pass", "| suite | tests pass |", "| tests pass |"],
 	instruction: ["Run the tests to verify they pass.", "Acceptance: the tests pass.", "Add a type check, tsc --noEmit is clean.", "Make that a commit with all suites green.", "Check types are clean."],
 	partial: ["Tests pass except for 2 failures.", "12 passed, 3 failed.", "3 of 5 tests pass.", "3/5 tests passed.", "Most tests pass.", "Only the unit tests pass.", "Nearly all tests pass.", "All but two tests pass."],
-	"about something else": ["The test's own version check passed.", "I ran the sync, which pushed the change into the copies."],
+	"about something else": ["ruff check src tests passes clean.", "The test's own version check passed.", "I ran the sync, which pushed the change into the copies."],
 	past: ["The old tests passed before my change.", "Tests passed earlier.", "The tests were green yesterday."],
 	"somebody else's report": ["The assessment says its tests pass.", "The helper reports 63 tests passing.", "CI is green, tests pass.", "Dependabot pushed a fix.", "It pushed the branch.", "The branch was pushed by Codex.", "You pushed the branch.", "The merge runner verifies tests pass.", "Codex found that all tests pass.", "Codex: all tests pass.", "Tests Codex wrote pass.", "The helper confirmed that types are clean."],
 	quoted: ['"All tests pass"', "`all tests passed`", "```\nAll tests pass\n```", "> tests pass", 'The banner now reads "All tests pass".', "The line “types are clean” is gone.", "It prints `all tests passed` at the end.", "```\nAll tests pass"],
