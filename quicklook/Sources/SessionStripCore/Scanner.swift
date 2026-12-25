@@ -25,7 +25,8 @@ public struct SessionScan: Sendable {
     public var repeatedIDCount = 0
     public var firstTime: Date?
     public var lastTime: Date?
-    /// The last text the agent wrote, or the error that stood in for it.
+    /// The last text the agent wrote, or the error that stood in for it. A helper's text
+    /// counts only in the helper's own file, where every message is marked as a sidechain.
     public var lastMessage: String?
     public var lastMessageIsAPIError = false
     public var headLines: [String] = []
@@ -58,6 +59,8 @@ public final class SessionScanner {
     private var callIDs: [String] = []
     private var resultErrors: [String: Bool] = [:]
     private var sawClaude = false
+    private var sawMainThread = false
+    private var helperMessage: (text: String, isAPIError: Bool)?
     private var sawCodex = false
     private var sawAnyObject = false
     private var minTime = Double.infinity
@@ -122,6 +125,10 @@ public final class SessionScanner {
             }
         }
         scan.calls = states
+        if !sawMainThread, let helperMessage {
+            scan.lastMessage = helperMessage.text
+            scan.lastMessageIsAPIError = helperMessage.isAPIError
+        }
         if minTime.isFinite { scan.firstTime = Date(timeIntervalSince1970: minTime) }
         if maxTime.isFinite { scan.lastTime = Date(timeIntervalSince1970: maxTime) }
         if scan.lineCount == 0 {
@@ -163,7 +170,10 @@ public final class SessionScanner {
         sawAnyObject = true
         let type = parser.lineType.map { string(p, $0) }
         if let type {
-            if (type == "user" || type == "assistant") && (parser.hasMessage || parser.hasSessionID) { sawClaude = true }
+            if (type == "user" || type == "assistant") && (parser.hasMessage || parser.hasSessionID) {
+                sawClaude = true
+                if !parser.isSidechain { sawMainThread = true }
+            }
             if parser.hasPayload && (type == "session_meta" || type == "response_item" || type == "event_msg" || type == "turn_context") {
                 sawCodex = true
             }
@@ -177,11 +187,15 @@ public final class SessionScanner {
             if t < minTime { minTime = t }
             if t > maxTime { maxTime = t }
         }
-        if type == "assistant", !parser.isSidechain, let text = parser.lastText {
+        if type == "assistant", let text = parser.lastText {
             let decoded = decodeJSONFragment(p, text, maxSource: 2400)
             if !decoded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                scan.lastMessage = decoded
-                scan.lastMessageIsAPIError = parser.isAPIError
+                if parser.isSidechain {
+                    helperMessage = (decoded, parser.isAPIError)
+                } else {
+                    scan.lastMessage = decoded
+                    scan.lastMessageIsAPIError = parser.isAPIError
+                }
             }
         }
     }
