@@ -7,7 +7,9 @@
 
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+	closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync,
+} from "node:fs";
 import { dirname, resolve } from "node:path";
 
 export type Heartbeat = {
@@ -35,24 +37,35 @@ export function readBootId(platform: string = process.platform): string {
 	return id;
 }
 
-/** Only an earlier heartbeat, or a file a power cut left empty, may be replaced. */
+/**
+ * Only an earlier heartbeat, or a file a power cut left empty, may be replaced.
+ * Opened without following a link or waiting for a pipe, so a strange entry at
+ * this path can neither be destroyed nor hold up the watch loop.
+ */
 function assertReplaceable(path: string): void {
-	let text: string;
+	let file: number;
 	try {
-		text = readFileSync(path, "utf8");
+		file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
 		throw error;
 	}
-	if (text.trim() === "") return;
-	let found: unknown;
 	try {
-		found = JSON.parse(text);
-	} catch {
-		found = undefined;
+		const found = fstatSync(file);
+		if (found.isFile() && (found.size === 0 || (found.size < 1024 && isHeartbeat(readFileSync(file, "utf8"))))) return;
+	} finally {
+		closeSync(file);
 	}
-	const keys = typeof found === "object" && found !== null ? Object.keys(found).sort().join() : "";
-	if (keys !== "boot_id,observed_at,pid") throw new Error(`${path} holds something else and was left alone`);
+	throw new Error(`${path} holds something else and was left alone`);
+}
+
+function isHeartbeat(text: string): boolean {
+	try {
+		const found: unknown = JSON.parse(text);
+		return typeof found === "object" && found !== null && Object.keys(found).sort().join() === "boot_id,observed_at,pid";
+	} catch {
+		return false;
+	}
 }
 
 /** Readers see the old file or the new one, never half of one. */

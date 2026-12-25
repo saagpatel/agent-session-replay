@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
-	existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+	existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync,
+	truncateSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -112,6 +113,35 @@ test("a file that is not a heartbeat is never replaced", () => {
 		writeFileSync(path, "");
 		heartbeatWriter(path, assert.fail, () => BOOT, 7)(new Date());
 		assert.equal(JSON.parse(readFileSync(path, "utf8")).pid, 7);
+	} finally {
+		clean();
+	}
+});
+
+test("a link, a pipe or a huge file at the path is left alone without waiting", { timeout: 5_000 }, () => {
+	const { root, clean } = folder();
+	try {
+		const path = join(root, "state.json.heartbeat");
+		const beside = join(root, "beside");
+		const strange: Record<string, () => void> = {
+			"dangling link": () => symlinkSync(join(root, "nowhere"), path),
+			"link to an empty file": () => { writeFileSync(beside, ""); symlinkSync(beside, path); },
+			"link to a device": () => symlinkSync("/dev/null", path),
+			pipe: () => { execFileSync("mkfifo", [path]); },
+			"huge file": () => { writeFileSync(path, ""); truncateSync(path, 2 ** 30); },
+			"blank lines": () => writeFileSync(path, "\n \n"),
+		};
+		for (const [name, make] of Object.entries(strange)) {
+			make();
+			const before = lstatSync(path);
+			const warnings: string[] = [];
+			heartbeatWriter(path, (line) => warnings.push(line), () => BOOT, 7)(new Date());
+			assert.equal(warnings.length, 1, name);
+			assert.deepEqual([lstatSync(path).ino, lstatSync(path).size], [before.ino, before.size], name);
+			rmSync(path);
+			rmSync(beside, { force: true });
+			assert.deepEqual(readdirSync(root), [], `${name}: nothing stays behind`);
+		}
 	} finally {
 		clean();
 	}
