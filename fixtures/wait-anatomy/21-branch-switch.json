@@ -1,0 +1,64 @@
+{
+  "format": "traceglass-wait/0.1",
+  "origin": "synthetic",
+  "trace_id": "wa-21-branch-switch",
+  "window_ns": [
+    0,
+    10000000
+  ],
+  "spans": [
+    {
+      "id": "left",
+      "parent_id": null,
+      "name": "left",
+      "category": "nested_call",
+      "start_ns": 0,
+      "end_ns": 6000000
+    },
+    {
+      "id": "right",
+      "parent_id": null,
+      "name": "right",
+      "category": "nested_call",
+      "start_ns": 4000000,
+      "end_ns": 10000000
+    },
+    {
+      "id": "right-child",
+      "parent_id": "right",
+      "name": "right-child",
+      "category": "tool_wait",
+      "start_ns": 4000000,
+      "end_ns": 10000000
+    }
+  ],
+  "declared_gaps": [],
+  "description": "Critical path switches top-level branches.",
+  "expected": {
+    "critical_path": [
+      {
+        "span_id": "left",
+        "bucket": "waiting_nested",
+        "start_ns": 0,
+        "end_ns": 4000000
+      },
+      {
+        "span_id": "right-child",
+        "bucket": "waiting_tool",
+        "start_ns": 4000000,
+        "end_ns": 10000000
+      }
+    ],
+    "totals_ns": {
+      "useful_execution": 0,
+      "waiting_tool": 6000000,
+      "waiting_queue": 0,
+      "waiting_nested": 4000000,
+      "unattributed": 0
+    },
+    "path_span_ids": [
+      "left",
+      "right-child"
+    ]
+  }
+}

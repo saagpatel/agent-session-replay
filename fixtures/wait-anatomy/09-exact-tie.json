@@ -1,0 +1,49 @@
+{
+  "format": "traceglass-wait/0.1",
+  "origin": "synthetic",
+  "trace_id": "wa-09-exact-tie",
+  "window_ns": [
+    0,
+    10000000
+  ],
+  "spans": [
+    {
+      "id": "z",
+      "parent_id": null,
+      "name": "z",
+      "category": "tool_wait",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "a",
+      "parent_id": null,
+      "name": "a",
+      "category": "tool_wait",
+      "start_ns": 0,
+      "end_ns": 10000000
+    }
+  ],
+  "declared_gaps": [],
+  "description": "Equal ends and starts choose smallest id.",
+  "expected": {
+    "critical_path": [
+      {
+        "span_id": "a",
+        "bucket": "waiting_tool",
+        "start_ns": 0,
+        "end_ns": 10000000
+      }
+    ],
+    "totals_ns": {
+      "useful_execution": 0,
+      "waiting_tool": 10000000,
+      "waiting_queue": 0,
+      "waiting_nested": 0,
+      "unattributed": 0
+    },
+    "path_span_ids": [
+      "a"
+    ]
+  }
+}

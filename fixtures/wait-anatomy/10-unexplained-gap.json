@@ -1,0 +1,63 @@
+{
+  "format": "traceglass-wait/0.1",
+  "origin": "synthetic",
+  "trace_id": "wa-10-unexplained-gap",
+  "window_ns": [
+    0,
+    10000000
+  ],
+  "spans": [
+    {
+      "id": "a",
+      "parent_id": null,
+      "name": "a",
+      "category": "execution",
+      "start_ns": 0,
+      "end_ns": 4000000
+    },
+    {
+      "id": "b",
+      "parent_id": null,
+      "name": "b",
+      "category": "execution",
+      "start_ns": 6000000,
+      "end_ns": 10000000
+    }
+  ],
+  "declared_gaps": [],
+  "description": "Unexplained hole between top-level spans.",
+  "expected": {
+    "critical_path": [
+      {
+        "span_id": "a",
+        "bucket": "useful_execution",
+        "start_ns": 0,
+        "end_ns": 4000000
+      },
+      {
+        "span_id": null,
+        "bucket": "unattributed",
+        "start_ns": 4000000,
+        "end_ns": 6000000,
+        "reason": "unexplained"
+      },
+      {
+        "span_id": "b",
+        "bucket": "useful_execution",
+        "start_ns": 6000000,
+        "end_ns": 10000000
+      }
+    ],
+    "totals_ns": {
+      "useful_execution": 8000000,
+      "waiting_tool": 0,
+      "waiting_queue": 0,
+      "waiting_nested": 0,
+      "unattributed": 2000000
+    },
+    "path_span_ids": [
+      "a",
+      "b"
+    ]
+  }
+}

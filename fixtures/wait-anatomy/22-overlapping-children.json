@@ -1,0 +1,64 @@
+{
+  "format": "traceglass-wait/0.1",
+  "origin": "synthetic",
+  "trace_id": "wa-22-overlapping-children",
+  "window_ns": [
+    0,
+    10000000
+  ],
+  "spans": [
+    {
+      "id": "call",
+      "parent_id": null,
+      "name": "call",
+      "category": "nested_call",
+      "start_ns": 0,
+      "end_ns": 10000000
+    },
+    {
+      "id": "first",
+      "parent_id": "call",
+      "name": "first",
+      "category": "execution",
+      "start_ns": 0,
+      "end_ns": 7000000
+    },
+    {
+      "id": "second",
+      "parent_id": "call",
+      "name": "second",
+      "category": "tool_wait",
+      "start_ns": 4000000,
+      "end_ns": 10000000
+    }
+  ],
+  "declared_gaps": [],
+  "description": "Overlapping children switch at the later child's start.",
+  "expected": {
+    "critical_path": [
+      {
+        "span_id": "first",
+        "bucket": "useful_execution",
+        "start_ns": 0,
+        "end_ns": 4000000
+      },
+      {
+        "span_id": "second",
+        "bucket": "waiting_tool",
+        "start_ns": 4000000,
+        "end_ns": 10000000
+      }
+    ],
+    "totals_ns": {
+      "useful_execution": 4000000,
+      "waiting_tool": 6000000,
+      "waiting_queue": 0,
+      "waiting_nested": 0,
+      "unattributed": 0
+    },
+    "path_span_ids": [
+      "first",
+      "second"
+    ]
+  }
+}
