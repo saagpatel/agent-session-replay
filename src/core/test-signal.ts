@@ -8,14 +8,15 @@
  *
  * Patterns are anchored to summary lines, so a passing test named
  * "marks 2 failed uploads as retryable" or a log line "1 failed attempt" never
- * reads as a failure.
+ * reads as a failure. Summary lines are short, so the patterns look only that far: an odd line of
+ * a hundred thousand characters must not cost seconds.
  */
 
 const FAIL_PATTERNS: readonly RegExp[] = [
 	/^[ \t]*ℹ fail [1-9]/m, // node --test
 	/^# fail [1-9]/m, // node --test (TAP)
-	/^=+ .*\b[1-9]\d* (?:failed|errors?)\b.*=+[ \t]*$/m, // pytest
-	/^[ \t]*Tests?[ \t]+.*\b[1-9]\d* failed\b/m, // vitest
+	/^=+ .{0,400}\b[1-9]\d{0,9} (?:failed|errors?)\b.{0,400}={1,400}[ \t]*$/m, // pytest
+	/^[ \t]*Tests?[ \t].{0,400}\b[1-9]\d{0,9} failed\b/m, // vitest
 	/^Tests:[ \t]+[1-9]\d* failed/m, // jest
 	/^[ \t]*[1-9]\d* failing[ \t]*$/m, // mocha
 	/^test result: FAILED/m, // cargo
@@ -27,7 +28,7 @@ const FAIL_PATTERNS: readonly RegExp[] = [
 const PASS_PATTERNS: readonly RegExp[] = [
 	/^[ \t]*ℹ fail 0[ \t]*$/m, // node --test
 	/^# fail 0[ \t]*$/m, // node --test (TAP)
-	/^=+ .*\b\d+ passed\b.*=+[ \t]*$/m, // pytest
+	/^=+ .{0,400}\b\d{1,9} passed\b.{0,400}={1,400}[ \t]*$/m, // pytest
 	/^[ \t]*Tests?[ \t]+\d+ passed\b/m, // vitest
 	/^Tests:[ \t]+\d+ passed, \d+ total/m, // jest
 	/^[ \t]*\d+ passing\b/m, // mocha
