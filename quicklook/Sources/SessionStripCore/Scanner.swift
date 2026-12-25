@@ -25,7 +25,9 @@ public struct SessionScan: Sendable {
     public var repeatedIDCount = 0
     public var firstTime: Date?
     public var lastTime: Date?
+    /// The last text the agent wrote, or the error that stood in for it.
     public var lastMessage: String?
+    public var lastMessageIsAPIError = false
     public var headLines: [String] = []
     public var lineCount = 0
     public var unreadableLineCount = 0
@@ -33,6 +35,8 @@ public struct SessionScan: Sendable {
     public var byteCount: Int64 = 0
 
     public var callCount: Int { calls.count }
+    /// Lines whose calls and results are not in the counts above.
+    public var missedLineCount: Int { unreadableLineCount + skippedOversizedLines }
     public var runLength: TimeInterval? {
         guard let a = firstTime, let b = lastTime else { return nil }
         return max(0, b.timeIntervalSince(a))
@@ -45,7 +49,8 @@ public struct SessionScan: Sendable {
 public final class SessionScanner {
     private var carry: [UInt8] = []
     private var skippingLine = false
-    private let maxLine = 256 * 1024 * 1024
+    /// A line grows in memory to about twice its size, and a preview must stay small.
+    private let maxLine: Int
     private let headLineLimit = 12
     private let headLineBytes = 240
 
@@ -58,7 +63,7 @@ public final class SessionScanner {
     private var minTime = Double.infinity
     private var maxTime = -Double.infinity
 
-    public init() {}
+    public init(maxLine: Int = 32 << 20) { self.maxLine = maxLine }
 
     public func consume(_ chunk: UnsafeRawBufferPointer) {
         guard let base = chunk.baseAddress?.assumingMemoryBound(to: UInt8.self), chunk.count > 0 else { return }
@@ -69,6 +74,8 @@ public final class SessionScanner {
                 let end = base.distance(to: nl.assumingMemoryBound(to: UInt8.self))
                 if skippingLine {
                     skippingLine = false
+                } else if carry.count + (end - pos) > maxLine {
+                    skipOversized()
                 } else if carry.isEmpty {
                     process(base + pos, end - pos)
                 } else {
@@ -81,9 +88,7 @@ public final class SessionScanner {
                 if !skippingLine {
                     if carry.count + (n - pos) > maxLine {
                         skippingLine = true
-                        carry.removeAll(keepingCapacity: false)
-                        scan.skippedOversizedLines += 1
-                        scan.lineCount += 1
+                        skipOversized()
                     } else {
                         carry.append(contentsOf: UnsafeBufferPointer(start: base + pos, count: n - pos))
                     }
@@ -91,6 +96,12 @@ public final class SessionScanner {
                 pos = n
             }
         }
+    }
+
+    private func skipOversized() {
+        carry.removeAll(keepingCapacity: false)
+        scan.skippedOversizedLines += 1
+        scan.lineCount += 1
     }
 
     public func finish() -> SessionScan {
@@ -141,7 +152,7 @@ public final class SessionScanner {
         if len == 0 { return }
         scan.lineCount += 1
         if scan.headLines.count < headLineLimit {
-            let cut = min(len, headLineBytes)
+            let cut = wholeCharacters(p, upTo: min(len, headLineBytes), of: len)
             scan.headLines.append(String(decoding: UnsafeBufferPointer(start: p, count: cut), as: UTF8.self) + (len > cut ? "…" : ""))
         }
         var parser = LineParser(base: p, end: len)
@@ -170,6 +181,7 @@ public final class SessionScanner {
             let decoded = decodeJSONFragment(p, text, maxSource: 2400)
             if !decoded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 scan.lastMessage = decoded
+                scan.lastMessageIsAPIError = parser.isAPIError
             }
         }
     }
@@ -241,11 +253,20 @@ func parseISO(_ p: UnsafePointer<UInt8>, _ r: Range<Int>) -> Double? {
     return Double(days) * 86400 + Double(h * 3600 + mi * 60 + se) + frac
 }
 
+/// The same cut, or up to three bytes earlier, so that no character is cut in two.
+func wholeCharacters(_ p: UnsafePointer<UInt8>, upTo cut: Int, of end: Int) -> Int {
+    guard cut < end else { return cut }
+    var at = cut
+    while at > 0, cut - at < 3, p[at] & 0xC0 == 0x80 { at -= 1 }
+    return p[at] & 0xC0 == 0x80 ? cut : at
+}
+
 /// Decodes the start of a JSON string body (without quotes) into text.
 func decodeJSONFragment(_ p: UnsafePointer<UInt8>, _ r: Range<Int>, maxSource: Int) -> String {
     var end = min(r.upperBound, r.lowerBound + maxSource)
     let truncated = end < r.upperBound
     if truncated {
+        end = max(r.lowerBound, wholeCharacters(p, upTo: end, of: r.upperBound))
         // Do not stop inside an escape.
         var b = end - 1
         var slashes = 0
