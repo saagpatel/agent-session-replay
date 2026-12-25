@@ -192,7 +192,7 @@ Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell
 
 ## Where restarts still pass
 
-A tool that saves the files after every step of a run can restart a failed run from several of those steps and test each result. The app shows what came out, one lamp for each step: how many tries passed, and one sentence, for example "Green turns red between step 3 and step 4: step 4 probably sank the run." A restart that broke off without passing counts neither for nor against its step. The sentence says "Not clear" when tries from one step disagree, when a later step passes after an earlier one failed, or when a step has fewer than three usable tries. The app only reads the file. It restarts nothing.
+A tool that saves the files after every step of a run can restart a failed run from several of those steps and test each result. The app shows what came out, one lamp for each step: how many of its usable tries passed, and one sentence, for example "Green turns red between step 3 and step 4: step 4 probably sank the run." A restart that broke off without passing counts neither for nor against its step. The sentence says "Not clear" when tries from one step disagree, when a later step passes after an earlier one failed, or when a step has fewer than three usable tries. The app only reads the file. It restarts nothing.
 
 Drop the session and the result file together on the start screen. For a session with edits you can also open the file later, with the button in the panel "Which edits landed".
 

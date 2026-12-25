@@ -1,19 +1,21 @@
 import { outcome, type Lamp, type RestartView } from "../../core/restarts/result.ts";
 
-/** A sign and a class for each lamp, so its color is never the only thing that tells. */
-function look({ passes, tries }: Lamp): [sign: string, name: string] {
-	if (!tries) return ["?", "none"];
-	return passes === tries ? ["✓", "green"] : passes ? ["~", "mixed"] : ["✗", "red"];
+/** A sign, a class and words for each lamp, so its color is never the only thing that tells. A restart that broke off counts for nothing. */
+function look({ passes, tries, stopped }: Lamp): [sign: string, name: string, words: string] {
+	const usable = tries - stopped, off = stopped ? `${stopped} broke off` : "not tried";
+	if (!usable) return ["?", "none", off];
+	const words = `${passes} of ${usable} passed${stopped ? `, ${off}` : ""}`;
+	return passes === usable ? ["✓", "green", words] : passes ? ["~", "mixed", words] : ["✗", "red", words];
 }
 
 function LampFace({ lamp }: { lamp: Lamp }) {
-	const [sign, name] = look(lamp);
+	const [sign, name, words] = look(lamp);
 	return (
 		<>
 			<span className={`lamp__light lamp__light--${name}`} aria-hidden="true">{sign}</span>
 			<strong>Step {lamp.step}</strong>{" "}
 			<span>{lamp.tool || (lamp.step === 0 ? "start" : "no tool call")}</span>{" "}
-			<span>{lamp.tries ? `${lamp.passes} of ${lamp.tries} passed` : "not tried"}</span>
+			<span>{words}</span>
 		</>
 	);
 }

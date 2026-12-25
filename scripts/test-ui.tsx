@@ -126,8 +126,10 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	assert.match(html, /<button type="button" class="lamp"><span class="lamp__light lamp__light--green" aria-hidden="true">✓<\/span><strong>Step 1</);
 	assert.match(html, /<button type="button" class="lamp" aria-current="true"><span class="lamp__light lamp__light--red" aria-hidden="true">✗<\/span><strong>Step 2<\/strong> <span>Bash<\/span> <span>0 of 3 passed</);
 	assert.doesNotMatch(html, /sure|landed__note/, "the sentence is the app's own");
+	const off = draw(open(file([lamp(0, "", "SSS"), lamp(1, "Write", "GGGS"), lamp(2, "Bash", "RRRS"), lamp(3, "Bash", "GRS")])).restarts);
+	for (const words of [/--none" aria-hidden="true">\?<\/span><strong>Step 0<\/strong> <span>start<\/span> <span>3 broke off</, /--green" aria-hidden="true">✓<\/span><strong>Step 1<\/strong> <span>Write<\/span> <span>3 of 3 passed, 1 broke off</, /--red" aria-hidden="true">✗<\/span><strong>Step 2<\/strong> <span>Bash<\/span> <span>0 of 3 passed, 1 broke off</, /--mixed" aria-hidden="true">~<\/span><strong>Step 3<\/strong> <span>Bash<\/span> <span>1 of 2 passed, 1 broke off</]) assert.match(off, words);
 	const poor = draw(open(file([lamp(0, "", ""), lamp(1, "Write", "GS"), lamp(2, "Bash", "RS", "gone"), lamp(3, "", "R")], { made_at: "2001-01-01T00:00:00Z" })).restarts);
-	for (const words of [/Not clear yet/, /\?<\/span><strong>Step 0<\/strong> <span>start<\/span> <span>not tried/, /--mixed" aria-hidden="true">~/, /no tool call/, /made before the session ended/, /2 restarts broke off without passing/, /does not name the tool call of 1 lamp, so it selects nothing/, /1 lamp has no step in the open files/]) assert.match(poor, words);
+	for (const words of [/Not clear yet/, /\?<\/span><strong>Step 0<\/strong> <span>start<\/span> <span>not tried/, /no tool call/, /made before the session ended/, /2 restarts broke off without passing/, /does not name the tool call of 1 lamp, so it selects nothing/, /1 lamp has no step in the open files/]) assert.match(poor, words);
 	assert.doesNotMatch(poor, /<button|secret/);
 
 	assert.match(draw(open(file([], { format: "sank/2" })).restarts), /landed__problem">This restart result has another version/);
