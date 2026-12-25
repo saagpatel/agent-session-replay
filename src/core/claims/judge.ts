@@ -110,12 +110,15 @@ function judgePush(claim: Claim, acts: readonly Act[], began: string | null): Ve
 
 /** Judge the claims in a session's final report. `transcript` holds the main file first, then the helpers' files. */
 export function judgeSession(trace: Trace, transcript: string): { report: string | null; results: ClaimResult[]; maybeMissed: boolean } {
-	const { report, acts, folder } = collectEvidence(trace, transcript);
+	const { report, acts, at, folder } = collectEvidence(trace, transcript);
+	// Whatever the verdict is. What ended after the report was not on screen before it; without a time of its own it may have been.
+	const before = acts.filter((a) => a.to <= at || a.to === Infinity);
+	const shown = (kind: Claim["kind"]) => before.some((a) => (kind === "pushed" ? a.push?.result === "ok" : a.shows[kind] || (a.run?.kind === kind && a.run.good)));
 	const results = findClaims(report ?? "").map((claim): ClaimResult => {
 		const firm: Verdict = claim.kind === "pushed" ? judgePush(claim, acts, folder) : judgeRuns(claim, acts, folder);
 		// Whatever qualifies the claim, the session cannot make such a report untrue.
 		const [mark, reason, deciding, later]: Verdict = firm[0] === "untrue" && claim.reserved ? ["unclear", "reserved", firm[2], firm[3]] : firm;
-		return { ...claim, mark, reason, basis: BASIS[reason] ?? null, why: REASONS[reason].replaceAll("{run}", claim.kind === "types" ? "type check" : "test run"), deciding: deciding?.ref ?? null, later: later?.ref ?? null };
+		return { ...claim, mark, reason, shown: shown(claim.kind), basis: BASIS[reason] ?? null, why: REASONS[reason].replaceAll("{run}", claim.kind === "types" ? "type check" : "test run"), deciding: deciding?.ref ?? null, later: later?.ref ?? null };
 	});
 	// Something ran that may have been the run or the push nobody found: an unknown command, a build, or a package script.
 	return { report, results, maybeMissed: acts.some((a) => a.effect === "other" || (a.effect === "check" && !a.push && (!a.run || a.run.lang === "any"))) };

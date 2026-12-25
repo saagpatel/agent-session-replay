@@ -84,6 +84,9 @@ test("stale sidechains do not inflate an active session's bounded scan", () => {
 		["agent-current.jsonl"],
 	);
 	assert.ok(session.sizeBytes < 1_000_000);
+	assert.equal(session.olderSidechains, true);
+	const all = scanClaudeProjects(claude, Date.now() - 2 * 60 * 60 * 1000).sessions[0]!;
+	assert.deepEqual([all.subagentPaths.length, all.olderSidechains], [2, undefined]);
 });
 
 test("finds codex rollouts nested in date directories", () => {

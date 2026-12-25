@@ -14,8 +14,8 @@ export interface Version {
 
 /** What is left of the work that one edit may cost, in steps: about one compared character each. Below zero nobody can tell. */
 export interface Budget { left: number }
-/** One whole edit, all its lines and all versions together: a second or two of work. */
-export const editBudget = (): Budget => ({ left: 250_000_000 });
+/** For one whole edit, all its lines and all versions together: a second or two of work. */
+export const EDIT_STEPS = 250_000_000;
 /** Looking through text costs far less for each character than comparing two lines. */
 const SCANNED = 16;
 /** Pays for one search through a text. False when nothing is left for it. */
@@ -114,6 +114,6 @@ export function traces(own: readonly string[], versions: readonly Version[], old
 		return (raw: string) => { const line = form(raw); return others.some((other) => budget.left <= 0 || alike(line, other, budget)) || piece(line, news, was, limit, budget) !== false; };
 	});
 	const maybeWrapped = new Set(own.filter((line) => line.length >= LONG && pay(budget, raw) && raw.includes(line)));
-	const looks = (line: string) => budget.left <= 0 || size > MAX_NEWS || limit < 0 || forms.some((form) => form(line));
+	const looks = (line: string) => size > MAX_NEWS || limit < 0 || forms.some((form) => form(line));
 	return { reworked: new Set(own.filter(looks)), maybeWrapped };
 }

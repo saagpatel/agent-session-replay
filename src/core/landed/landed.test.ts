@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseTranscript } from "../parse.ts";
+import { traces, version, wrapped } from "./compare.ts";
 import { sessionEdits, type SessionEdit } from "./edits.ts";
 import { judgeEdits, summarize, summaryLine, type PlacedEdit, type Project } from "./verdict.ts";
 
@@ -163,19 +164,51 @@ test("very long lines take a moment, and a search that gets too long is no answe
 	assert.ok(user + system < 20_000_000, `${(user + system) / 1_000} ms of work`);
 });
 
-test("one limit holds for a whole edit, and beyond it there is only doubt or proof", () => {
+test("one limit holds for a whole edit", () => {
 	const lines = (count: number, name: string) => Array.from({ length: count }, (_, i) => `const ${name}${i} = compute${i * 7}(${name}, ${i * 3});`).join("\n");
-	const versions = (count: number, each: number) => Array.from({ length: count }, (_, i) => lines(each, `v${i}_`)), began = process.cpuUsage();
-	const mine = lines(2_000, "mine"), rewritten = versions(20, 2_000), marks = (...later: Content[]) => { const [v] = judge([edit(1, mine)], project(OLD, ...later)); return [v!.mark, v!.reason, v!.stillThere]; };
-	assert.deepEqual(marks(...rewritten), ["unknown", "reworked", null]);
-	assert.deepEqual(marks(mine, ...rewritten), ["kept", "landed", null], "lines that are there are proof, but nobody can tell whether they still are");
-	assert.deepEqual(marks(mine), ["kept", "landed", true]);
-	assert.equal(judge([edit(1, mine), edit(2, "", mine)], project(OLD, ...rewritten))[0]!.reason, "reworked", "not undone either");
-	const wide = lines(9_000, "wide").replaceAll(";", ` + ${"x".repeat(900)};`);
-	assert.equal(reason([edit(1, wide)], project(wide.replaceAll("(", "(\n"), OLD)), "reworked", "what stood there before took too long to find");
-	assert.equal(reason([edit(1, wide)], project(wide, `${wide}\n// other`)), "already-there", "whole lines cost nothing");
+	const began = process.cpuUsage(), [verdict] = judge([edit(1, lines(2_000, "mine"))], project(OLD, ...Array.from({ length: 20 }, (_, i) => lines(2_000, `v${i}_`))));
+	assert.deepEqual([verdict!.mark, verdict!.reason, verdict!.stillThere], ["unknown", "reworked", null]);
 	const { user, system } = process.cpuUsage(began);
-	assert.ok(user + system < 30_000_000, `${(user + system) / 1_000} ms of work`);
+	assert.ok(user + system < 20_000_000, `${(user + system) / 1_000} ms of work`);
+});
+
+test("wherever the limit cuts the search off, the answer is the full one or none", () => {
+	const long = "const answer = await askTheService(firstArgument, secondArgument);", wrap = "const answer = await askTheService(\n\tfirstArgument,\n\tsecondArgument);";
+	const all = TWENTY.join("\n"), cut = edit(2, "", "const second = 2;"), gone = "const first = 1;\n";
+	const cases: Array<[string, SessionEdit[], Project]> = [
+		["already-there", [edit(1, long)], project(wrap, long)],
+		["landed", [edit(1, long)], project(`no${wrap}`, wrap)],
+		["landed", [edit(1, long)], project(`no${wrap}`, OLD, wrap, OLD)],
+		["reworked", [edit(1, "retries = 3;")], project(OLD, "const x_retries = 3;")],
+		["reworked", [cut], project(OLD, `${gone}let const second = 2; // two`)],
+		["landed", [cut], project(OLD, gone)],
+		["not-on-default-branch", ADD, project(OLD, `${OLD}// other work`)],
+		["not-on-default-branch", ADD, project(OLD, gone)],
+		["taken-out-later", [edit(1, all), edit(2, "saveTheDocument(first);", all)], project(OLD, `${OLD}// other work`)],
+	];
+	for (const [full, edits, p] of cases) {
+		const at = (steps?: number) => judgeEdits(edits.map((e) => ({ edit: e, project: "app", path: "src/a.ts" })), new Map([["app", p]]), steps)[0]!, whole = at();
+		assert.equal(whole.reason, full);
+		let cuts = 0;
+		for (let steps = 0; steps < 2_000; steps++) {
+			const now = at(steps);
+			if (now.reason === full) { assert.ok(now.stillThere === whole.stillThere || now.stillThere === null, `${full}, ${steps} steps`); continue; }
+			cuts++;
+			assert.deepEqual([now.mark, now.reason], ["unknown", "reworked"], `${full}, ${steps} steps`);
+		}
+		assert.ok(cuts < 2_000, `${full} is found within the steps`);
+	}
+});
+
+test("each kind of search is paid for, and stops when nothing is left", () => {
+	const old = version(OLD), fresh = version(Array.from({ length: 10_000 }, (_, i) => `${i}#`).join("\n"), old), own = ["sendReport(second);"];
+	const spent = (left: number, run: (budget: { left: number }) => unknown) => { const budget = { left }; run(budget); return left - budget.left; };
+	assert.ok(spent(1e9, (b) => traces(own, [fresh], old, b)) >= 20_000, "each new line, in both forms");
+	assert.ok(spent(100, (b) => traces(own, [fresh], old, b)) < 5_000, "no more lines are compared");
+	assert.ok(spent(1e9, (b) => traces(own, [version("y".repeat(160_000), old)], old, b)) >= 20_000, "each search through the new text");
+	const run = version(`${"x".repeat(10_000)}y`), line = "x".repeat(50);
+	assert.ok(spent(1e9, (b) => wrapped(run, line, b)) >= 9_000, "each place where a line is found");
+	assert.ok(spent(700, (b) => wrapped(run, line, b)) < 800);
 });
 
 test("a call without a result is unknown, and proves nothing about other edits", () => {

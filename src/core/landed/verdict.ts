@@ -1,4 +1,4 @@
-import { editBudget, traces, version, wrapped, type Budget, type Version } from "./compare.ts";
+import { EDIT_STEPS, traces, version, wrapped, type Budget, type Version } from "./compare.ts";
 import type { SessionEdit } from "./edits.ts";
 
 /** Read-only view of one repository. Undefined always means: could not be read, so it proves nothing. */
@@ -111,8 +111,8 @@ function fileHistory({ snapshot }: Project, path: string) {
 }
 
 /** Collects the evidence, or says why the edit cannot be judged. */
-function collect(item: PlacedEdit, project: Project, placed: readonly PlacedEdit[], history: ReturnType<typeof fileHistory>): Evidence | Reason {
-	const { edit, path } = item, budget = editBudget();
+function collect(item: PlacedEdit, project: Project, placed: readonly PlacedEdit[], history: ReturnType<typeof fileHistory>, steps: number): Evidence | Reason {
+	const { edit, path } = item, budget: Budget = { left: steps };
 	if (!edit.answered) return "call-without-result";
 	if (project.today === null) return "no-default-branch";
 	const start = edit.at === null ? undefined : project.snapshot.before(edit.at);
@@ -156,8 +156,9 @@ function decide(e: Evidence): [Mark, Reason] {
 	return ["absent", "not-on-default-branch"];
 }
 
-/** Mark every edit by looking for its own lines in the versions of its file on the default branch. */
-export function judgeEdits(placed: readonly PlacedEdit[], projects: ReadonlyMap<string, Project>): EditVerdict[] {
+/** Mark every edit by looking for its own lines in the versions of its file on the default branch.
+ * `steps` is the work that each edit may cost. */
+export function judgeEdits(placed: readonly PlacedEdit[], projects: ReadonlyMap<string, Project>, steps = EDIT_STEPS): EditVerdict[] {
 	const verdicts: EditVerdict[] = [], files = new Map<string, number[]>();
 	for (const [i, { project, path }] of placed.entries()) {
 		const key = JSON.stringify([project, path]);
@@ -170,7 +171,7 @@ export function judgeEdits(placed: readonly PlacedEdit[], projects: ReadonlyMap<
 		for (const i of members) {
 			const item = placed[i]!, plain = { ...item, share: 0, stillThere: null, replacedBy: null };
 			if (!project || !history) { verdicts[i] = item.doubt || name !== null ? { ...plain, mark: "unknown", reason: "place-unknown" } : { ...plain, mark: "outside", reason: "outside-every-project" }; continue; }
-			const evidence = collect(item, project, placed, history);
+			const evidence = collect(item, project, placed, history, steps);
 			if (typeof evidence === "string") { verdicts[i] = { ...plain, mark: "unknown", reason: evidence }; continue; }
 			const [mark, reason] = decide(evidence);
 			verdicts[i] = { ...plain, mark, reason, share: evidence.share, stillThere: mark === "kept" ? evidence.stillThere : null, replacedBy: mark === "undone" ? evidence.undoneBy : null };

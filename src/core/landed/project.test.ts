@@ -257,12 +257,28 @@ test("a landed edit counts as kept when its removed worktree left a folder behin
 	assert.deepEqual(judge(session(files), join(root, "left")).marks, ["kept", "kept"]);
 });
 
+test("a folder of several worktrees is none itself, and a file in the place of one is no folder", () => {
+	const dir = repo("several/app"), trees = join(root, "several/_worktrees"), places = new Projects(join(root, "several"));
+	put(join(trees, "app/one/.git"), "gitdir: /nowhere\n");
+	put(join(trees, "app-file"), "a file");
+	const left = join(trees, "app/two/src/a.ts"), under = join(trees, "app-file/a.ts");
+	assert.deepEqual(places.placeAll([left, under]), [{ project: null, path: left, doubt: "place-unknown" }, { project: dir, path: "a.ts", doubt: "project-guessed" }]);
+});
+
 test("a repository named by the surroundings, as in a git hook, is not the one that is asked", () => {
 	const dir = repo("hook/app"), other = join(repo("hook/other"), ".git"), path = session([join(dir, "src/a.ts")]);
 	commit(dir, 20, { "src/a.ts": OLD + LINE });
 	fetched(dir);
 	const marks = (env: object) => JSON.parse(script([path, "--json"], undefined, env).stdout).verdicts.map((v: { mark: string }) => v.mark);
 	for (const env of [{ GIT_DIR: other }, { GIT_DIR: other, GIT_WORK_TREE: join(root, "hook/other") }, { GIT_COMMON_DIR: other }, { GIT_OBJECT_DIRECTORY: join(other, "objects") }, { GIT_INDEX_FILE: join(other, "index") }, { GIT_NAMESPACE: "x" }, { GIT_CEILING_DIRECTORIES: dir }, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.bare", GIT_CONFIG_VALUE_0: "true" }]) assert.deepEqual(marks(env), ["kept"], Object.keys(env).join());
+	const ignore = join(root, "hook/ignore"), settings = join(root, "hook/settings"), fresh = session([join(dir, "src/new.ts")]);
+	put(ignore, "*.ts\n");
+	put(settings, `[core]\n\texcludesFile = ${ignore}\n`);
+	const mark = (env: object) => JSON.parse(script([fresh, "--json"], undefined, env).stdout).verdicts[0].mark;
+	assert.equal(mark({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.excludesFile", GIT_CONFIG_VALUE_0: ignore }), "absent", "a setting handed on with a command is not passed on");
+	assert.equal(mark({ GIT_CONFIG_GLOBAL: settings }), "outside", "the choice of settings files is");
+	assert.equal(mark({ GIT_CONFIG_NOSYSTEM: "0", GIT_CONFIG_SYSTEM: settings }), "outside");
+	assert.equal(mark({ GIT_CONFIG_SYSTEM: settings }), "absent", "GIT_CONFIG_NOSYSTEM is kept");
 });
 
 test("edits of workflow helpers are judged too", () => {
