@@ -7,7 +7,7 @@ import { judgeEdits, summarize, summaryLine, type PlacedEdit, type Project } fro
 const edit = (number: number, after: string, before = "", file = "/work/app/src/a.ts"): SessionEdit => {
 	const lines = (from: string, not: string) => from.split("\n").map((l) => l.replace(/\s+/g, "")).filter((l) => l.length >= 8 && !not.replace(/\s+/g, "").split("\n").includes(l));
 	const copies = [...lines(after, before).map((l) => [l, 1] as [string, number]), ...lines(before, after).map((l) => [l, -1] as [string, number])];
-	return { stepId: `s${number}`, number, at: `2026-06-20T10:0${number}:00.000Z`, file, added: lines(after, before), removed: lines(before, after), copies, whole: null };
+	return { stepId: `s${number}`, number, at: `2026-06-20T10:0${number}:00.000Z`, file, added: lines(after, before), removed: lines(before, after), copies, whole: null, answered: true };
 };
 const write = (number: number, content: string): SessionEdit => ({ ...edit(number, content), whole: content.replace(/\s+/g, "") });
 type Content = string | null | undefined;
@@ -162,6 +162,32 @@ test("very long lines take a moment, and a search that gets too long is no answe
 	assert.ok(performance.now() - start < 20_000, `${performance.now() - start} ms`);
 });
 
+test("one limit holds for a whole edit, and beyond it there is only doubt or proof", () => {
+	const lines = (count: number, name: string) => Array.from({ length: count }, (_, i) => `const ${name}${i} = compute${i * 7}(${name}, ${i * 3});`).join("\n");
+	const versions = (count: number, each: number) => Array.from({ length: count }, (_, i) => lines(each, `v${i}_`)), began = process.cpuUsage();
+	const mine = lines(2_000, "mine"), rewritten = versions(20, 2_000), marks = (...later: Content[]) => { const [v] = judge([edit(1, mine)], project(OLD, ...later)); return [v!.mark, v!.reason, v!.stillThere]; };
+	assert.deepEqual(marks(...rewritten), ["unknown", "reworked", null]);
+	assert.deepEqual(marks(mine, ...rewritten), ["kept", "landed", null], "lines that are there are proof, but nobody can tell whether they still are");
+	assert.deepEqual(marks(mine), ["kept", "landed", true]);
+	assert.equal(judge([edit(1, mine), edit(2, "", mine)], project(OLD, ...rewritten))[0]!.reason, "reworked", "not undone either");
+	const wide = lines(9_000, "wide").replaceAll(";", ` + ${"x".repeat(900)};`);
+	assert.equal(reason([edit(1, wide)], project(wide.replaceAll("(", "(\n"), OLD)), "reworked", "what stood there before took too long to find");
+	assert.equal(reason([edit(1, wide)], project(wide, `${wide}\n// other`)), "already-there", "whole lines cost nothing");
+	const { user, system } = process.cpuUsage(began);
+	assert.ok(user + system < 30_000_000, `${(user + system) / 1_000} ms`);
+});
+
+test("a call without a result is unknown, and proves nothing about other edits", () => {
+	const lost = (e: SessionEdit): SessionEdit => ({ ...e, answered: false });
+	for (const p of [project(OLD), project(OLD, NEW)]) assert.deepEqual(judge([lost(edit(1, LINE))], p).map((v) => [v.mark, v.reason, v.stillThere]), [["unknown", "call-without-result", null]]);
+	assert.equal(judge([lost(edit(1, LINE))], project(OLD), { project: null })[0]!.mark, "outside", "that is true either way");
+	const marks = (...edits: SessionEdit[]) => judge(edits, project(OLD))[0]!.mark;
+	assert.equal(marks(edit(1, LINE), lost(edit(2, "", LINE))), "absent", "it may not have taken the line out");
+	assert.equal(marks(edit(1, LINE), lost(write(2, OLD))), "absent");
+	assert.equal(marks(edit(1, LINE), edit(2, "", LINE), lost(edit(3, LINE))), "absent", "it may have put the line back");
+	assert.equal(marks(edit(1, LINE), lost(edit(2, "", LINE)), edit(3, "", LINE)), "undone");
+});
+
 test("the summary counts each mark and names edits outside every project", () => {
 	const placed = [edit(1, LINE), edit(2, "closeAllDoors();"), edit(3, "}"), edit(4, "openAllWindows();"), edit(5, "", "openAllWindows();")].map((e) => ({ edit: e, project: "app" as string | null, path: "src/a.ts" }));
 	const verdicts = judgeEdits([...placed, { edit: edit(6, "a note to myself", "", "/tmp/n.md"), project: null, path: "/tmp/n.md" }], new Map([["app", project(OLD, NEW)]]));
@@ -169,7 +195,7 @@ test("the summary counts each mark and names edits outside every project", () =>
 	assert.equal(summaryLine(summarize(verdicts)), "1 kept, 1 undone by the session itself, 1 not on the default branch, 2 unknown. Still there today: 1. 1 more was outside every project.");
 });
 
-test("edits come from successful calls only, in order, with whitespace ignored", () => {
+test("edits come from calls that did not fail, in order, with whitespace ignored", () => {
 	const call = (n: number, name: string, input: object) => ({ type: "assistant", uuid: `a${n}`, sessionId: "s", timestamp: `2026-06-20T10:0${n}:00.000Z`, message: { content: [{ type: "tool_use", id: `t${n}`, name, input }] } });
 	const result = (n: number, is_error = false) => ({ type: "user", uuid: `r${n}`, sessionId: "s", timestamp: `2026-06-20T10:0${n}:01.000Z`, message: { content: [{ type: "tool_result", tool_use_id: `t${n}`, content: "done", is_error }] } });
 	const events = [
@@ -190,4 +216,10 @@ test("edits come from successful calls only, in order, with whitespace ignored",
 	assert.deepEqual(copies("Edit", { old_string: "old line one", new_string: "return null;", replace_all: true }), [["returnnull;", 1e9], ["oldlineone", -1e9]]);
 	assert.deepEqual(copies("MultiEdit", { edits: [{ old_string: "", new_string: "return null;" }, { old_string: "old line one", new_string: "return null;", replace_all: true }] }), [["returnnull;", 1e9 + 1], ["oldlineone", -1e9]]);
 	assert.equal(sessionEdits({ ...trace, steps: [...trace.steps, ...trace.steps] }).length, 3, "a call recorded twice is one edit");
+	const answers = (...rows: object[]) => sessionEdits(parseTranscript(rows.map((row) => JSON.stringify(row)).join("\n")).trace).map((e) => e.answered);
+	const input = { file_path: "/work/a.ts", old_string: "", new_string: "one new line" }, one = call(1, "Edit", input);
+	assert.deepEqual(answers(one, result(1), call(2, "Edit", input)), [true, false], "the session stops at the last call");
+	assert.deepEqual(answers(one, { ...result(1), uuid: undefined, timestamp: undefined }), [true], "a result without a time is one");
+	const copy = { ...one, uuid: "b1", timestamp: "2026-06-20T10:01:00.500Z" };
+	assert.deepEqual([answers(one, copy, result(1)), answers(one, copy, result(1, true))], [[true], []], "one result for both copies of a call");
 });

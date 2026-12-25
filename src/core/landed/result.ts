@@ -4,7 +4,8 @@ import type { EditVerdict, Mark, Reason } from "./verdict.ts";
 
 /** The file scripts/landed.ts writes and the app opens beside a session. It never holds the text of an edit or a home folder. */
 const KIND: ResultKind = "agent-session-replay-landed";
-const FORMAT = `${KIND}/1`;
+/** Version 2 can say that a call has no result. Version 1 took such an edit for a successful one. */
+const FORMAT = `${KIND}/2`;
 const MAX_EDITS = 10_000, MAX_PROJECTS = 500, MAX_TEXT = 4_096;
 
 export interface ResultProject {
@@ -27,7 +28,7 @@ export interface LandedResult { session: string; made: string; projects: ResultP
 /** Every reason belongs to one mark. */
 const MARK_OF: Record<Reason, Mark> = {
 	"landed": "kept", "taken-out-later": "undone", "not-on-default-branch": "absent", "outside-every-project": "outside",
-	"place-unknown": "unknown", "no-default-branch": "unknown", "before-unknown": "unknown", "already-there": "unknown", "too-small": "unknown",
+	"place-unknown": "unknown", "no-default-branch": "unknown", "before-unknown": "unknown", "already-there": "unknown", "too-small": "unknown", "call-without-result": "unknown",
 	"landed-in-part": "unknown", "reworked": "unknown", "not-readable": "unknown", "deletion-unclear": "unknown", "project-guessed": "unknown",
 };
 

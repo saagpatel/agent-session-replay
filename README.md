@@ -32,7 +32,7 @@ Run `pnpm check` before changing parser or detector behavior. Use the desktop re
 
 ## Where the time went
 
-Every opened session shows one strip under the run header: six blocks and one sentence, for example "Longest block: waiting on you, 41 min". The blocks add up exactly to wall clock time (first event to last event). The strip is built in `src/core/wait-anatomy/`: a pure TypeScript critical-path engine (`critical-path.ts`, bigint nanoseconds, so epoch-scale times stay exact) and the session rules in `time-strip.ts`. Run `node --experimental-strip-types scripts/wait-anatomy.ts <session.jsonl> --out <dir>` to print the same blocks and write them as two JSON files. If either file exists already, the script stops and writes neither.
+Every opened session shows one strip under the run header: six blocks and one sentence, for example "Longest block: waiting on you, 41 min". The blocks add up exactly to wall clock time (first event to last event). The strip is built in `src/core/wait-anatomy/`: a pure TypeScript critical-path engine (`critical-path.ts`, bigint nanoseconds, so epoch-scale times stay exact) and the session rules in `time-strip.ts`. Run `node --experimental-strip-types scripts/wait-anatomy.ts <session.jsonl> --out <dir>` to print the same blocks and write them as two JSON files. It reads the helper transcripts beside the session as well: every `agent-*.jsonl` under `<session>/subagents`, also those of workflows further down. Links in that folder are not followed. If either file exists already, the script stops and writes neither.
 
 The engine walks back from the end of the run and always picks the span that finished last, so overlapping work is never counted twice. It matches the 25 synthetic worked examples in `fixtures/wait-anatomy/` to the nanosecond.
 
@@ -149,14 +149,14 @@ Parsing and rendering happen locally. The app does not upload transcripts. Keep 
 
 ## Which edits landed
 
-After a long run, this says which of a Claude Code session's edits are on the default branch:
+After a long run, this says which of a Claude Code session's edits are on the default branch, edits by helper agents and workflow helpers included:
 
 ```sh
 node --experimental-strip-types scripts/landed.ts <session.jsonl>
 # 41 kept, 3 undone by the session itself, 6 not on the default branch, 2 unknown. Still there today: 38.
 ```
 
-It reads the session and git, and changes neither. It never uses the network, not even for what a partial clone lacks (git must know `--no-lazy-fetch`), runs no program from a repository's settings, and ignores replaced commits and grafts. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
+It reads the session and git, and changes neither. It never uses the network, not even for what a partial clone lacks (git must know `--no-lazy-fetch`), runs no program from a repository's settings, and ignores replaced commits and grafts. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything. Variables such as `GIT_DIR`, which a git hook hands on, are not passed to git.
 
 To see the verdicts in the app, write them to a file and open it with the session:
 
@@ -176,17 +176,21 @@ The default branch is the one the clone last saw on `origin`, along its first pa
 |---|---|
 | The file is outside every project, or git ignores and does not track it | **outside** |
 | The project, its default branch, or the file just before the edit cannot be told or read, as in a shallow clone, or when commit dates run backwards around the edit | unknown |
+| The session has no result for the call, as when it stops in the middle of one, so nobody knows whether the file was changed | unknown |
 | The edit has no lines of its own, or only very short ones | unknown |
 | A version of the file on the default branch since the edit has at least half of its lines | **kept** |
+| The edit and the versions are so large that the search was given up | unknown |
 | Later edits of the session took nearly all of its lines out of the same file, no copy that the session put in is left, and none was put elsewhere or only reworked | **undone** |
 | A version has fewer than half of its lines | unknown, with the share |
 | Something new in a version looks like one of its lines reworked, where quote signs, commas and semicolons do not count, or the search got too long to tell | unknown |
 | A version of the file cannot be read: it is missing in this clone, not UTF-8 text, a link, a Git LFS pointer, under a `filter` attribute today or just before the first edit, or git knows the path only in another case or accent form | unknown |
 | The edit only removed lines, and the whole file is gone or the session itself had added one of those lines | unknown |
-| The project was only guessed from the start of a removed worktree's name | unknown |
+| The project was only guessed from the name of a removed worktree | unknown |
 | Every version can be read, and none has any of its lines | **absent** |
 
 Absent says nothing about other branches, open pull requests, or anything after the last fetch. For an edit that only removed lines, it means that they are still there. A line that was heavily reworked can read as absent too: the search for likenesses only raises doubt, it does not find everything.
+
+A worktree counts as removed when its `.git` is gone, even if other files stayed behind. Its project is then told from its place or its name.
 
 Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell command wrote. A file is followed by its path, so work that moved to another file is absent. If someone else brought the same lines after the edit, or removed the same lines, it reads as kept. A Write or edit at the same path that was meant for another branch marks the earlier edit as undone.
 
