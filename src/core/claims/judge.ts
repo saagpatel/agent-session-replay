@@ -67,9 +67,9 @@ function judgeLast(claim: Claim, acts: readonly Act[], began: string | null, run
 	// Before the run an unknown command in its folder does not matter. One that ran elsewhere, or nobody knows where, does.
 	const missed = acts.find((a) => near(a) === "outside" || (a.effect === "other" && a.folder !== undefined && !(a.folder && (isInside(a.folder, last.folder) || isScratch(`${a.folder}/`)))));
 	if (missed) return ["unclear", "elsewhere", last, missed];
-	// The report counts other tests than the run did. Several summaries count alone and together.
+	// The report counts other tests than the run did. A number beside another runner is not about this run. Several summaries count alone and together.
 	const shown = [...run.counts, run.counts.reduce((a, b) => a + b, 0)];
-	return run.counts.length && claim.counts?.some((n) => !shown.includes(n)) ? ["unclear", "count", last] : ["true", "passed", last];
+	return run.counts.length && claim.counts?.some(([n, of]) => (of === undefined || of === run.name) && !shown.includes(n)) ? ["unclear", "count", last] : ["true", "passed", last];
 }
 
 function judgePush(claim: Claim, acts: readonly Act[], began: string | null): Verdict {
