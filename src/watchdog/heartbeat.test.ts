@@ -96,6 +96,27 @@ test("the beat has its own name beside the state file, its lock and its stage", 
 	}
 });
 
+test("a file that is not a heartbeat is never replaced", () => {
+	const { root, clean } = folder();
+	try {
+		const path = join(root, "state.json.heartbeat");
+		symlinkSync(path, join(root, "state.json"));
+		for (const kept of ['{"version":1,"alerts":{"a":1}}', '{"observed_at":"x","pid":1,"boot_id":"y","more":1}', "[]", "null"]) {
+			writeFileSync(path, kept);
+			const warnings: string[] = [];
+			heartbeatWriter(path, (line) => warnings.push(line), () => BOOT, 7)(new Date());
+			assert.equal(readFileSync(path, "utf8"), kept);
+			assert.match(warnings.join(), /left alone/);
+			assert.equal(readdirSync(root).length, 2, "no staging file stays behind");
+		}
+		writeFileSync(path, "");
+		heartbeatWriter(path, assert.fail, () => BOOT, 7)(new Date());
+		assert.equal(JSON.parse(readFileSync(path, "utf8")).pid, 7);
+	} finally {
+		clean();
+	}
+});
+
 test("this machine gives a boot id that stays the same", () => {
 	assert.equal(readBootId(), readBootId());
 });
@@ -110,11 +131,14 @@ test("the real loop beats while it turns, stops when frozen, and goes on after",
 			"--experimental-strip-types", fileURLToPath(new URL("./main.ts", import.meta.url)),
 			"--interval", "0.1", "--adapter", join(root, "no-adapter"), "--receipts", join(root, "receipts"),
 			"--state", state, ...flags,
-		], { env: { HOME: join(root, "home"), PATH: process.env.PATH ?? "" }, stdio: ["ignore", "pipe", "ignore"] });
+		], { env: { HOME: join(root, "home"), PATH: process.env.PATH ?? "" }, stdio: ["ignore", "pipe", "pipe"] });
 		children.push(child);
-		const run = { child, beat: `${state}.heartbeat`, rounds: 0 };
+		const run = { child, state, beat: `${state}.heartbeat`, rounds: 0, failed: 0 };
 		createInterface({ input: child.stdout }).on("line", (line) => {
 			if (line.startsWith("automation_completion: ")) run.rounds += 1;
+		});
+		createInterface({ input: child.stderr }).on("line", (line) => {
+			if (line.startsWith("watchdog: tick crashed")) run.failed += 1;
 		});
 		return run;
 	};
@@ -124,6 +148,14 @@ test("the real loop beats while it turns, stops when frozen, and goes on after",
 		while (!condition()) {
 			if (Date.now() > deadline) throw new Error(`timed out: ${what}`);
 			await pause(20);
+		}
+	};
+	const holdLock = (path: string) => {
+		try {
+			writeFileSync(path, "held by the test", { flag: "wx" });
+			return true;
+		} catch {
+			return false; // a round is using it right now
 		}
 	};
 	const closed = (child: ChildProcess) => new Promise<number | null>((done) => {
@@ -146,6 +178,17 @@ test("the real loop beats while it turns, stops when frozen, and goes on after",
 		assert.equal(time(loop.beat), frozen, "a frozen loop must not beat");
 		loop.child.kill("SIGCONT");
 		await until("beats after the freeze", () => time(loop.beat) !== frozen);
+
+		// A lock held by a live process makes every round crash while the loop goes on.
+		const lock = `${loop.state}.lock`;
+		const failures = loop.failed;
+		await until("the lock is taken", () => holdLock(lock));
+		await until("a crashed round", () => loop.failed > failures);
+		const before = time(loop.beat);
+		await until("three more crashed rounds", () => loop.failed > failures + 3);
+		assert.equal(time(loop.beat), before, "a crashed round must not beat");
+		rmSync(lock);
+		await until("beats after the lock is gone", () => time(loop.beat) !== before);
 
 		loop.child.kill("SIGKILL");
 		await closed(loop.child);

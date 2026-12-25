@@ -35,9 +35,30 @@ export function readBootId(platform: string = process.platform): string {
 	return id;
 }
 
+/** Only an earlier heartbeat, or a file a power cut left empty, may be replaced. */
+function assertReplaceable(path: string): void {
+	let text: string;
+	try {
+		text = readFileSync(path, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+		throw error;
+	}
+	if (text.trim() === "") return;
+	let found: unknown;
+	try {
+		found = JSON.parse(text);
+	} catch {
+		found = undefined;
+	}
+	const keys = typeof found === "object" && found !== null ? Object.keys(found).sort().join() : "";
+	if (keys !== "boot_id,observed_at,pid") throw new Error(`${path} holds something else and was left alone`);
+}
+
 /** Readers see the old file or the new one, never half of one. */
 export function writeHeartbeat(path: string, beat: Heartbeat): void {
 	mkdirSync(dirname(path), { recursive: true });
+	assertReplaceable(path);
 	// A fresh name each time: nothing else can own it, so removing it is safe.
 	const stage = `${path}.${randomUUID()}.tmp`;
 	const file = openSync(stage, "wx", 0o600);
