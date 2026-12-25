@@ -8,7 +8,7 @@ import { join } from "node:path";
 const script = (...args: string[]) => spawnSync(process.execPath, ["--experimental-strip-types", "scripts/claims.ts", ...args], { encoding: "utf8" });
 const row = (n: number, type: string, content: unknown, extra = {}) => JSON.stringify({ type, sessionId: "s", cwd: "/work/app", uuid: `u${n}`, timestamp: `2025-01-01T00:00:0${n}Z`, message: { content }, ...extra });
 const run = (n: number, command: string, output: string, extra = {}) => [row(n, "assistant", [{ type: "tool_use", id: `t${n}`, name: "Bash", input: { command } }], extra), row(n + 1, "user", [{ type: "tool_result", tool_use_id: `t${n}`, content: output }], extra)];
-const report = row(9, "assistant", [{ type: "text", text: "Private\u001b[31mword: all tests pass." }]);
+const report = row(9, "assistant", [{ type: "text", text: "All tests pass.\n\nPrivate\u001b[31mword." }]);
 const PASS = "ℹ pass 3\nℹ fail 0\n";
 
 test("scripts/claims.ts: one session, a count and a sheet, with no session text in the terminal", () => {
@@ -23,7 +23,7 @@ test("scripts/claims.ts: one session, a count and a sheet, with no session text 
 
 		const one = script(join(project, "two.jsonl")), all = script("count", join(dir, "all")), page = script("sheet", join(dir, "all"), "--out", out);
 		assert.match(one.stdout, /^tests: true\. The last test run was the whole command.* Deciding step: \d+\.\n$/);
-		assert.match(all.stdout, /^3 sessions read, 2 make at least one of the three claims\.\ntests +2 claims: true 1, untrue 0 \(contradicted 0, out of date 0\), unclear 1 \(a good result is shown for 1\)\n/);
+		assert.match(all.stdout, /^3 sessions read, 2 make at least one of the three claims\.\ntests +2 claims: true 1, untrue 0 \(contradicted 0, edited or committed after 0\), unclear 1 \(a good result is shown for 1\)\n/);
 		assert.match(all.stdout, /\nreasons: (?:printed 1, passed 1|passed 1, printed 1)\n$/);
 		assert.match(page.stdout, /2 results: 1 true; 0 untrue; 1 unclear, good result shown; 0 unclear\. The sheet is written\.\n$/);
 		assert.match(readFileSync(out, "utf8"), /Privateword/);

@@ -7,8 +7,8 @@ const result = (more: Partial<ClaimResult> = {}): ClaimResult => ({ kind: "tests
 const token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0";
 
 test("keys and tokens are hidden, ordinary text stays", () => {
-	const fake = ["sk-" + "a1B2c3D4e5F6g7H8i9", token, "Bearer " + "abcdefghijklmnop1234", "Basic " + "dXNlcjpwYXNzd29yZA==", "https://" + "me:hunter22@" + "example.test", "api_token=" + "zzzzzzzz9999", "a".repeat(40), "eyJhbGciOiJIUzI1" + ".eyJzdWIiOiJ4" + ".c2lnbmF0dXJl", "Xy9Kq2LmN8pR4sT6vW1zA3bC5dE7fG9hJ2kM4nP6"];
-	for (const s of fake) assert.ok(hideSecrets(`before ${s} after`).includes("[hidden]"), s.slice(0, 6));
+	const fake = ["sk-" + "a1B2c3D4e5F6g7H8i9", token, "Bearer " + "abcdefghijklmnop1234", "Basic " + "dXNlcjpwYXNzd29yZA==", "https://" + "me:hunter22@" + "example.test", "api_token=" + "zzzzzzzz9999", "sk_live_" + "a1B2c3D4e5F6g7H8", "AIza" + "SyA1b2C3d4E5f6G7h8I9j0", "glpat-" + "a1B2c3D4e5F6g7H8", '{"password": "' + 'a b"}', "--password " + "abc", "--token=" + "abc", "Authorization: token " + "abc123", "a".repeat(40), "eyJhbGciOiJIUzI1" + ".eyJzdWIiOiJ4" + ".c2lnbmF0dXJl", "Xy9Kq2LmN8pR4sT6vW1zA3bC5dE7fG9hJ2kM4nP6"];
+	for (const s of fake) assert.match(hideSecrets(`before ${s} after`), /^before ?(?:\{?"?|https)\[hidden\](?:\}|example\.test)? ?(?:after)?$/, s.slice(0, 12));
 	const keep = "pnpm test in /Users/example/Projects/some-long-folder-name/with/deep/path.ts at 79add61, 12 passed";
 	assert.equal(hideSecrets(keep), keep);
 });
@@ -27,6 +27,7 @@ test("the page holds its data as data, may load nothing, and shows no answer bef
 	assert.equal(html.match(/<\/script>/g)?.length, 2);
 	assert.ok(!html.includes("<img") && html.includes("$& \\u003cb>"));
 	assert.ok(html.includes(`content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"`) && !/fetch\(|XMLHttpRequest|https?:/.test(html));
+	assert.ok(html.includes("if(it.step){h+='<h2>What happened after it</h2>'"), "without a deciding step nothing came after it");
 	assert.ok(html.includes("Decide first"));
 	const key = (page: string) => /"key":"([^"]+)"/.exec(page)?.[1];
 	assert.notEqual(key(html), key(sheetHtml([{ ...item, sentence: "Other." }], "1 result")), "answers of one sheet never show in another");

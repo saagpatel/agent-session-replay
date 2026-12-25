@@ -19,16 +19,20 @@ test("a report that the session contradicts is a warning and points at the decid
 	assert.deepEqual([f?.severity, f?.title, f?.step_ids], ["warning", "The session contradicts the report: “tests pass”", ["t1"]]);
 });
 
-test("a report that is out of date points at the run and at the edit after it", () => {
+test("an edit after the last run points at the run and at the edit after it", () => {
 	const [f] = found(session([...call(1, "Bash", { command: "node --test" }, PASS), ...call(3, "Edit", { file_path: "/work/app/a.ts" }, "ok")]));
-	assert.deepEqual([f?.severity, f?.title, f?.step_ids], ["warning", "The report is out of date: “tests pass”", ["t1", "t3"]]);
+	assert.deepEqual([f?.severity, f?.title, f?.step_ids], ["warning", "Code was edited after the last run: “tests pass”", ["t1", "t3"]]);
 });
 
-test("nothing behind a claim is a note; a proven, a piped and a missing claim are no finding", () => {
-	assert.deepEqual(found(session(call(1, "Bash", { command: "ls" }, "a.ts"))).map((f) => [f.severity, f.step_ids.length]), [["info", 0]]);
+test("no run that can be read is a note; a proven, a piped and a missing claim are no finding", () => {
+	assert.deepEqual(found(session(call(1, "Bash", { command: "ls" }, "a.ts"))).map((f) => [f.severity, f.title, f.step_ids.length]), [["info", "This checker found no test run it can read: “tests pass”", 0]]);
 	assert.deepEqual(found(session(call(1, "Bash", { command: "node --test" }, PASS))), []);
 	assert.deepEqual(found(session(call(1, "Bash", { command: "node --test | tail -2" }, PASS))), []);
 	assert.deepEqual(found(session(call(1, "Bash", { command: "ls" }, "a.ts"), "Renamed the file.")), []);
+});
+
+test("nothing is said when an unknown command may have been the run or the push", () => {
+	for (const command of ["./gradlew test", "npx playwright test", "dotnet test", "pnpm check", "./ship.sh"]) assert.deepEqual(found(session(call(1, "Bash", { command }, "ok"), "All tests pass, types are clean, pushed.")), [], command);
 });
 
 test("nothing is said when a helper may have run the tests in a file that was not loaded", () => {

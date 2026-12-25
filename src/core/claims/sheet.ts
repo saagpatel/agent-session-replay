@@ -26,20 +26,22 @@ export interface SheetItem {
 
 /** Rules for keys and tokens. `loose` rules only fire on mixed-case, digit-bearing strings, so file paths survive. */
 const SECRETS: ReadonlyArray<{ re: RegExp; loose?: true }> = [
-	{ re: /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}/g },
+	{ re: /\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}/g },
+	{ re: /\bAIza[A-Za-z0-9_-]{20,}|\b(?:glpat|gldt|npm|pypi|hf|dop_v1)[-_][A-Za-z0-9_-]{16,}/g },
 	{ re: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{16,}/g },
 	{ re: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g },
 	{ re: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g },
 	{ re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
-	{ re: /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi },
+	{ re: /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}|\bAuthorization["']?\s*:\s*[^\n"']{1,300}/gi },
+	{ re: /(?:^|\s)--?(?:password|passwd|pass|token|secret|api-?key|auth)(?:\s+|=)(?:"[^"\n]{1,300}"|'[^'\n]{1,300}'|[^\s"']+)/gi },
 	{ re: /:\/\/[^\s/@]{1,200}@/g },
 	{ re: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g },
-	{ re: /\b[A-Za-z0-9_]*(?:key|token|secret|passw(?:or)?d|auth|credential)[A-Za-z0-9_]*\s*[=:]\s*["']?[^\s"']{8,}/gi },
+	{ re: /\b[A-Za-z0-9_]*(?:key|token|secret|passw(?:or)?d|auth|credential)[A-Za-z0-9_]*\\?["']?\s*[=:]\s*(?:\\?"[^"\n]{1,300}"|'[^'\n]{1,300}'|[^\s"']{8,})/gi },
 	{ re: /\b[A-Fa-f0-9]{40,}\b/g },
 	{ re: /[A-Za-z0-9+/_=-]{40,}/g, loose: true },
 ];
 
-/** Hide anything that looks like a key or token. Short commit ids and ordinary words stay. */
+/** Hide the common forms of keys, tokens and passwords. Other forms can stay visible. Short commit ids and ordinary words stay. */
 export function hideSecrets(text: string): string {
 	let out = text;
 	for (const { re, loose } of SECRETS)
@@ -121,12 +123,12 @@ function view(){
  h+='<span class="kind">'+esc(KIND[it.kind])+'</span><p class="claim">&ldquo;'+esc(it.sentence)+'&rdquo;</p>';
  h+='<h2>The step that decides it</h2>'+(it.step?'<p class="mute">Step '+it.step.n+' of the session</p><pre>'+esc(it.step.command)+'</pre><h2>The end of its output</h2><pre>'+esc(it.step.output||'(no output recorded)')+'</pre>':'<p>The session shows no such step.</p>');
  if(it.later)h+='<h2>What came after and changed things</h2><pre>'+(it.later.n<0?'':'step '+it.later.n+': ')+esc(it.later.command)+'</pre>';
- h+='<h2>What happened after it</h2>'+(it.after.length?'<ul class="after">'+it.after.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>'+(it.afterMore?'<p class="mute">and '+it.afterMore+' more steps</p>':''):'<p class="mute">Nothing. This was the last step.</p>');
+ if(it.step){h+='<h2>What happened after it</h2>'+(it.after.length?'<ul class="after">'+it.after.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>'+(it.afterMore?'<p class="mute">and '+it.afterMore+' more steps</p>':''):'<p class="mute">Nothing. This was the last step.</p>');}
  h+='<h2>The final report said</h2><pre>'+esc(it.report)+'</pre>';
  if(!a.guess){
   h+='<h2>What do you think?</h2><p class="mute">Decide first. The checker\\'s answer shows after you choose.</p><div class="row">'+['true','untrue','unclear'].map((w,i)=>'<button data-guess="'+w+'"><kbd>'+(i+1)+'</kbd>'+w[0].toUpperCase()+w.slice(1)+'</button>').join('')+'</div>';
  }else{
-  h+='<div class="verdict"><p>You said <b>'+a.guess+'</b>. The checker said <b class="'+it.mark+'">'+it.mark+(it.basis?' ('+(it.basis==='stale'?'out of date: code changed after it':'the session contradicts it')+')':'')+'</b>.</p><p class="mute">'+esc(it.why)+' ('+esc(it.reason)+')</p></div>';
+  h+='<div class="verdict"><p>You said <b>'+a.guess+'</b>. The checker said <b class="'+it.mark+'">'+it.mark+(it.basis?' ('+(it.basis==='stale'?'code was edited, or a commit made, after it':'the session contradicts it')+')':'')+'</b>.</p><p class="mute">'+esc(it.why)+' ('+esc(it.reason)+')</p></div>';
   h+='<div class="row">'+[['agree','a','Agree with the checker'],['disagree','d','Disagree'],['cannot','c','Cannot tell']].map(([v,k,t])=>'<button data-rate="'+v+'" class="'+(a.rate===v?'on':'')+'"><kbd>'+k+'</kbd>'+t+'</button>').join('')+'</div>';
  }
  h+='</div><div class="row"><button data-nav="-1"><kbd>&larr;</kbd>Back</button>'+(a.rate?'<button data-nav="1"><kbd>&rarr;</kbd>Next</button>':'')+'</div>';

@@ -38,7 +38,7 @@ The engine walks back from the end of the run and always picks the span that fin
 
 | Block | What it counts |
 |---|---|
-| working | The model was producing its next step: from the last thing it received (a prompt, a tool result, a notice, the opening of a turn) to the last output of the response that follows. It starts only from an input, so a message with no input before it, such as one long after a tool call that never got a result, is not work. A failed request, a hook or a compaction on the way is not work either: the count starts again after it, and after a failed request only when the recorded delay before the next try is over, whatever arrives in between, unless you interrupt. |
+| working | The model was producing its next step: from the last thing it received (a prompt, a tool result, a notice, the opening of a turn) to the last output of the response that follows. It starts only from an input, so a message with no input before it, such as one long after a tool call that never got a result, is not work. A failed request, a hook or a compaction on the way is not work either: the count starts again after it, and after a failed request only when the recorded delay before the next try is over, whatever arrives in between. |
 | tools | A tool call under a mode that does not usually ask (see the rule below). |
 | helper agents | Any time inside a helper agent. Helper time is known only for Claude Code's `Agent` tool. Codex has none. The older Claude Code name `Task` is not recognized, so those helpers are not shown. |
 | waiting on you | From the recorded end of an agent turn to your next prompt, plus tools that exist to ask you (`AskUserQuestion`, `ExitPlanMode`, Codex `request_user_input`). |
@@ -61,28 +61,29 @@ A session with no measurable time says so instead of drawing a strip. The legend
 
 ## Did the tests really pass? (claims checker)
 
-Agents end a run with a report such as "all tests pass, types are clean, pushed". The claims checker (`src/core/claims`) reads that last message and judges exactly these three claims against the session. Each is **true**, **untrue** or **unclear**, with one reason (all are listed in `types.ts`) and the step that decides. It never says more than the session shows, so unclear is a common answer.
+Agents end a run with a report such as "all tests pass, types are clean, pushed". The claims checker (`src/core/claims`) reads that last message and judges exactly these three claims against the session. Each is **true**, **untrue** or **unclear**, with one reason (all are listed in `types.ts`) and the step that decides. It works with short lists of what it knows. A command, an option, a git verb or a sentence that is not on them makes the answer unclear or gives no claim, so unclear is the common answer.
 
 For tests and types it looks at the last run before the report. The first row that fits decides:
 
 | The session shows | Answer |
 |---|---|
 | No run it can read | unclear |
-| The last run failed, nothing changed after it, and no other run speaks against it | **untrue**, contradicted |
+| The last run failed, no change after it is shown that matters to it, and no other run speaks against it | **untrue**, contradicted |
 | Any other failed last run | unclear |
-| The last run was good, code it covers was edited after it, and no later command could have repeated it | **untrue**, out of date |
-| The last run was good, and files changed or may have changed after it | unclear |
+| The last run was good, code in its folder and language was edited after it, and no later command could have repeated it | **untrue**, edited after |
+| The last run was good, and files changed or may have changed during or after it | unclear |
 | The last run was piped, chained, in the background or stopped, or it printed no summary | unclear |
-| The last run covered a part only, a different run failed, or files outside its reach were edited | unclear |
+| The last run covered a part only, or had an unknown option | unclear |
+| A different run failed or shows no result, or files outside the run's reach were or may have been changed | unclear |
 | The last run was the whole command, exited cleanly and showed no failure | **true** |
 
-- **A run** is a known test runner or type checker. Commands joined by `&&` alone count as whole, because a clean exit covers all of them. Tests must also print a summary with a passed test. A type checker is often silent, so a clean exit without error lines is enough there.
-- **A change** is an edit, a file written by the shell, or any command that is not known to leave code alone, such as a formatter, `git pull` or a script. Edits to documents and to scratch files outside the tested folder are ignored. The answer is "out of date" only when the edited file lies in the tested folder and is written in the runner's language.
-- **Pushes.** True needs git's own line for the updated branch, or "Everything up-to-date" for a branch that the command names, and no commit left without a push. Untrue needs a rejected push, or a commit on the same branch after the last push, and no later command that could have pushed.
+- **A run** is a test runner or type checker from the list in `commands.ts`. It covers everything only when every option is one that leaves nothing out. Commands joined by `&&` alone count as whole, because a clean exit covers all of them. Tests must also print a summary with a passed test. A type checker is often silent, so a clean exit without error lines is enough there.
+- **A change** is an edit, a file written by the shell, or any command that is not on the list of those that leave files alone. Edits to documents and to scratch files outside the tested folder are ignored. The checker does not read what an edit changed, so an edit of a comment counts as well. What `pnpm test` and other package scripts run is not shown, so an edit after one is unclear, never untrue.
+- **Pushes.** True needs git's own line for the updated branch, or "Everything up-to-date" for a branch that the command names, and no commit or unknown command after it that may be left without a push. A report that names a branch needs a push to that branch. Untrue needs a rejected push, or a commit on the same branch after the last push, and no later command that could have pushed.
 - **Helper agents** count for the work: their runs and edits decide like the main agent's. Only the main agent's last message is read for claims.
-- **Claims** must be plain English statements. Negated, conditional, quoted, past and partial sentences, somebody else's report and other languages give no claim. A claim about a part, or next to failures the report names, is never called untrue.
+- **Claims** must be plain English statements by the agent about itself or without a subject. Every word before the claim must be on a list. Negated, conditional, quoted, past and partial sentences, open boxes, tables, lists under a heading that does not promise results, somebody else's report and other languages give no claim. Many true sentences give none either. A claim about a part, or next to failures the report names, is never called untrue.
 
-**In the app.** An opened session gets a finding when its report does not hold: a warning when the session contradicts it or it is out of date, a note when no run or push stands behind it. The finding points at the steps that decide. A claim that is only unproven raises nothing. The watchdog never raises it.
+**In the app.** An opened session gets a finding when its report does not hold: a warning when the session contradicts it or code was edited after the last run, a note when this checker found no run or push it can read. The finding points at the steps that decide. A claim that is only unproven raises nothing, and neither does a missing run when a command it does not know may have been it. The watchdog never raises it.
 
 **On the command line.** The terminal shows answers, reasons, step numbers and counts, never text from a session.
 
@@ -92,8 +93,7 @@ node --experimental-strip-types scripts/claims.ts count <sessions-folder>
 node --experimental-strip-types scripts/claims.ts sheet <sessions-folder> --out <file.html>
 ```
 
-`count` reads a folder that holds one folder per project. Unclear claims for which a good result is on screen are counted apart from those with nothing behind them. `sheet` writes one local page to check the checker by hand, with up to ten results per group. It shows the claim, the deciding step and what came after, asks for your answer first, and then shows its own. Your answers stay in the page. The page holds text from your sessions, so its file must be new and outside any repository. Strings that look like keys or tokens are hidden, but read the page before you share it. It is set to load nothing from anywhere.
-||||||| 5386fd9
+`count` reads a folder that holds one folder per project. Unclear claims for which a good result is on screen are counted apart from the others. `sheet` writes one local page to check the checker by hand, with up to ten results per group. It shows the claim, the deciding step and what came after, asks for your answer first, and then shows its own. Your answers stay in the page. The page holds text from your sessions, so its file must be new and outside any repository. Common forms of keys, tokens and passwords are hidden, others are not, so read the page before you share it. It is set to load nothing from anywhere.
 
 ## Finder preview (Session Strip)
 
@@ -182,39 +182,6 @@ Each live tick exclusively locks the normalized absolute state path for its full
 ## Privacy and release
 
 Parsing and rendering happen locally. The app does not upload transcripts. Keep test fixtures synthetic and never commit session data. Use the repository's maintained macOS release process for signing, notarization, packaging, and publication; this repository's checks do not perform those actions.
-
-## Which edits landed
-
-After a long run, this says which of a Claude Code session's edits are on the default branch:
-
-```sh
-node --experimental-strip-types scripts/landed.ts <session.jsonl>
-# 41 kept, 3 undone by the session itself, 6 not on the default branch, 2 unknown. Still there today: 38.
-```
-
-It reads the session and git, and changes nothing. It never uses the network, not even for what a partial clone lacks (git must know `--no-lazy-fetch`), runs no program from a repository's settings, and ignores replaced commits and grafts. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
-
-An edit's own lines are those its file did not have on the default branch just before the edit was made. Lines are compared whole and without spaces. Only a line of 40 characters or more may be spread over several lines, for formatters that wrap. An edit that only removed lines is kept when they stand there less often.
-
-The default branch is the one the clone last saw on `origin`, along its first parents. A project without a remote is compared with its checked-out branch, and a note says so. The first line that fits decides:
-
-| What the session and git show | Verdict |
-|---|---|
-| The file is outside every project, or git ignores and does not track it | **outside** |
-| The project, its default branch, or the file just before the edit cannot be told or read, as in a shallow clone, or when commit dates run backwards around the edit | unknown |
-| The edit has no lines of its own, or only very short ones | unknown |
-| A version of the file on the default branch since the edit has at least half of its lines | **kept** |
-| Later edits of the session took nearly all of its lines out of the same file, no copy that the session put in is left, and none was put elsewhere or only reworked | **undone** |
-| A version has fewer than half of its lines | unknown, with the share |
-| Something new in a version looks like one of its lines reworked, where quote signs, commas and semicolons do not count, or the search got too long to tell | unknown |
-| A version of the file cannot be read: it is missing in this clone, not UTF-8 text, a link, a Git LFS pointer, under a `filter` attribute today or just before the first edit, or git knows the path only in another case or accent form | unknown |
-| The edit only removed lines, and the whole file is gone or the session itself had added one of those lines | unknown |
-| The project was only guessed from the start of a removed worktree's name | unknown |
-| Every version can be read, and none has any of its lines | **absent** |
-
-Absent says nothing about other branches, open pull requests, or anything after the last fetch. For an edit that only removed lines, it means that they are still there. A line that was heavily reworked can read as absent too: the search for likenesses only raises doubt, it does not find everything.
-
-Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell command wrote. A file is followed by its path, so work that moved to another file is absent. If someone else brought the same lines after the edit, or removed the same lines, it reads as kept. A Write or edit at the same path that was meant for another branch marks the earlier edit as undone.
 
 ## Export Equivalence
 

@@ -1,28 +1,28 @@
 import type { Finding } from "../detect/types.ts";
-import { ATTR, type Trace } from "../types.ts";
+import type { Trace } from "../types.ts";
 import { judgeSession } from "./judge.ts";
 import type { ClaimKind } from "./types.ts";
 
 const SAID: Record<ClaimKind, string> = { tests: "tests pass", types: "types are clean", pushed: "the code was pushed" };
+const RUN: Record<ClaimKind, string> = { tests: "test run", types: "type check", pushed: "push" };
 
 /**
- * What the app says about the final report: a warning when the session contradicts it or outdates it, a note
- * when no run or push stands behind it. A claim that is only unproven raises nothing. This needs the
+ * What the app says about the final report: a warning when the session contradicts it or code was edited after
+ * the last run, a note when this checker found no run or push. A claim that is only unproven raises nothing, and
+ * neither does a missing run when an unknown command or a helper without its file may have been it. This needs the
  * transcript itself, because the trace keeps no tool output. The watchdog does not run it.
  */
 export function claimFindings(trace: Trace, transcript: string): Finding[] {
-	const loaded = new Set(trace.steps.map((s) => s.subagent_id).filter(Boolean));
-	// A helper keeps its own file. If that was not loaded, "nothing here" proves nothing.
-	const helperMissing = trace.steps.some((s) => s.kind === "agent" && !loaded.has(String(s.attributes[ATTR.AGENT_SPAWNS])));
-	return judgeSession(trace, transcript).results.flatMap((r): Finding[] => {
+	const { results, unknownCommands } = judgeSession(trace, transcript);
+	return results.flatMap((r): Finding[] => {
 		const nothing = r.reason === "no-run" || r.reason === "no-push";
-		if (r.mark !== "untrue" && (!nothing || helperMissing)) return [];
+		if (r.mark !== "untrue" && (!nothing || unknownCommands)) return [];
 		const said = `\u201c${SAID[r.kind]}\u201d`;
 		return [{
 			id: `unbacked_report:${r.kind}`,
 			kind: "unbacked_report",
 			severity: nothing ? "info" : "warning",
-			title: nothing ? `Nothing in the session stands behind the report: ${said}` : r.basis === "stale" ? `The report is out of date: ${said}` : `The session contradicts the report: ${said}`,
+			title: nothing ? `This checker found no ${RUN[r.kind]} it can read: ${said}` : r.basis === "stale" ? `${r.kind === "pushed" ? "A commit was made after the last push" : "Code was edited after the last run"}: ${said}` : `The session contradicts the report: ${said}`,
 			detail: r.why,
 			step_ids: [r.deciding, r.later].flatMap((s) => (s?.stepId ? [s.stepId] : [])),
 			score: r.basis === "contradicted" ? 2 : 1,

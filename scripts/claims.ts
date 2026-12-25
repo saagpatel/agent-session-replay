@@ -49,7 +49,7 @@ function count(root: string): void {
 	eachClaim(root, ({ results }) => all.push(...results));
 	for (const kind of [...CLAIM_KINDS, undefined]) {
 		const some = all.filter((r) => !kind || r.kind === kind), of = (test: (r: ClaimResult) => boolean) => some.filter(test).length;
-		console.log(`${(kind ?? "all").padEnd(7)}${String(some.length).padStart(5)} claims: true ${of((r) => r.mark === "true")}, untrue ${of((r) => r.mark === "untrue")} (contradicted ${of((r) => r.basis === "contradicted")}, out of date ${of((r) => r.basis === "stale")}), unclear ${of((r) => r.mark === "unclear")} (a good result is shown for ${of((r) => groupOf(r) === GROUPS[2])})`);
+		console.log(`${(kind ?? "all").padEnd(7)}${String(some.length).padStart(5)} claims: true ${of((r) => r.mark === "true")}, untrue ${of((r) => r.mark === "untrue")} (contradicted ${of((r) => r.basis === "contradicted")}, edited or committed after ${of((r) => r.basis === "stale")}), unclear ${of((r) => r.mark === "unclear")} (a good result is shown for ${of((r) => groupOf(r) === GROUPS[2])})`);
 	}
 	if (all.length) console.log(`reasons: ${tally(all.map((r) => r.reason))}`);
 }
@@ -96,7 +96,7 @@ try {
 	else if (args.length === 1 && args[0]!.endsWith(".jsonl")) {
 		const { results } = judgeFile(resolve(args[0]!));
 		if (!results.length) console.log("The final report makes no plain claim about tests, types or a push.");
-		for (const r of results) console.log(`${r.kind}: ${r.mark}${r.basis ? ` (${r.basis === "stale" ? "out of date" : r.basis})` : ""}. ${r.why}${r.deciding && r.deciding.index >= 0 ? ` Deciding step: ${r.deciding.index}.` : ""}${r.later && r.later.index >= 0 ? ` Then step ${r.later.index}.` : ""}`);
+		for (const r of results) console.log(`${r.kind}: ${r.mark}${r.basis ? ` (${r.basis === "stale" ? "edited or committed after" : r.basis})` : ""}. ${r.why}${r.deciding && r.deciding.index >= 0 ? ` Deciding step: ${r.deciding.index}.` : ""}${r.later && r.later.index >= 0 ? ` Then step ${r.later.index}.` : ""}`);
 	} else throw new Error(USAGE);
 } catch (error) {
 	// A system error's text holds a path, so only its code is shown.
