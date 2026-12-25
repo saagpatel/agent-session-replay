@@ -93,6 +93,17 @@ node --experimental-strip-types scripts/claims.ts sheet <sessions-folder> --out 
 ```
 
 `count` reads a folder that holds one folder per project. Unclear claims for which a good result is on screen are counted apart from those with nothing behind them. `sheet` writes one local page to check the checker by hand, with up to ten results per group. It shows the claim, the deciding step and what came after, asks for your answer first, and then shows its own. Your answers stay in the page. The page holds text from your sessions, so its file must be new and outside any repository. Strings that look like keys or tokens are hidden, but read the page before you share it. It is set to load nothing from anywhere.
+||||||| 5386fd9
+
+## Finder preview (Session Strip)
+
+The `quicklook/` folder holds a small macOS app and a Quick Look extension. Select a saved Claude Code session (`.jsonl`) in Finder and press Space. You see one strip of its tool calls, red where a call failed, plus the run length and the last message. Other `.jsonl` files show their first lines as plain text.
+
+- Each tick is one `tool_use` entry of a message in the file. A long session merges neighbouring calls into one tick, and a failure or a missing result always stays visible. A failed call is one whose result has `is_error` set. A call with no result is drawn hollow, or as a ring where ticks are narrow. The words below give the exact counts, and say when lines could not be read.
+- It is read-only and sandboxed, has no network entitlement, and reads the file line by line. A line over 32 MiB is skipped and counted.
+- The parser is a plain Swift package with tests: `cd quicklook && swift test`. The command line tool `session-strip FILE` prints the counts.
+- Build the app with `quicklook/scripts/build.sh WORKDIR`. It is signed ad hoc for local use only.
+- macOS decides which preview wins for `.jsonl`, so the preview may not appear until the app has been opened once and Quick Look is reset with `qlmanage -r`. It cannot appear while another app's own type for `.jsonl` wins.
 
 ## Run Diff (experimental)
 
