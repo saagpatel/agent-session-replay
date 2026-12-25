@@ -387,7 +387,7 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	for (const label of ["working", "tools", "helper agents", "waiting on you", "tool or permission", "unexplained"]) {
 		assert.match(html, new RegExp(`time-strip__name">${label}<`), `legend lists ${label}`);
 	}
-	// A block under 4 percent is too thin to label in the bar but keeps its legend row and time.
+	// A block under 12 percent has no name in the bar but keeps its legend row and time.
 	assert.match(html, /time-strip__name">unexplained<\/span><span class="time-strip__time">5\.0 s</);
 	assert.doesNotMatch(html, /seg-text">unexplained</);
 	// Step ids are for the command line. The screen says it in words, or not at all.
@@ -400,6 +400,24 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	assert.ok(messyStrip.notes.length > 0, "the command line still gets the details");
 	assert.match(messyHtml, /2 steps without a time of their own are left out\./);
 	assert.doesNotMatch(messyHtml, /[0-9a-f]{8}-[0-9a-f]{4}|top level|Examples/);
+	// The legend and the screen reader text round alike; a block of zero keeps a row that says so.
+	const legend = [...html.matchAll(/time-strip__pct">([^<]*)</g)].map((m) => m[1]);
+	assert.deepEqual([...html.match(/role="img" aria-label="[^"]*"/)![0].matchAll(/, ([<\d.]+%)/g)].map((m) => m[1]), legend);
+	const turn = (s: number, type: string, message: object) => JSON.stringify({ type, sessionId: "z", uuid: `z${s}`, timestamp: new Date(Date.UTC(2026, 0, 1, 10, 0, s)).toISOString(), message });
+	const small = renderToStaticMarkup(<TimeStripView strip={buildTimeStrip(parseTranscript([turn(0, "user", { role: "user", content: "go" }), turn(10, "assistant", { role: "assistant", id: "m", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" }), turn(70, "user", { role: "user", content: "again" }), turn(75, "assistant", { role: "assistant", id: "n", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" })].join("\n")).trace)} />);
+	assert.equal(small.match(/<li class="is-zero">/g)?.length, 4);
+	assert.equal(small.match(/time-strip__time">0 s<\/span><span class="time-strip__pct">0%</g)?.length, 4);
+	assert.match(small, /of 1 min in all/);
+	// App builds the strip for every opened session and draws it under the run header.
+	const appSource = readFileSync("src/ui/App.tsx", "utf8");
+	assert.match(appSource, /strip: buildTimeStrip\(trace\)/);
+	assert.match(appSource, /<RunHeader[\s\S]*?\/>\s*<TimeStripView strip=\{loaded\.strip\} \/>/);
+	// The app puts the main transcript first, however large the helper file is.
+	const mainRow = JSON.stringify({ type: "assistant", sessionId: "q", uuid: "m1", timestamp: "2026-01-01T10:00:00.000Z", message: { content: [{ type: "text", text: "main" }] } });
+	const helperRow = JSON.stringify({ type: "assistant", isSidechain: true, agentId: "h", sessionId: "q", uuid: "h1", timestamp: "2026-01-01T10:00:01.000Z", message: { content: [{ type: "text", text: "x".repeat(2000) }] } });
+	const both = await combine([dropped("h.jsonl", "h.jsonl", helperRow), dropped("m.jsonl", "m.jsonl", mainRow)]);
+	assert.equal(both?.name, "m.jsonl +1");
+	assert.ok(both?.text.startsWith(mainRow));
 	const empty = buildTimeStrip(parseTranscript(JSON.stringify({ type: "user", sessionId: "s", uuid: "u", timestamp: "2026-01-01T00:00:00.000Z", message: { role: "user", content: "hi" } })).trace);
 	assert.match(renderToStaticMarkup(<TimeStripView strip={empty} />), /No measurable time in this session\./);
 }

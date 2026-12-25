@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 
 import { parseJsonl } from "../../core/jsonl.ts";
+import { mainFirst } from "../../core/parse.ts";
 
 const JSONL = /\.jsonl?$/i;
 const RECORDER_FILE = /\.afr\.jsonl?$/i;
@@ -92,9 +93,12 @@ export async function combine(
 	}
 	const jsonl = files.filter((f) => JSONL.test(f.name));
 	if (jsonl.length === 0) return null;
-	jsonl.sort((a, b) => b.size - a.size); // largest = the main transcript
-	const texts = await Promise.all(jsonl.map((f) => f.text()));
-	const main = jsonl[0]?.name ?? "session";
+	jsonl.sort((a, b) => b.size - a.size);
+	const loaded = await Promise.all(jsonl.map(async (f) => ({ name: f.name, text: await f.text() })));
+	// The main transcript is the largest file that is not a helper's; it goes first.
+	const ordered = mainFirst(loaded);
+	const texts = ordered.map((f) => f.text);
+	const main = ordered[0]?.name ?? "session";
 	const ids = new Set<string>();
 	for (const text of texts) {
 		for (const row of parseJsonl(text)) {

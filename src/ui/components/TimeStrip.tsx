@@ -1,7 +1,7 @@
-import { BLOCK_LABELS, fmtSpan, type BlockKind, type TimeStrip as Strip } from "../../core/wait-anatomy/time-strip.ts";
+import { BLOCK_LABELS, fmtShare, fmtSpan, type BlockKind, type TimeStrip as Strip } from "../../core/wait-anatomy/time-strip.ts";
 
-/** Under this share a block is too thin to read in the bar; the legend still lists it. */
-const THIN = 0.04;
+/** A block gets its name written in the bar from this share up; thinner ones are in the legend only. */
+const NAMED_FROM = 0.12;
 
 export function TimeStripView({ strip }: { strip: Strip }) {
 	if (!strip.measurable) {
@@ -26,7 +26,7 @@ export function TimeStripView({ strip }: { strip: Strip }) {
 						style={{ flexGrow: b.ms }}
 						title={`${b.label}: ${b.text}`}
 					>
-						{b.share >= THIN * 3 ? <span className="time-strip__seg-text">{b.label}</span> : null}
+						{b.share >= NAMED_FROM ? <span className="time-strip__seg-text">{b.label}</span> : null}
 					</span>
 				))}
 			</div>
@@ -35,8 +35,8 @@ export function TimeStripView({ strip }: { strip: Strip }) {
 					<li key={b.kind} className={b.ms === 0 ? "is-zero" : undefined}>
 						<span className={`time-strip__swatch block--${b.kind}`} aria-hidden="true" />
 						<span className="time-strip__name">{BLOCK_LABELS[b.kind as BlockKind]}</span>
-						<span className="time-strip__time">{b.ms === 0 ? "0 s" : b.text}</span>
-						<span className="time-strip__pct">{b.ms === 0 ? "" : b.share < 0.001 ? "<0.1%" : `${(b.share * 100).toFixed(1)}%`}</span>
+						<span className="time-strip__time">{b.text}</span>
+						<span className="time-strip__pct">{fmtShare(b.share)}</span>
 					</li>
 				))}
 			</ul>

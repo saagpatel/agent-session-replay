@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from "node:fs";
 import { resolve, join } from "node:path";
-import { parseTranscript } from "../src/core/parse.ts";
+import { mainFirst, parseTranscript } from "../src/core/parse.ts";
 import { toWaitTrace } from "../src/core/wait-anatomy/export.ts";
 import { measureSession } from "../src/core/wait-anatomy/time-strip.ts";
 
@@ -19,7 +19,9 @@ if (args.length !== 3 || args[1] !== "--out" || !args[0] || !args[2]) {
 	console.error("Usage: node --experimental-strip-types scripts/wait-anatomy.ts <session.jsonl> --out <dir>");
 	process.exit(1);
 }
-const { trace } = parseTranscript(readFileSync(args[0], "utf8"), readSidechains(args[0]));
+// The same file order as the app: the main thread first, then the helper files.
+const [main, ...helpers] = mainFirst([readFileSync(args[0], "utf8"), ...readSidechains(args[0])].map((text) => ({ text })));
+const { trace } = parseTranscript(main!.text, helpers.map((file) => file.text));
 const { strip, analysis, path } = measureSession(trace);
 console.log(strip.sentence);
 if (!strip.measurable || !analysis) process.exit(0);
