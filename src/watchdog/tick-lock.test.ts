@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import crypto from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -18,7 +20,7 @@ function folder(t: TestContext) {
 	const root = mkdtempSync(join(tmpdir(), "watchdog-tick-lock-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const state = join(root, "state.json");
-	return { root, state, lock: `${state}.lock`, guard: `${state}.guard` };
+	return { root, state, lock: `${state}.lock`, guard: join(`${state}.guard`, "db") };
 }
 
 function quiet(t: TestContext): string[] {
@@ -118,6 +120,7 @@ test("a link or a pipe at either path stops the tick at once and stays", { timeo
 	for (const which of ["lock", "guard"] as const) {
 		const { root, state, ...paths } = folder(t);
 		const target = join(root, "target");
+		mkdirSync(`${state}.guard`);
 		writeFileSync(target, which === "lock" ? LEFT : "");
 		symlinkSync(target, paths[which]);
 		assert.notEqual(otherProcess(state), "entered");
@@ -130,10 +133,62 @@ test("a link or a pipe at either path stops the tick at once and stays", { timeo
 });
 
 test("a guard path with something else in it is left alone", (t) => {
-	const { state, guard, lock } = folder(t);
+	const { root, state, guard, lock } = folder(t);
+	mkdirSync(`${state}.guard`);
 	writeFileSync(guard, "notes");
 	assert.throws(() => acquireTickLock(state), /left alone/);
 	assert.equal(readFileSync(guard, "utf8"), "notes");
+	assert.equal(existsSync(lock), false);
+	for (const make of [
+		(path: string) => writeFileSync(path, "notes"),
+		(path: string) => symlinkSync(root, path),
+	]) {
+		rmSync(`${state}.guard`, { recursive: true });
+		make(`${state}.guard`);
+		assert.throws(() => acquireTickLock(state), /left alone/);
+		assert.equal(existsSync(lock), false);
+		assert.equal(existsSync(join(root, "db")), false);
+	}
+});
+
+for (const ending of ["-journal", "-wal", "-shm"]) {
+	test(`a file that SQLite would take for its own (${ending}) keeps its content`, (t) => {
+		const { state, guard } = folder(t);
+		const beside = `${state}.guard${ending}`; // next to the folder it is nobody's business
+		writeFileSync(beside, "notes");
+		acquireTickLock(state)();
+		assert.equal(readFileSync(beside, "utf8"), "notes");
+		writeFileSync(`${guard}${ending}`, "notes");
+		assert.throws(() => acquireTickLock(state), /left alone/);
+		assert.equal(readFileSync(`${guard}${ending}`, "utf8"), "notes");
+	});
+}
+
+test("another file in the guard folder, as the Finder leaves one, is no obstacle", (t) => {
+	const { state } = folder(t);
+	mkdirSync(`${state}.guard`);
+	writeFileSync(join(`${state}.guard`, ".DS_Store"), "x");
+	acquireTickLock(state)();
+	assert.deepEqual(readdirSync(`${state}.guard`).sort(), [".DS_Store", "db"]);
+});
+
+test("a state file with a very long name works", (t) => {
+	const { root } = folder(t);
+	const name = "s".repeat(220);
+	const release = acquireTickLock(join(root, name));
+	assert.deepEqual(readdirSync(root).sort(), [`${name}.guard`, `${name}.lock`]);
+	release();
+});
+
+test("a draft name that is taken stays as it is", (t) => {
+	const { root, state, lock } = folder(t);
+	const taken = join(root, `.lock-${TOKEN}`);
+	writeFileSync(taken, "notes");
+	t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+	t.mock.method(crypto, "randomUUID", () => TOKEN);
+	syncBuiltinESMExports();
+	assert.throws(() => acquireTickLock(state), /EEXIST/);
+	assert.equal(readFileSync(taken, "utf8"), "notes");
 	assert.equal(existsSync(lock), false);
 });
 

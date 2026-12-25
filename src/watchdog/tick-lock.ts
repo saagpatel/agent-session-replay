@@ -1,7 +1,7 @@
 import {
-	closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, unlinkSync, writeFileSync,
+	closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, unlinkSync, writeFileSync,
 } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
@@ -20,21 +20,32 @@ function ifThere<T>(read: () => T): T | undefined {
 }
 
 /**
- * Hold the guard file for this process. SQLite takes a file lock that the system itself releases
- * when the process ends, however it ends, so there is never a leftover to judge. Nothing is
- * stored: the file stays empty and stays in place. Removing it while a watchdog runs would
- * break the lock.
+ * Hold the guard for this process. SQLite takes a file lock that the system itself releases when
+ * the process ends, however it ends, so there is never a leftover to judge. Nothing is stored:
+ * the database stays empty and stays in place, in a folder of its own. Removing it while a
+ * watchdog runs would break the lock.
  */
-function holdGuard(path: string): () => void {
+function holdGuard(folder: string): () => void {
+	try {
+		mkdirSync(folder, { mode: 0o700 });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	}
+	const path = join(folder, "db");
+	const foreign = (what: string): Error => new Error(`${what} is not the watchdog's and was left alone`);
+	if (!lstatSync(folder).isDirectory()) throw foreign(folder);
+	// SQLite deletes files with these names when the database is empty. This code never makes one.
+	const side = readdirSync(folder).find((name) => name.toLowerCase().startsWith("db-"));
+	if (side) throw foreign(join(folder, side));
 	// Checked by name: opening and closing the file here could release a lock this process holds.
 	const found = ifThere(() => lstatSync(path));
-	if (found && (!found.isFile() || found.size > 0)) throw new Error(`${path} holds something else and was left alone`);
+	if (found && (!found.isFile() || found.size > 0)) throw foreign(path);
 	const guard = new DatabaseSync(path);
 	try {
 		guard.exec("PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE"); // no journal file beside it
 	} catch (error) {
 		guard.close();
-		if ((error as { errcode?: number }).errcode === 5) throw owned(path); // SQLITE_BUSY
+		if ((error as { errcode?: number }).errcode === 5) throw owned(folder); // SQLITE_BUSY
 		throw error;
 	}
 	return () => guard.close();
@@ -70,22 +81,21 @@ function guardedOwner(contents: string): number | undefined {
 
 /** Creates the lock with its whole content in one step, so a kill never leaves half a lock. */
 function createLock(path: string, contents: string, token: string): void {
-	const draft = `${path}.${token}`;
+	// Not named after the state file: its name may already be close to the system's limit.
+	const draft = join(dirname(path), `.lock-${token}`);
+	const file = openSync(draft, "wx", 0o600); // from here on the draft is ours to remove
 	try {
-		const file = openSync(draft, "wx", 0o600);
 		try {
 			writeFileSync(file, contents, "utf8");
 			fsyncSync(file); // nor does a power cut
 		} finally {
 			closeSync(file);
 		}
-		try {
-			linkSync(draft, path);
-		} catch (error) {
-			throw (error as NodeJS.ErrnoException).code === "EEXIST" ? owned(path) : error;
-		}
+		linkSync(draft, path); // never replaces a file
+	} catch (error) {
+		throw (error as NodeJS.ErrnoException).code === "EEXIST" ? owned(path) : error;
 	} finally {
-		try { unlinkSync(draft); } catch { /* never created, or a leftover that blocks nobody */ }
+		try { unlinkSync(draft); } catch { /* a leftover draft blocks nobody */ }
 	}
 }
 
