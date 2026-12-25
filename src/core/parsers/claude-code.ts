@@ -453,7 +453,7 @@ function buildRun(events: Json[]): Run {
 /** Text that Claude Code injects as a user event but a person did not type. */
 const INJECTED_TEXT =
 	/^(?:<(?:system-reminder|local-command-\w+|bash-input|bash-stdout|bash-stderr|task-notification|teammate-message|ci-monitor-event|user-prompt-submit-hook|command-stdout)\b|\[Request interrupted)/;
-/** Output of commands that ran on this machine and never reached the model. */
+/** Commands that a person ran on this machine, and their output. */
 const LOCAL_TEXT = /^<(?:local-command-\w+|bash-input|bash-stdout|bash-stderr)\b/;
 /** The note before a local command, in the tag of today or as the plain meta line of older versions. */
 const isCaveat = (ev: Json, text: string): boolean =>
@@ -471,7 +471,13 @@ function userText(ev: Json): string | undefined {
 	return text?.replace(LEADING_REMINDERS, "") || text;
 }
 
-/** A main-thread user event that carries what a person typed or pasted, or a slash command they ran. Not: tool results, meta or
+/** A `!` shell line in the newer form: command and output in one line that a person sent, which the model answers.
+ * The older form has the output on a line of its own and names no sender. */
+const isShellPrompt = (ev: Json, text: string): boolean =>
+	asObj(ev["origin"])["kind"] === "human" && /^<bash-input>[\s\S]*?<\/bash-input>\s*<bash-std(?:out|err)>/.test(text);
+
+/** A main-thread user event that carries what a person typed or pasted, or a slash command or
+ * newer `!` line they ran. Not: tool results, meta or
  * compact events, those of another producer (`origin.kind`), a reminder with nothing after it, hook and command-output text, sidechain messages. */
 export function isHumanPrompt(ev: Json): boolean {
 	if (ev["type"] !== "user" || ev["isSidechain"] || ev["isMeta"] || ev["isCompactSummary"]) return false;
@@ -481,7 +487,7 @@ export function isHumanPrompt(ev: Json): boolean {
 	if (blocks.some((block) => block["type"] === "tool_result")) return false;
 	const text = userText(ev);
 	if (text === undefined) return blocks.some((block) => block["type"] === "image");
-	return !INJECTED_TEXT.test(text);
+	return !INJECTED_TEXT.test(text) || isShellPrompt(ev, text);
 }
 
 /** Main-thread user events that run a local command (/model, /clear): a command whose output follows at once. */
@@ -505,7 +511,7 @@ function turnKind(ev: Json, local: boolean): TurnEvent["kind"] | undefined {
 	if (ev["type"] === "assistant") return ev["isApiErrorMessage"] || asObj(ev["message"])["model"] === "<synthetic>" ? "machine" : "output";
 	if (ev["type"] !== "user") return undefined;
 	const text = userText(ev) ?? "";
-	if (local || LOCAL_TEXT.test(text) || isCaveat(ev, text)) return undefined;
+	if (local || (LOCAL_TEXT.test(text) && !isShellPrompt(ev, text)) || isCaveat(ev, text)) return undefined;
 	if (text.startsWith("[Request interrupted")) return "end";
 	if (isHumanPrompt(ev)) return "prompt";
 	if (ev["isCompactSummary"]) return "machine";
