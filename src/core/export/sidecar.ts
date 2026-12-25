@@ -15,6 +15,8 @@ export interface Sidecar {
 		range: { from: EvidenceStep | null; to: EvidenceStep | null }; steps: EvidenceStep[];
 		captions: Array<{ id: string; kind: "shows" | "because"; text: string; refs: CaptionRef[];
 			path: EvidenceStep[]; ok: boolean; reasons: string[] }> }>;
+	/** Set by the film export: how long each card's text needs, and how long the card is fully visible. */
+	cards?: Array<{ card: string; neededMs: number; givenMs: number }>;
 }
 
 function presentationLabel(step: Step, cwd?: string | null): string {
@@ -150,6 +152,11 @@ export function renderSidecarMarkdown(sidecar: Sidecar): string {
 			else lines.push(wrap(`because ${formatCaptionRefs(caption)} (path: ${caption.path.map(number).join(" → ") || "unknown"})`));
 			for (const reason of caption.reasons.length ? caption.reasons : [""]) lines.push(wrap(`${caption.ok ? "✓" : "✗"} ${reason}`));
 		}
+	}
+	if (sidecar.cards) {
+		const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+		lines.push("", "## Reading time");
+		for (const { card, neededMs, givenMs } of sidecar.cards) lines.push(wrap(`- ${card}: needs ${seconds(neededMs)}, gets ${seconds(givenMs)}`));
 	}
 	return `${lines.join("\n")}\n`;
 }

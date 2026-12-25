@@ -6,8 +6,9 @@ import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { generateReplayFixtures } from "../src/core/export/fixtures/generate.ts";
 import { validateExport } from "../src/core/export/index.ts";
+import { MAX_CARD_MS, letterCount, readingMs } from "../src/core/export/reading-time.ts";
 import { buildSidecar } from "../src/core/export/sidecar.ts";
-import { main, planScenePages, promoteBundle, promotionFs } from "./export-replay.ts";
+import { clip, main, planScenePages, promoteBundle, promotionFs } from "./export-replay.ts";
 
 function crowdedScene() {
 	const { trace, faithful } = generateReplayFixtures().sessions[0]!;
@@ -16,20 +17,70 @@ function crowdedScene() {
 		...scene, durationMs: 3500,
 		steps: Array.from({ length: 20 }, (_, i) => ({ ...scene.steps[0]!, id: `step-${i}` })),
 		captions: Array.from({ length: 7 }, (_, i) => ({
-			...scene.captions[0]!, id: `caption-${i}`, text: i === 0 ? "Long caption. ".repeat(40).slice(0, 400) : `Caption ${i}`,
+			...scene.captions[0]!, id: `caption-${i}`, text: i === 0 ? LONG_CAPTION : `Caption ${i}`,
 		})),
 	};
 }
+/** 120 letters, 6.5 s to read. */
+const LONG_CAPTION = "Long caption. ".repeat(10).trim();
+const FADE_MS = 400;
 
-test("crowded scenes paginate every row and caption with even, minimum holds", () => {
+/** Counted apart from the planner: every letter a viewer sees on the page, step lines included. */
+function lettersOn(page: ReturnType<typeof planScenePages>[number], heading: string): number {
+	return letterCount([page.page === 1 ? heading : "", ...page.steps.map((step) => clip(step.label, 60) + step.status + (step.lane ?? "")), ...page.captions.map((caption) => caption.text)].join(""));
+}
+
+test("crowded scenes keep every row and caption, and every page lasts as long as its text needs", () => {
 	const scene = crowdedScene();
 	const pages = planScenePages(scene);
-	assert.equal(pages.length, 3);
-	assert.deepEqual(pages.map((page) => [page.steps.length, page.captions.length]), [[8, 3], [8, 3], [4, 1]]);
 	assert.deepEqual(pages.flatMap((page) => page.steps), scene.steps);
 	assert.deepEqual(pages.flatMap((page) => page.captions), scene.captions);
-	assert.deepEqual(pages.map((page) => [page.page, page.pageCount, page.durationMs]), [[1, 3, 2000], [2, 3, 2000], [3, 3, 2000]]);
-	assert.deepEqual(planScenePages({ ...scene, durationMs: 12000 }).map((page) => page.durationMs), [4000, 4000, 4000]);
+	pages.forEach((page, i) => {
+		assert.deepEqual([page.page, page.pageCount], [i + 1, pages.length]);
+		assert.ok(page.steps.length <= 8 && page.captions.length <= 3);
+		assert.equal(page.neededMs, readingMs(lettersOn(page, scene.id)));
+		assert.ok(page.neededMs <= MAX_CARD_MS);
+		assert.ok(page.durationMs >= page.neededMs + FADE_MS);
+	});
+	const slow = planScenePages({ ...scene, durationMs: 200_000 });
+	assert.ok(slow.every((page) => page.durationMs === 200_000 / slow.length), "a longer hold in the manifest still wins");
+	const short = planScenePages({ ...scene, durationMs: 1, steps: scene.steps.slice(0, 1), captions: [] });
+	assert.deepEqual(short.map((page) => page.durationMs >= 2000), [true]);
+});
+
+test("eight long step lines are split over pages instead of rushed", () => {
+	const scene = crowdedScene();
+	const steps = scene.steps.slice(0, 8).map((step) => ({ ...step, label: "word ".repeat(40) }));
+	const pages = planScenePages({ ...scene, steps, captions: [] });
+	assert.deepEqual(pages.map((page) => page.steps.length), [5, 3]);
+	assert.ok(pages.every((page) => page.neededMs <= MAX_CARD_MS));
+});
+
+test("a long label is cut on the card and says so", () => {
+	assert.equal(clip("npm  test\n", 60), "npm test");
+	const cut = clip("command ".repeat(20), 60);
+	assert.ok(cut.endsWith("…") && Array.from(cut).length <= 60);
+	assert.equal(clip("👍".repeat(70), 60), `${"👍".repeat(59)}…`);
+});
+
+test("a caption that needs a card of its own gets one, and never an empty page before it", () => {
+	const scene = { ...crowdedScene(), id: "a heading that takes some reading too" };
+	const caption = { ...scene.captions[0]!, text: "x".repeat(290) };
+	const alone = planScenePages({ ...scene, steps: [], captions: [caption] });
+	assert.deepEqual(alone.map((page) => page.captions.length), [1]);
+	const mixed = planScenePages({ ...scene, steps: scene.steps.slice(0, 2), captions: [caption] });
+	assert.deepEqual(mixed.map((page) => [page.steps.length, page.captions.length]), [[2, 0], [0, 1]]);
+});
+
+test("a card with three 400-letter captions is refused by name", () => {
+	const scene = crowdedScene();
+	const captions = scene.captions.slice(0, 3).map((caption) => ({ ...caption, text: "x".repeat(400) }));
+	assert.throws(() => planScenePages({ ...scene, captions }), (error: unknown) => {
+		assert.ok(error instanceof Error);
+		for (const { id } of captions) assert.ok(error.message.includes(`Caption ${id} needs 20.5 s to read`), error.message);
+		assert.match(error.message, /15\.0 s at most\. Shorten it to 290 letters/);
+		return true;
+	});
 });
 
 test("a 401-character caption is rejected before rendering", () => {
@@ -245,7 +296,7 @@ test("stale locks are reclaimed once; live and malformed locks fail closed", () 
 	} finally { rmSync(out, { recursive: true, force: true }); }
 });
 
-for (const failure of ["invalid manifest", "malformed manifest", "missing Chrome", "missing ffmpeg", "layout failure", "long caption"] as const) {
+for (const failure of ["invalid manifest", "malformed manifest", "missing Chrome", "missing ffmpeg", "layout failure", "long caption", "slow captions"] as const) {
 	test(`failed rerun preserves the existing bundle: ${failure}`, () => {
 		const dir = mkdtempSync(resolve(tmpdir(), "asr-bundle-test-"));
 		try {
@@ -254,6 +305,10 @@ for (const failure of ["invalid manifest", "malformed manifest", "missing Chrome
 			bundleFiles.forEach((name, i) => writeFileSync(resolve(dir, name), previous[i]!));
 			if (failure === "invalid manifest") faithful.source.digest = "mismatched";
 			if (failure === "long caption") faithful.captions[0]!.text = "x".repeat(401);
+			if (failure === "slow captions") {
+				const [first] = faithful.captions;
+				faithful.captions = ["one", "two", "three"].map((id) => ({ ...first!, id, text: "x".repeat(400) }));
+			}
 			writeFileSync(resolve(dir, "trace.json"), JSON.stringify(trace));
 			writeFileSync(resolve(dir, "manifest.json"), failure === "malformed manifest" ? "{}" : JSON.stringify(faithful));
 			const run = spawnSync(process.execPath, ["--experimental-strip-types", "scripts/export-replay.ts", resolve(dir, "trace.json"), resolve(dir, "manifest.json"), "--out", dir], {
@@ -278,6 +333,7 @@ for (const failure of ["invalid manifest", "malformed manifest", "missing Chrome
 				"invalid manifest": /Invalid manifest; refusing to render/, "malformed manifest": /invalid structure/,
 				"missing Chrome": /Chrome not found/, "missing ffmpeg": /ffmpeg not found/,
 				"layout failure": /Chrome layout check failed/, "long caption": /exceeds 400 characters/,
+				"slow captions": /Caption one needs 20\.5 s[\s\S]*Caption two[\s\S]*Caption three/,
 			}[failure];
 			assert.match(error, expected);
 			if (failure === "long caption") assert.equal(evidence.scenes[0].captions[0].text, "x".repeat(401));
@@ -326,7 +382,7 @@ if (args.includes("--dump-dom")) {
 			];
 			session.faithful.captions = Array.from({ length: 7 }, (_, i) => ({
 				id: `caption-${i}`, sceneId: "crowded", kind: "shows", refs: [ids[0]!],
-				text: i === 0 ? "Long caption. ".repeat(40).slice(0, 400) : `Caption ${i}`,
+				text: i === 0 ? LONG_CAPTION : `Caption ${i}`,
 			}));
 			if (missing) {
 				session.faithful.captions[1] = scenario === "missing shows" ? {
@@ -358,10 +414,13 @@ if (args.includes("--dump-dom")) {
 				assert.equal(evidence.verdict, missing ? "INVALID" : "VALID");
 				const markdown = readFileSync(resolve(dir, "evidence.md"), "utf8");
 				assert.ok(markdown.includes(`Verdict: ${missing ? "INVALID" : "VALID"}`));
-				const firstPages = [1, 2, 3].map((i) => readFileSync(resolve(dir, `captured-${i}.html`), "utf8"));
-				assert.deepEqual(firstPages.map((html) => (html.match(/class="step"/g) ?? []).length), [8, 8, 4]);
-				assert.deepEqual(firstPages.map((html) => (html.match(/class="caption"/g) ?? []).length), [3, 3, 1]);
-				firstPages.forEach((html, i) => assert.ok(html.includes(`page ${i + 1} of 3`)));
+				const expected = buildSidecar(session.faithful, session.trace, validateExport(session.faithful, session.trace));
+				const plan = planScenePages(expected.scenes[0]!);
+				assert.ok(plan.length >= 3);
+				const firstPages = plan.map((_, i) => readFileSync(resolve(dir, `captured-${i + 1}.html`), "utf8"));
+				assert.deepEqual(firstPages.map((html) => (html.match(/class="step"/g) ?? []).length), plan.map((page) => page.steps.length));
+				assert.deepEqual(firstPages.map((html) => (html.match(/class="caption"/g) ?? []).length), plan.map((page) => page.captions.length));
+				firstPages.forEach((html, i) => assert.ok(html.includes(`page ${i + 1} of ${plan.length}`)));
 				assert.ok(firstPages[0]!.includes(session.faithful.captions[0]!.text));
 				if (missing) {
 					const detail = scenario === "missing cause" ? "cause: unknown (id missing-cause) → effect: #2" :
@@ -376,8 +435,15 @@ if (args.includes("--dump-dom")) {
 					assert.equal(absent.id, scenario === "missing shows" ? "missing-shown" : scenario.replace(" ", "-"));
 					if (scenario !== "missing shows") assert.deepEqual(refs.map((ref: { role: string }) => ref.role), ["cause", "effect"]);
 				}
-				const expected = buildSidecar(session.faithful, session.trace, validateExport(session.faithful, session.trace));
-				let positionMs = 3500;
+				// The evidence file holds needed and given time for every card, and no card is short.
+				const cards: Array<{ card: string; neededMs: number; givenMs: number }> = evidence.cards;
+				assert.equal(cards.length, entries.filter((name) => name.startsWith("captured-")).length);
+				assert.deepEqual([cards[0]!.card, cards[1]!.card, cards.at(-1)!.card], ["title", `scene crowded, page 1 of ${plan.length}`, "evidence summary"]);
+				for (const card of cards) {
+					assert.ok(card.givenMs >= card.neededMs, card.card);
+					assert.ok(markdown.includes(`- ${card.card}: needs ${(card.neededMs / 1000).toFixed(1)} s, gets ${(card.givenMs / 1000).toFixed(1)} s`));
+				}
+				let positionMs = cards[0]!.givenMs;
 				expected.scenes.forEach((scene, i) => {
 					const durationMs = planScenePages(scene).reduce((sum, page) => sum + page.durationMs, 0);
 					assert.equal(evidence.scenes[i].positionMs, positionMs);
@@ -407,9 +473,10 @@ test("replay export produces an H.264 video with the expected duration", { skip 
 		assert.equal(probe.status, 0, probe.stderr);
 		const info = JSON.parse(probe.stdout); const stream = info.streams.find((s: { codec_type: string }) => s.codec_type === "video");
 		assert.equal(stream.codec_name, "h264"); assert.equal(stream.width, 1280); assert.equal(stream.height, 720);
-		const sidecar = buildSidecar(session.faithful, session.trace, validateExport(session.faithful, session.trace));
-		const expected = (7000 + sidecar.scenes.flatMap(planScenePages).reduce((sum, page) => sum + page.durationMs, 0)) / 1000;
-		assert.ok(Math.abs(Number(info.format.duration) - expected) <= expected * 0.1);
+		const { cards } = JSON.parse(readFileSync(resolve(dir, "evidence.json"), "utf8")) as { cards: Array<{ neededMs: number; givenMs: number }> };
+		assert.ok(cards.every((card) => card.givenMs >= card.neededMs));
+		const expected = (cards.reduce((sum, card) => sum + card.givenMs, 0) + (cards.length - 1) * FADE_MS) / 1000;
+		assert.ok(Math.abs(Number(info.format.duration) - expected) <= 0.2, `${info.format.duration} s, expected ${expected} s`);
 		// Sample the middle of the title, first scene, and end holds. Distinct
 		// frames confirm that both bookend cards survived the assembled video.
 		const frames = [1, 5, expected - 1].map((at) => {
