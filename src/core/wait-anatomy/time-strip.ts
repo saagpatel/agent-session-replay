@@ -71,7 +71,7 @@ interface Stretch { from: number; to: number; helper: boolean }
  * one "start" in between is the prompt's own turn opening, unless something else follows it first.
  * After a "machine" line an open wait or an unanswered input counts from there; the time before it is nobody's.
  * "There" is the line's time plus its delay. Nothing works before that, whatever else comes in, until an output shows
- * that the delay is over.
+ * that the delay is over, or the turn ends.
  */
 export function readThreads(events: readonly TurnEvent[]): { working: Stretch[]; waits: Stretch[]; modes: Map<string, string | null> } {
 	const threads = new Map<string | null, Array<{ event: TurnEvent; at: number }>>();
