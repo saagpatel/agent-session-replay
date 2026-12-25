@@ -349,6 +349,115 @@ body {
 	}
 }
 
+/* ---- which edits landed ---- */
+.landed {
+	flex-shrink: 0;
+	padding: 10px 20px 12px;
+	border-bottom: 1px solid var(--line);
+	background: var(--panel);
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+	font-size: 12px;
+}
+.landed--over {
+	background: color-mix(in srgb, var(--accent) 7%, var(--panel));
+}
+.landed__head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 6px 14px;
+}
+.landed__line {
+	flex: 1 1 280px;
+	min-width: 0;
+}
+.landed__line strong {
+	font-weight: 600;
+	font-size: 14px;
+}
+.landed__problem {
+	color: var(--sev-critical);
+}
+.landed p {
+	margin: 0;
+}
+.landed__note,
+.landed dd,
+.landed__list span {
+	color: var(--muted);
+}
+.landed__lists {
+	max-height: 34vh;
+	overflow-y: auto;
+}
+.landed summary {
+	cursor: pointer;
+	padding: 4px 0;
+}
+.landed summary:focus-visible,
+.landed__list button:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.landed__list {
+	list-style: none;
+	margin: 0 0 6px;
+	padding: 0;
+}
+.landed__list li {
+	display: grid;
+	grid-template-columns: 84px minmax(0, 1fr) minmax(0, 1fr);
+	align-items: baseline;
+	gap: 2px 12px;
+	padding: 3px 0;
+	border-top: 1px solid var(--line);
+}
+.landed__list button {
+	color: var(--accent);
+	text-align: left;
+}
+.landed__list button[aria-current] {
+	background: var(--panel-2);
+	color: var(--text);
+}
+.landed__list code,
+.landed__note,
+.landed dd {
+	overflow-wrap: anywhere;
+}
+.landed__number {
+	padding: 4px 6px;
+}
+.landed dl {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 2px 14px;
+	margin: 0 0 6px;
+}
+.landed dd {
+	margin: 0;
+}
+@media (max-width: 900px) {
+	.landed {
+		padding: 10px 12px;
+	}
+}
+@media (max-width: 600px) {
+	.landed__list li {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.landed__list code,
+	.landed__list li > span {
+		padding: 0 6px;
+	}
+	.landed dl {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
 /* ---- main split ---- */
 .main {
 	flex: 1;

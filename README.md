@@ -156,7 +156,17 @@ node --experimental-strip-types scripts/landed.ts <session.jsonl>
 # 41 kept, 3 undone by the session itself, 6 not on the default branch, 2 unknown. Still there today: 38.
 ```
 
-It reads the session and git, and changes nothing. It never uses the network, not even for what a partial clone lacks (git must know `--no-lazy-fetch`), runs no program from a repository's settings, and ignores replaced commits and grafts. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
+It reads the session and git, and changes neither. It never uses the network, not even for what a partial clone lacks (git must know `--no-lazy-fetch`), runs no program from a repository's settings, and ignores replaced commits and grafts. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
+
+To see the verdicts in the app, write them to a file and open it with the session:
+
+```sh
+node --experimental-strip-types scripts/landed.ts <session.jsonl> --out <new file.json>
+```
+
+Drop the session and this file together on the start screen, or open the file later in the panel "Which edits landed" of the open session. The panel shows the summary, then the edits that are not on the default branch, those the session undid, and the unknown ones. Each has its path, a reason and a button that opens its step. The app only reads the file. It never asks git.
+
+`--out` never replaces a file, and only you can read the new one. It holds the session's id, the time, the name and compared commit of each project, and for each edit its number, step id, path inside the project, verdict and reason. It holds no text of an edit. A path that is outside every project or would name your home folder is left out, and the app then takes it from the open session. Project names and paths are in it, so look before you share it. The app refuses a file that is damaged, too large (8 MB, 10,000 edits), of another version, or made from another session. It says when the session went on after the file was made.
 
 An edit's own lines are those its file did not have on the default branch just before the edit was made. Lines are compared whole and without spaces. Only a line of 40 characters or more may be spread over several lines, for formatters that wrap. An edit that only removed lines is kept when they stand there less often.
 
