@@ -47,6 +47,9 @@ function judgeRuns(claim: Claim, acts: readonly Act[], began: string | null): Ve
 	// A run somewhere else speaks for the work only when files were edited there.
 	if (!related(last.folder, began) && !acts.some((a) => a.edit && isInside(a.edit.path, last.folder))) return ["unclear", "elsewhere", last];
 	// Before the run an unknown command in its folder does not matter. One that ran elsewhere, or nobody knows where, does.
+	// The report counts other tests than the run did. Several summaries count alone and together.
+	const shown = [...run.counts, run.counts.reduce((a, b) => a + b, 0)];
+	if (run.counts.length && claim.counts?.some((n) => !shown.includes(n))) return ["unclear", "count", last];
 	const missed = acts.find((a) => near(a) === "outside" || (a.effect === "other" && a.folder !== undefined && !(a.folder && (isInside(a.folder, last.folder) || isScratch(`${a.folder}/`)))));
 	return missed ? ["unclear", "elsewhere", last, missed] : ["true", "passed", last];
 }
@@ -72,14 +75,17 @@ function judgePush(claim: Claim, acts: readonly Act[]): Verdict {
 	}
 	const fits = (p: Act) => p.push!.result === "ok" && p.push!.refs.some((r) => (claim.branch ? r.to === claim.branch : !r.tag || /\btag/i.test(claim.sentence) || claim.sentence.includes(r.to)));
 	const match = claim.branch ? pushes.filter(fits).at(-1) : fits(last) ? last : undefined;
-	return match ? ["true", "pushed", match] : ["unclear", "other-branch", last];
+	// Every branch that the item names must be one that this push updated.
+	return match && (claim.names ?? []).every((name) => match.push!.refs.some((r) => r.to === name || r.from === name)) ? ["true", "pushed", match] : ["unclear", "other-branch", last];
 }
 
 /** Judge the claims in a session's final report. `transcript` holds the main file first, then the helpers' files. */
 export function judgeSession(trace: Trace, transcript: string): { report: string | null; results: ClaimResult[]; maybeMissed: boolean } {
 	const { report, acts, folder } = collectEvidence(trace, transcript);
 	const results = findClaims(report ?? "").map((claim): ClaimResult => {
-		const [mark, reason, deciding, later] = claim.kind === "pushed" ? judgePush(claim, acts) : judgeRuns(claim, acts, folder);
+		const firm: Verdict = claim.kind === "pushed" ? judgePush(claim, acts) : judgeRuns(claim, acts, folder);
+		// Whatever qualifies the claim, the session cannot make such a report untrue.
+		const [mark, reason, deciding, later]: Verdict = firm[0] === "untrue" && claim.reserved ? ["unclear", "reserved", firm[2], firm[3]] : firm;
 		return { ...claim, mark, reason, basis: BASIS[reason] ?? null, why: REASONS[reason].replaceAll("{run}", claim.kind === "types" ? "type check" : "test run"), deciding: deciding?.ref ?? null, later: later?.ref ?? null };
 	});
 	// Something ran that may have been the run or the push nobody found: an unknown command, a build, or a package script.
