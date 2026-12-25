@@ -61,13 +61,13 @@ A session with no measurable time says so instead of drawing a strip. The legend
 
 ## Finder preview (Session Strip)
 
-The `quicklook/` folder holds a small macOS app and a Quick Look extension. Select a saved Claude Code session (`.jsonl`) in Finder and press Space. You see one strip with a tick for every tool call, red where a call failed, plus the run length and the last message. Other `.jsonl` files show their first lines as plain text.
+The `quicklook/` folder holds a small macOS app and a Quick Look extension. Select a saved Claude Code session (`.jsonl`) in Finder and press Space. You see one strip of its tool calls, red where a call failed, plus the run length and the last message. Other `.jsonl` files show their first lines as plain text.
 
-- Each tick is one `tool_use` entry of a message in the file. A failed call is one whose result has `is_error` set. A call with no result is drawn hollow and counted in words.
-- It is read-only and sandboxed, has no network entitlement, and reads the file line by line, so large files stay small in memory.
+- Each tick is one `tool_use` entry of a message in the file. A long session merges neighbouring calls into one tick, and a failure or a missing result always stays visible. A failed call is one whose result has `is_error` set. A call with no result is drawn hollow, or as a ring where calls are merged. The words below give the exact counts, and say when lines could not be read.
+- It is read-only and sandboxed, has no network entitlement, and reads the file line by line. A line over 32 MiB is skipped and counted.
 - The parser is a plain Swift package with tests: `cd quicklook && swift test`. The command line tool `session-strip FILE` prints the counts.
 - Build the app with `quicklook/scripts/build.sh WORKDIR`. It is signed ad hoc for local use only.
-- macOS decides which preview wins for `.jsonl`, so the preview may not appear until the app has been opened once and Quick Look is reset with `qlmanage -r`.
+- macOS decides which preview wins for `.jsonl`, so the preview may not appear until the app has been opened once and Quick Look is reset with `qlmanage -r`. It cannot appear while another app's own type for `.jsonl` wins.
 
 ## Run Diff (experimental)
 
