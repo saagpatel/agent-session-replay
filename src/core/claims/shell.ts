@@ -38,8 +38,8 @@ function closing(text: string, from: number): number {
 	const mark = text.slice(text.indexOf("'", from) + 1, text.indexOf("'\n", from)), end = text.indexOf(`\n${mark}\n`, from), at = end + mark.length + 2;
 	return end >= 0 && text.slice(at, at + 40).trimStart().startsWith(")") ? text.indexOf(")", at) : -1;
 }
-/** Nothing but such a text, and one that cannot be read as an option. */
-const isText = (word: string): boolean => PLAIN_TEXT.test(word) && closing(word, 0) === word.length - 1 && !/^[^\n]*\n\s*-/.test(word);
+/** Such a text, and one that cannot be read as an option. */
+const isText = (word: string): boolean => PLAIN_TEXT.test(word) && !/^[^\n]*\n\s*-/.test(word);
 /** Every option is on the list: single letters first, then whole words. A cluster ends where its value starts. */
 function known(words: readonly string[], list: string): boolean {
 	const [letters = "", ...whole] = list.split(" ");

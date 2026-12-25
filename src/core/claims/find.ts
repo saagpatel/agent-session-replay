@@ -142,7 +142,7 @@ const SOMEBODY = /\b(?:by|confirm\w*|found|finds|told|tells|asked|wrote|writes|t
 function afterFirst(said: string): string {
 	const first = THING_FIRST.exec(said)?.[0];
 	if (first === undefined) return said.replace(DID_FIRST, "");
-	return / [A-Z]/.test(first) || oneOf([NEGATION, HEDGE, OTHER, PARTIAL, SOMEBODY, PLACED, PLACES, LANGUAGES, SUITES], first.slice(first.indexOf(" "))) ? said : said.slice(first.length);
+	return / [A-Z]/.test(first) || oneOf([NEGATION, HEDGE, OTHER, SOMEBODY, PLACED, PLACES, LANGUAGES, SUITES], first.slice(first.indexOf(" "))) ? said : said.slice(first.length);
 }
 /** Other ways to say that a type check is clean, or that a run passed. */
 const SAME = (clause: string): string => apart(clause.replace(/(\b(?:tsc|mypy|pyright|type-?check)\b[^,.;:]{0,40}?) (?:(?:reports|shows|finds|found|reported) (?:no|0|zero) (?:type )?errors|exit(?:s|ed) (?:with )?(?:code )?0)\b/i, "$1 is clean").replace(/\b(tsc|mypy|pyright) (?:no|0|zero) (?:type )?errors\b/i, "$1 is clean")
@@ -158,9 +158,9 @@ const ONLY_SIDE = new RegExp(`^${SIDE}$`, "i");
 const apart = (clause: string): string => {
 	const [all, start, list, result] = LIST.exec(clause) ?? [];
 	if (all === undefined) return clause;
-	const parts = list!.split(/,? (?:and|plus|\+) |, /), kept = parts.filter((p) => !ONLY_SIDE.test(p)), rest = clause.slice(all.length);
+	const kept = list!.split(/,? (?:and|plus|\+) |, /).filter((p) => !ONLY_SIDE.test(p)), rest = clause.slice(all.length);
 	// "… pass in packages/a" is said of each of them.
-	return kept.length && kept.length < parts.length ? `${start}${kept.map((p) => p + result).join(`${rest.split(/[,;]| and /)[0]!}, `)}${rest}` : clause;
+	return kept.length ? `${start}${kept.map((p) => p + result).join(`${rest.split(/[,;]| and /)[0]!}, `)}${rest}` : clause;
 };
 /** "`make check` passes: 142 tests, strict mypy": a gate of the project that names what it holds. What it ran is not shown, so this claim is about a part. */
 const GATE = /^((?:[^,:;()]{1,40}: |On (?:the (?:final|last) commit|\S{1,80}),? )?)(?:\u2060(?:(?:make|pnpm|yarn|npm)\u00a0(?:run\u00a0)?(?:check|verify|gate)|(?:\.\/)?scripts\/(?:check|verify|gate)\.sh)|(?:the |all )?(?:full |final )?(?:checks?|gates?))(?: \([^()]{1,200}\))?(?:(?:,|,? and) \u2060[^\s,]{1,80}(?:\u00a0[^\s,]{1,80}){0,8}){0,5}(?: (?:now|all|also)){0,2} (?:pass(?:es|ed)?|(?:is|are) (?:green|clean)|exits? 0)\b/i;
