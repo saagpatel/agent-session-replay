@@ -100,6 +100,43 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	assert.match(appSource, /beside: openResults\(payload\.results, \{ trace, edits \}\)/);
 }
 
+// ---- Restarts ---------------------------------------------------------------
+
+{
+	const { readFileSync } = await import("node:fs");
+	const { sortFiles } = await import("../src/ui/components/DropZone.tsx");
+	const { RestartLamps } = await import("../src/ui/components/RestartLamps.tsx");
+	const { openResults } = await import("../src/ui/App.tsx");
+	const { parseTranscript } = await import("../src/core/parse.ts");
+
+	const { trace } = parseTranscript(["Write", "Bash"].map((name, i) => JSON.stringify({ type: "assistant", sessionId: "lamps", uuid: `u${i}`, timestamp: `2026-06-20T10:0${i}:00.000Z`, message: { content: [{ type: "tool_use", id: `toolu_${i + 1}`, name, input: {} }] } })).join("\n"));
+	const lamp = (step: number, tool: string, colors: string, id?: string) => {
+		const passes = colors.split("G").length - 1;
+		return { step, tool, tries: [...colors].map((c) => ({ passed: c === "G", seconds: 1, turns: 1, cost_usd: 0, trouble: c === "S" ? "<b>secret</b>" : null, kept: null })), passes, green: passes * 2 > colors.length, tool_use_id: id };
+	};
+	const file = (lamps: object[], more: object = {}) => JSON.stringify({ format: "sank/1", session: "lamps", project: "app", model: null, made_at: "2030-01-01T00:00:00Z", verdict: "<b>sure</b>", lamps, ...more }, null, 1);
+	const [found] = (await sortFiles([dropped("lamps.sank.json", "lamps.sank.json", file([lamp(0, "", "GGG")]))])).results;
+	assert.equal(found?.kind, "sank");
+	const open = (...texts: string[]) => openResults(texts.map((text) => ({ kind: "sank" as const, text })), { trace, edits: new Map() });
+	const draw = (restarts: ReturnType<typeof open>["restarts"], selected: string | null = null) => renderToStaticMarkup(<RestartLamps restarts={restarts!} onSelect={() => {}} selectedStepId={selected} />);
+
+	const html = draw(open(file([lamp(0, "", "GGG"), lamp(1, "Write", "GGG", "toolu_1"), lamp(2, "Bash", "RRR", "toolu_2")])).restarts, "toolu_2");
+	assert.match(html, /role="status"><strong>Green turns red between step 1 and step 2: step 2 probably sank the run\.</);
+	assert.match(html, /<div class="lamp"><span class="lamp__light lamp__light--green" aria-hidden="true">✓<\/span><strong>Step 0<\/strong> <span>start<\/span> <span>3 of 3 passed</);
+	assert.match(html, /<button type="button" class="lamp"><span class="lamp__light lamp__light--green" aria-hidden="true">✓<\/span><strong>Step 1</);
+	assert.match(html, /<button type="button" class="lamp" aria-current="true"><span class="lamp__light lamp__light--red" aria-hidden="true">✗<\/span><strong>Step 2<\/strong> <span>Bash<\/span> <span>0 of 3 passed</);
+	assert.doesNotMatch(html, /sure|landed__note/, "the sentence is the app's own");
+	const poor = draw(open(file([lamp(0, "", ""), lamp(1, "Write", "GS"), lamp(2, "Bash", "RS", "gone"), lamp(3, "", "R")], { made_at: "2001-01-01T00:00:00Z" })).restarts);
+	for (const words of [/Not clear yet/, /\?<\/span><strong>Step 0<\/strong> <span>start<\/span> <span>not tried/, /--mixed" aria-hidden="true">~/, /no tool call/, /made before the session ended/, /2 restarts broke off without passing/, /does not name the tool call of 1 lamp, so it selects nothing/, /1 lamp has no step in the open files/]) assert.match(poor, words);
+	assert.doesNotMatch(poor, /<button|secret/);
+
+	assert.match(draw(open(file([], { format: "sank/2" })).restarts), /landed__problem">This restart result has another version/);
+	const good = file([lamp(1, "Write", "G")]);
+	assert.equal(open(good, good).restarts, "Two results at once. Open one of them.");
+	assert.deepEqual(Object.keys(openResults([{ kind: "agent-session-replay-landed", text: "{}" }, { kind: "sank", text: good }], { trace, edits: new Map() })), ["landed", "restarts"], "one of each kind fits");
+	assert.match(readFileSync("src/ui/App.tsx", "utf8"), /<RestartLamps restarts=\{loaded\.beside\.restarts\} onSelect=\{selectStep\}/);
+}
+
 // ---- Run Diff -------------------------------------------------------------
 
 {

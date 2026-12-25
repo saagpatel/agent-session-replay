@@ -204,7 +204,7 @@ export function DropZone({
 				</p>
 				<p className="drop__hint" id="drop-results">
 					Add the result of <code>scripts/landed.ts</code> to see which edits
-					landed.
+					landed, or a restart result to see from which step a restart still passes.
 				</p>
 				<span className="chip">Drop a session folder / .jsonl files</span>
 				<input

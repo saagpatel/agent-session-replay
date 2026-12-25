@@ -7,12 +7,14 @@ import type { Finding } from "../core/detect/types.ts";
 import { type Harness, parseTranscript } from "../core/parse.ts";
 import { sessionEdits } from "../core/landed/edits.ts";
 import { openResult, type LandedView } from "../core/landed/result.ts";
+import { openRestarts, type RestartView } from "../core/restarts/result.ts";
 import type { ResultFile } from "../core/results.ts";
 import type { Step, Trace } from "../core/types.ts";
 import { buildTimeline, type TimelineView } from "../core/view/timeline.ts";
 import { DropZone, type DropPayload } from "./components/DropZone.tsx";
 import { FindingsPanel } from "./components/FindingsPanel.tsx";
 import { LandedPanel } from "./components/LandedPanel.tsx";
+import { RestartLamps } from "./components/RestartLamps.tsx";
 import { type LoadedRun, RunDiffLoader } from "./components/RunDiffLoader.tsx";
 import { RunDiffView } from "./components/RunDiffView.tsx";
 import { RunHeader } from "./components/RunHeader.tsx";
@@ -37,6 +39,12 @@ interface LoadedSession {
 /** What the result files dropped with a session, or later, show beside it: a view, or why there is none. */
 interface Beside {
 	landed?: LandedView | string;
+	restarts?: RestartView | string;
+}
+
+function openOne<T>(already: T | string | undefined, open: () => T): T | string {
+	if (already !== undefined) return "Two results at once. Open one of them.";
+	try { return open(); } catch (e) { return e instanceof Error ? e.message : String(e); }
 }
 
 /** Each kind of result file has its case here. */
@@ -45,8 +53,10 @@ export function openResults(results: readonly ResultFile[], { trace, edits }: Pi
 	for (const { kind, text } of results) {
 		switch (kind) {
 			case "agent-session-replay-landed":
-				if (beside.landed !== undefined) { beside.landed = "Two results at once. Open one of them."; break; }
-				try { beside.landed = openResult(text, trace.run, edits); } catch (e) { beside.landed = e instanceof Error ? e.message : String(e); }
+				beside.landed = openOne(beside.landed, () => openResult(text, trace.run, edits));
+				break;
+			case "sank":
+				beside.restarts = openOne(beside.restarts, () => openRestarts(text, trace));
 		}
 	}
 	return beside;
@@ -109,7 +119,7 @@ export function App() {
 	/** The session can have changed by the time a file is read, so it says for which one it was chosen. */
 	const addResults = useCallback((trace: Trace, results: ResultFile[]) => {
 		setLoaded((now) => now?.mode === "session" && now.trace === trace
-			? { ...now, beside: { ...now.beside, ...(results.length ? openResults(results, now) : { landed: "There is no result of scripts/landed.ts in that file." }) } }
+			? { ...now, beside: { ...now.beside, ...(results.length ? openResults(results, now) : { landed: "There is no result in that file that this app knows." }) } }
 			: now);
 	}, []);
 
@@ -229,6 +239,7 @@ export function App() {
 							selectedStepId={selectedStepId}
 						/>
 					) : null}
+					{loaded.beside.restarts ? <RestartLamps restarts={loaded.beside.restarts} onSelect={selectStep} selectedStepId={selectedStepId} /> : null}
 					<div className="main">
 						<div className="waterfall-wrap">
 							<Waterfall
