@@ -156,7 +156,17 @@ node --experimental-strip-types scripts/landed.ts <session.jsonl>
 # 41 kept, 3 undone by the session itself, 6 not on the default branch, 2 unknown. Still there today: 38.
 ```
 
-It reads the session and git, and changes nothing. It never uses the network, not even for what a partial clone lacks (git must know `--no-lazy-fetch`), runs no program from a repository's settings, and ignores replaced commits and grafts. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
+It reads the session and git, and changes neither. It never uses the network, not even for what a partial clone lacks (git must know `--no-lazy-fetch`), runs no program from a repository's settings, and ignores replaced commits and grafts. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
+
+To see the verdicts in the app, write them to a file and open it with the session:
+
+```sh
+node --experimental-strip-types scripts/landed.ts <session.jsonl> --out <new file.json>
+```
+
+Drop the session and this file together on the start screen, or open the file later in the panel "Which edits landed" of the open session. The panel shows the summary, then the edits that are not on the default branch, those the session undid, and the unknown ones. Each has its path, a reason and a button that opens its step. The app only reads the file. It never asks git.
+
+`--out` never replaces a file, and only you can read the new one. It holds the session's id, the time, the name and compared commit of each project, and for each edit its number, step id, path inside the project, verdict and reason. It holds no text of an edit. A path that is outside every project or would name your home folder is left out, and the app then takes it from the open session. Project names and paths are in it, so look before you share it. The app refuses a file that is damaged, too large (8 MB, 10,000 edits), of another version, or made from another session. It says when the session went on after the file was made.
 
 An edit's own lines are those its file did not have on the default branch just before the edit was made. Lines are compared whole and without spaces. Only a line of 40 characters or more may be spread over several lines, for formatters that wrap. An edit that only removed lines is kept when they stand there less often.
 
@@ -179,6 +189,16 @@ The default branch is the one the clone last saw on `origin`, along its first pa
 Absent says nothing about other branches, open pull requests, or anything after the last fetch. For an edit that only removed lines, it means that they are still there. A line that was heavily reworked can read as absent too: the search for likenesses only raises doubt, it does not find everything.
 
 Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell command wrote. A file is followed by its path, so work that moved to another file is absent. If someone else brought the same lines after the edit, or removed the same lines, it reads as kept. A Write or edit at the same path that was meant for another branch marks the earlier edit as undone.
+
+## Where restarts still pass
+
+A tool that saves the files after every step of a run can restart a failed run from several of those steps and test each result. The app shows what came out, one lamp for each step: how many of its usable tries passed, and one sentence, for example "Green turns red between step 3 and step 4: step 4 probably sank the run." A restart that broke off without passing counts neither for nor against its step. The sentence says "Not clear" when tries from one step disagree, when a later step passes after an earlier one failed, or when a step has fewer than three usable tries. The app only reads the file. It restarts nothing.
+
+Drop the session and the result file together on the start screen. For a session with edits you can also open the file later, with the button in the panel "Which edits landed".
+
+The file is JSON and its name ends in `.json`. At the top it has `format` (`"sank/1"`), `session`, `project`, `model` (or null), `made_at` (UTC, to the second), `verdict` and `lamps`. Each lamp has `step` (0 is the start, and only states with a changed file count), `tool`, `passes`, `green` (more than half passed) and `tries`. Each try has `passed`, `seconds`, `turns`, `cost_usd`, `trouble` (why it broke off) and `kept` (the branch it was kept as). The last four can be null. `tool` is Bash, Edit, MultiEdit, Write, NotebookEdit, or empty when no tool call made the step, as at the start. A lamp can also have `tool_use_id`, the id of the tool call it was saved after, or an empty text when there was none. Only with an id does it become a button that opens its step, because the step number alone does not say which call it was.
+
+The app refuses a file that is damaged, too large (8 MB, 100 lamps, 100 tries for each), of another version, or made from another session. It does not show the file's own `verdict`.
 
 ## Export Equivalence
 

@@ -35,6 +35,7 @@ There is no separate lint or format command configured. Keep changes focused and
 - While it watches, except with `--dry-run`, it rewrites one heartbeat file after each finished round. Maintainer decision of December 24, 2026: the file holds the time, the process id and the boot id, and nothing about sessions. Do not add fields without a new decision.
 - Missing discovery roots and sidechain directories are expected. Permission and I/O discovery failures must remain visible as partial, operator-actionable results.
 - Adapter-handled receipts do not prove display or human attention.
+- `scripts/landed.ts` and `scripts/claims.ts sheet` each write one file, only when `--out` asks for it: `scripts/landed.ts` a result for the app, without the text of edits, and `sheet` a private page for checking claims by hand, with text from sessions. Maintainer decision of December 25, 2026: a new file only, readable only by its owner. Do not add fields or other files without a new decision.
 - Do not add collection, upload, daemon, or write flows without a separate maintainer decision.
 - Use the maintained desktop release process for signing, notarization, packaging, and publication.
 

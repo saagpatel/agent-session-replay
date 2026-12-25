@@ -2,13 +2,15 @@ import { useRef, useState } from "react";
 
 import { parseJsonl } from "../../core/jsonl.ts";
 import { mainFirst } from "../../core/parse.ts";
+import { MAX_RESULT_BYTES, resultKind, type ResultFile } from "../../core/results.ts";
 
 const JSONL = /\.jsonl?$/i;
 const RECORDER_FILE = /\.afr\.jsonl?$/i;
 
 export interface DropPayload {
-	name: string;
-	text: string;
+	/** Null when only result files were dropped. */
+	session: { name: string; text: string } | null;
+	results: ResultFile[];
 }
 
 export interface DroppedFile {
@@ -84,6 +86,17 @@ export async function filesFromDrop(dt: DataTransfer): Promise<DroppedFile[]> {
 	return out.length > 0 ? out : droppedFiles(Array.from(dt.files));
 }
 
+/** Tells result files from the rest by what their `format` says. */
+export async function sortFiles(files: DroppedFile[]): Promise<{ results: ResultFile[]; rest: DroppedFile[] }> {
+	const results: ResultFile[] = [], rest: DroppedFile[] = [];
+	for (const f of files) {
+		const kind = /\.json$/i.test(f.name) ? resultKind(await f.file.slice(0, 400).text()) : null;
+		if (kind) results.push({ kind, text: await f.file.slice(0, MAX_RESULT_BYTES + 1).text() });
+		else rest.push(f);
+	}
+	return { results, rest };
+}
+
 /** Merge the .jsonl files of a session into one event stream (main first). */
 export async function combine(
 	files: DroppedFile[],
@@ -130,12 +143,13 @@ export function DropZone({
 
 	async function take(files: DroppedFile[]): Promise<void> {
 		try {
-			const merged = await combine(files);
-			if (!merged) {
+			const { results, rest } = await sortFiles(files);
+			const session = await combine(rest);
+			if (!session && !results.length) {
 				onError("No transcript found. Drop a session folder or .jsonl files.");
 				return;
 			}
-			onLoad(merged);
+			onLoad({ session, results });
 		} catch (e) {
 			onError(e instanceof Error ? e.message : String(e));
 		}
@@ -147,7 +161,7 @@ export function DropZone({
 				className={`drop__box${over ? " drop__box--over" : ""}`}
 				role="button"
 				aria-label="Choose a session transcript"
-				aria-describedby="drop-description drop-privacy"
+				aria-describedby="drop-description drop-results drop-privacy"
 				tabIndex={0}
 				onClick={() => inputRef.current?.click()}
 				onKeyDown={(e) => {
@@ -187,6 +201,10 @@ export function DropZone({
 				<p className="drop__desc" id="drop-description">
 					Drop a Claude Code session folder (or its .jsonl files), or a Codex
 					rollout, to see exactly where the run went wrong.
+				</p>
+				<p className="drop__hint" id="drop-results">
+					Add the result of <code>scripts/landed.ts</code> to see which edits
+					landed, or a restart result to see from which step a restart still passes.
 				</p>
 				<span className="chip">Drop a session folder / .jsonl files</span>
 				<input

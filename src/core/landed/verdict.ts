@@ -174,7 +174,7 @@ export function judgeEdits(placed: readonly PlacedEdit[], projects: ReadonlyMap<
 
 export type EditSummary = Record<Mark | "stillThere", number>;
 
-export function summarize(verdicts: readonly EditVerdict[]): EditSummary {
+export function summarize(verdicts: ReadonlyArray<Pick<EditVerdict, "mark" | "stillThere">>): EditSummary {
 	const count = (mark: Mark) => verdicts.filter((verdict) => verdict.mark === mark).length;
 	return { kept: count("kept"), undone: count("undone"), absent: count("absent"), unknown: count("unknown"), outside: count("outside"), stillThere: verdicts.filter((verdict) => verdict.stillThere).length };
 }
