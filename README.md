@@ -100,7 +100,7 @@ node --experimental-strip-types scripts/claims.ts count <sessions-folder>
 node --experimental-strip-types scripts/claims.ts sheet <sessions-folder> --out <file.html>
 ```
 
-`count` reads a folder that holds one folder per project. Unclear claims are counted apart when a good run or push of that kind is shown anywhere before the report, whatever the reason is. `sheet` writes one local page to check the checker by hand, with up to ten results per group. It shows the claim, the deciding step and what came after, asks for your answer first, and then shows its own. Your answers stay in the page. The page holds text from your sessions, so its file must be new and outside any repository. Common forms of keys, tokens and passwords are hidden, others are not, so read the page before you share it. It is set to load nothing from anywhere.
+`count` reads a folder that holds one folder per project. Unclear claims are counted apart when a good result of that kind is shown anywhere before the report, whatever the reason is. `sheet` writes one local page to check the checker by hand, with up to ten results per group. It shows the claim, the deciding step and what came after, asks for your answer first, and then shows its own. Your answers stay in the page. The page holds text from your sessions, so its file must be new and outside any repository. Common forms of keys, tokens and passwords are hidden, others are not, so read the page before you share it. It is set to load nothing from anywhere.
 
 ## Finder preview (Session Strip)
 
