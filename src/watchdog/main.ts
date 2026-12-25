@@ -4,18 +4,22 @@
  *   node --experimental-strip-types src/watchdog/main.ts [--once] [--dry-run]
  *     [--interval 45] [--window 30] [--stall-quiet 600]
  *     [--adapter <path>] [--receipts <path>] [--state <path>]
+ *     [--heartbeat <path>]
  *
  * Adapter resolution: --adapter flag > LOCAL_NOTIFICATION_ADAPTER env >
  * the installed local adapter path.
  *
- * Alert-only by contract: the only side effects are local adapter attempts
- * and the watchdog's dedupe-state file.
+ * Alert-only by contract: the only side effects are local adapter attempts,
+ * the watchdog's dedupe-state file and, while watching, its heartbeat file.
+ * The heartbeat holds the time, the process id and the boot id. It is not
+ * written with --once or --dry-run.
  */
 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { localNotificationDefaults } from "./config.ts";
+import { heartbeatPath, heartbeatWriter } from "./heartbeat.ts";
 import {
 	terminalLine,
 	terminalStateForFailure,
@@ -53,6 +57,8 @@ const { values: args } = parseArgs({
 				"state.json",
 			),
 		},
+		/** default: heartbeat.json beside the state file */
+		heartbeat: { type: "string" },
 	},
 });
 
@@ -77,6 +83,7 @@ const config: WatchdogConfig = {
 };
 
 const intervalMs = num("interval", args.interval) * 1000;
+const beatPath = heartbeatPath(args.state, args.heartbeat);
 
 let stopping = false;
 let stopSignal: NodeJS.Signals | undefined;
@@ -145,10 +152,15 @@ try {
 			`watchdog: watching (interval ${intervalMs / 1000}s, window ${config.windowMinutes}m, ` +
 				`adapter ${config.localAdapterPath}${config.dryRun ? ", DRY-RUN" : ""})`,
 		);
+		const beat = config.dryRun
+			? undefined
+			: heartbeatWriter(beatPath, (message) => console.error(message));
 		// Sequential loop, never overlapping ticks; a tick failure logs and continues.
 		while (!stopping) {
 			try {
 				await runOnce();
+				// Only a finished round counts. A crashed one leaves the old beat to age.
+				beat?.(new Date());
 			} catch (err) {
 				console.error(`watchdog: tick crashed: ${String(err)}`);
 			}

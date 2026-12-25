@@ -32,6 +32,7 @@ There is no separate lint or format command configured. Keep changes focused and
 - Parsing, findings, and rendering remain local. Do not commit real session data.
 - Keep fixtures synthetic and free of personal identifiers and machine-specific paths.
 - The optional watchdog runs only when explicitly invoked. It reads recent session files and can call a local notification adapter; it does not stop, pause, or modify sessions.
+- While it watches, it replaces one heartbeat file after each finished round. Maintainer decision of December 24, 2026: the file holds the time, the process id and the boot id, and nothing about sessions. Do not add fields without a new decision.
 - Missing discovery roots and sidechain directories are expected. Permission and I/O discovery failures must remain visible as partial, operator-actionable results.
 - Adapter-handled receipts do not prove display or human attention.
 - Do not add collection, upload, daemon, or write flows without a separate maintainer decision.
