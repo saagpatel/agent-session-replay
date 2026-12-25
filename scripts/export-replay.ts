@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { generateReplayFixtures } from "../src/core/export/fixtures/generate.ts";
 import { validateExport } from "../src/core/export/index.ts";
 import { parseManifest } from "../src/core/export/manifest.ts";
-import { letterCount, MAX_CAPTION_LETTERS, MAX_CARD_MS, readingMs } from "../src/core/export/reading-time.ts";
+import { FRAME_MS, letterCount, MAX_CAPTION_LETTERS, MAX_CARD_MS, readingMs, secondsText } from "../src/core/export/reading-time.ts";
 import { buildSidecar, formatCaptionRefs, renderSidecarMarkdown, validateSidecar, type Sidecar } from "../src/core/export/sidecar.ts";
 import type { Trace } from "../src/core/types.ts";
 
@@ -20,8 +20,7 @@ export interface ScenePage {
 const STEPS_PER_PAGE = 8;
 const CAPTIONS_PER_PAGE = 3;
 /** The film runs at 25 frames a second, so every hold is a whole number of 40 ms frames. */
-const FPS = 25;
-const FRAME_MS = 1000 / FPS;
+const FPS = 1000 / FRAME_MS;
 const FADE_MS = 10 * FRAME_MS;
 const MIN_PAGE_MS = 2000;
 const BOOKEND_MS = 3500;
@@ -47,7 +46,6 @@ const stepLetters = (step: EvidenceScene["steps"][number]) => letterCount(Object
 const captionText = (caption: EvidenceScene["captions"][number]) => `${caption.ok ? "✓" : "✗"} ${caption.text}`;
 /** Rounded up, so what the evidence file says a card gets is what the film gives it. */
 const wholeFrames = (ms: number) => Math.ceil(ms / FRAME_MS) * FRAME_MS;
-const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 
 /** Every item appears once, in order. A page holds what can be read within the card limit, and lasts at least that long.
  * The heading counts on every page that shows it, with step lines and captions. Scene and page counters, step numbers
@@ -58,7 +56,7 @@ export function planScenePages(scene: EvidenceScene): ScenePage[] {
 	}
 	const slow = scene.captions.filter((caption) => letterCount(caption.text) > MAX_CAPTION_LETTERS);
 	if (slow.length) {
-		throw new Error(slow.map((caption) => `Caption ${caption.id} needs ${seconds(readingMs(letterCount(captionText(caption))))} to read, and a card lasts ${seconds(MAX_CARD_MS)} at most. Shorten it to ${MAX_CAPTION_LETTERS} letters.`).join("\n"));
+		throw new Error(slow.map((caption) => `Caption ${caption.id} needs ${secondsText(readingMs(letterCount(captionText(caption))))} to read, and a card lasts ${secondsText(MAX_CARD_MS)} at most. Shorten it to ${MAX_CAPTION_LETTERS} letters.`).join("\n"));
 	}
 	const pages: Array<Pick<ScenePage, "heading" | "steps" | "captions" | "neededMs">> = [];
 	let nextStep = 0, nextCaption = 0;
@@ -83,7 +81,7 @@ export function planScenePages(scene: EvidenceScene): ScenePage[] {
 	};
 	const needsWholeCard = () => {
 		const caption = scene.captions[nextCaption];
-		return caption !== undefined && readingMs(letterCount(clip(scene.id, HEADING_CHARS) + captionText(caption))) > MAX_CARD_MS;
+		return caption !== undefined && readingMs(letterCount(clip(scene.id, HEADING_CHARS)) + letterCount(captionText(caption))) > MAX_CARD_MS;
 	};
 	do {
 		// Page one shows the heading, alone or with steps when the first caption leaves no room beside it. Later on, such a
@@ -300,14 +298,14 @@ export function main(args = process.argv.slice(2)): void {
 		];
 		// Every card but the first fades in, and only counts as readable once the fade is over.
 		sidecar.cards = timeline.map(({ card, neededMs, durationMs }, i) => ({ card, neededMs, givenMs: durationMs - (i === 0 ? 0 : FADE_MS) }));
-		const rushed = sidecar.cards.filter((card) => card.givenMs < card.neededMs);
-		if (rushed.length) throw new Error(`Too little reading time: ${rushed.map((card) => card.card).join("; ")}`);
 		let positionMs = timeline[0]!.durationMs;
 		sidecar.scenes.forEach((scene, i) => {
 			scene.positionMs = positionMs;
 			scene.durationMs = pages[i]!.reduce((sum, page) => sum + page.durationMs, 0);
 			positionMs += scene.durationMs;
 		});
+		const finished = validateSidecar(sidecar, parsed, trace);
+		if (!finished.ok && validation.ok) throw new Error(`Invalid sidecar: ${finished.errors.join("; ")}`);
 		markdown = renderSidecarMarkdown(sidecar);
 		writeFileSync(resolve(staging, "evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`);
 		writeFileSync(resolve(staging, "evidence.md"), markdown);

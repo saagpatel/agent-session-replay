@@ -109,6 +109,16 @@ test("a heading counts on every page that shows it", () => {
 	withinLimits(pages, scene.id);
 });
 
+test("letters are counted the same when a card is planned and when it is filled", () => {
+	// The heading ends in a sign that would join the first letter after it, so counting both as one text finds one fewer.
+	const scene = { ...crowdedScene(), id: "a\u0600", steps: [] };
+	const captions = ["first", "second"].map((id) => ({ ...scene.captions[0]!, id, text: "x".repeat(MAX_CAPTION_LETTERS - 1) }));
+	assert.equal(letterCount(scene.id + "x"), letterCount(scene.id));
+	const pages = planScenePages({ ...scene, captions });
+	assert.deepEqual(pages.flatMap((page) => page.captions.map(({ id }) => id)), ["first", "second"]);
+	withinLimits(pages, scene.id);
+});
+
 test("a valid scene without steps or captions still gets its heading card", () => {
 	const scene = crowdedScene();
 	const pages = planScenePages({ ...scene, durationMs: 1, steps: [], captions: [] });
@@ -119,7 +129,7 @@ test("a valid scene without steps or captions still gets its heading card", () =
 test("no mix of headings, steps and captions breaks the limit, loses an item or stalls", () => {
 	const scene = crowdedScene();
 	let seed = 7;
-	const random = (below: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % below; };
+	const random = (below: number) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed % below; };
 	for (let round = 0; round < 400; round++) {
 		const id = "h".repeat(1 + random(90));
 		const steps = Array.from({ length: random(14) }, (_, i) => ({ ...scene.steps[0]!, id: `s${i}`, label: "l".repeat(1 + random(99)), lane: random(2) ? "n".repeat(1 + random(24)) : "" }));
@@ -138,8 +148,8 @@ test("a card with three 400-letter captions is refused by name", () => {
 	const captions = scene.captions.slice(0, 3).map((caption) => ({ ...caption, text: "x".repeat(400) }));
 	assert.throws(() => planScenePages({ ...scene, captions }), (error: unknown) => {
 		assert.ok(error instanceof Error);
-		for (const { id } of captions) assert.ok(error.message.includes(`Caption ${id} needs 20.6 s to read`), error.message);
-		assert.match(error.message, /15\.0 s at most\. Shorten it to 289 letters/);
+		for (const { id } of captions) assert.ok(error.message.includes(`Caption ${id} needs 20.55 s to read`), error.message);
+		assert.match(error.message, /15\.00 s at most\. Shorten it to 289 letters/);
 		return true;
 	});
 });
@@ -394,7 +404,7 @@ for (const failure of ["invalid manifest", "malformed manifest", "missing Chrome
 				"invalid manifest": /Invalid manifest; refusing to render/, "malformed manifest": /invalid structure/,
 				"missing Chrome": /Chrome not found/, "missing ffmpeg": /ffmpeg not found/,
 				"layout failure": /Chrome layout check failed/, "long caption": /exceeds 400 characters/,
-				"slow captions": /Caption one needs 20\.6 s[\s\S]*Caption two[\s\S]*Caption three/,
+				"slow captions": /Caption one needs 20\.55 s[\s\S]*Caption two[\s\S]*Caption three/,
 			}[failure];
 			assert.match(error, expected);
 			if (failure === "long caption") assert.equal(evidence.scenes[0].captions[0].text, "x".repeat(401));
@@ -514,7 +524,7 @@ if (args.includes("--dump-dom")) {
 				cards.forEach((card, i) => assert.equal(card.givenMs, ends[i]! - (i === 0 ? 0 : ends[i - 1]! + FADE_MS), `${card.card} is fully visible as long as the evidence says`));
 				for (const card of cards) {
 					assert.ok(card.givenMs >= card.neededMs, card.card);
-					assert.ok(markdown.includes(`- ${card.card}: needs ${(card.neededMs / 1000).toFixed(1)} s, gets ${(card.givenMs / 1000).toFixed(1)} s`));
+					assert.ok(markdown.includes(`- ${card.card}: needs ${(card.neededMs / 1000).toFixed(2)} s, gets ${(card.givenMs / 1000).toFixed(2)} s`));
 				}
 				let positionMs = cards[0]!.givenMs;
 				expected.scenes.forEach((scene, i) => {
@@ -596,9 +606,10 @@ test("replay export produces an H.264 video with the expected duration", { skip 
 		assert.ok(cards.every((card) => card.givenMs >= card.neededMs));
 		const expected = (cards.reduce((sum, card) => sum + card.givenMs, 0) + (cards.length - 1) * FADE_MS) / 1000;
 		assert.equal(Number(stream.nb_frames), Math.round(expected * 25), "the film has exactly the frames the evidence promises");
-		// Sample the middle of the title, first scene, and end holds. Distinct
-		// frames confirm that both bookend cards survived the assembled video.
-		const frames = [1, 5, expected - 1].map((at) => {
+		// Sample the middle of the title, first scene and end cards while each is fully visible. Distinct frames confirm
+		// that both bookend cards survived the assembled video.
+		const middle = (index: number) => (cards.slice(0, index).reduce((sum, card) => sum + card.givenMs + FADE_MS, 0) + cards[index]!.givenMs / 2) / 1000;
+		const frames = [0, 1, cards.length - 1].map(middle).map((at) => {
 			const frame = spawnSync(ffmpeg, ["-v", "error", "-ss", String(at), "-i", file, "-frames:v", "1", "-f", "md5", "-"], { encoding: "utf8" });
 			assert.equal(frame.status, 0, frame.stderr);
 			assert.match(frame.stdout, /^MD5=[0-9a-f]{32}/);

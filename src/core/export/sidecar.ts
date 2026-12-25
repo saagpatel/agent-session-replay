@@ -3,12 +3,13 @@ import { buildCausalGraph, evidencedOnly, findPath } from "./causal.ts";
 import type { Manifest } from "./manifest.ts";
 import type { validateExport } from "./index.ts";
 import { stepLabel } from "./operations.ts";
+import { FRAME_MS, secondsText } from "./reading-time.ts";
 
 type Validation = ReturnType<typeof validateExport>;
 interface EvidenceStep { id: string; label: string; status: string; index: number; timestamp: string; lane?: string }
 interface CaptionRef { role?: "cause" | "effect"; id: string; step: EvidenceStep | null }
 export interface Sidecar {
-	version: 1; title: string; sourceDigest: string; verdict: "VALID" | "INVALID";
+	version: 1; /** Missing in files written before the film showed reading times. */ title?: string; sourceDigest: string; verdict: "VALID" | "INVALID";
 	counts: { sourceSteps: number; exportedSteps: number; scenes: number; captions: number };
 	failures: string[];
 	scenes: Array<{ id: string; positionMs: number; durationMs: number;
@@ -61,6 +62,26 @@ export function buildSidecar(manifest: Manifest, trace: Trace, validation: Valid
 		failures: validation.failures.map((failure) => `${failure.reason}: ${failure.message}`), scenes };
 }
 
+/** One title, every scene in order with all its pages, one summary, and time enough for each. */
+function cardErrors(cards: unknown, manifest: Manifest): string[] {
+	if (!Array.isArray(cards)) return ["Invalid reading times."];
+	const errors: string[] = [], names: string[] = [];
+	for (const item of cards as unknown[]) {
+		const { card, neededMs, givenMs } = (item ?? {}) as Record<string, unknown>;
+		if (typeof card !== "string" || !Number.isSafeInteger(neededMs) || !Number.isSafeInteger(givenMs) || Number(neededMs) < 0) { errors.push("Invalid reading times."); continue; }
+		names.push(card);
+		if (Number(givenMs) < Number(neededMs)) errors.push(`Too little reading time: ${card}`);
+		if (Number(givenMs) % FRAME_MS !== 0) errors.push(`Not a whole number of frames: ${card}`);
+	}
+	const expected = manifest.scenes.flatMap((scene) => {
+		const start = `scene ${scene.id}, page 1 of `;
+		const pages = Number(names.find((name) => name.startsWith(start))?.slice(start.length));
+		return Array.from({ length: pages >= 1 && pages <= names.length ? pages : 1 }, (_, i) => `scene ${scene.id}, page ${i + 1} of ${pages}`);
+	});
+	if (JSON.stringify(names) !== JSON.stringify(["title", ...expected, "evidence summary"])) errors.push("Reading times do not match the scenes.");
+	return errors;
+}
+
 /** Check schema, and verify played references against the source and export. Range endpoints and path
  * intermediates are source evidence and can legitimately lie outside the shortened export. */
 export function validateSidecar(value: unknown, manifest: Manifest, trace: Trace): { ok: boolean; errors: string[] } {
@@ -75,7 +96,7 @@ export function validateSidecar(value: unknown, manifest: Manifest, trace: Trace
 		if (!indices.has(v.id) || indices.get(v.id) !== v.index) errors.push(`Unknown or mismatched source step: ${v.id}`);
 		if (requirePlayed && !played.has(v.id)) errors.push(`Step is not exported: ${v.id}`);
 	};
-	if (!obj(value) || value.version !== 1 || value.title !== manifest.title || typeof value.sourceDigest !== "string" ||
+	if (!obj(value) || value.version !== 1 || (value.title !== undefined && value.title !== manifest.title) || typeof value.sourceDigest !== "string" ||
 		(value.verdict !== "VALID" && value.verdict !== "INVALID") || !obj(value.counts) ||
 		!["sourceSteps", "exportedSteps", "scenes", "captions"].every((key) => Number.isSafeInteger((value.counts as Record<string, unknown>)[key]) && Number((value.counts as Record<string, unknown>)[key]) >= 0) ||
 		!strings(value.failures) || !Array.isArray(value.scenes)) return { ok: false, errors: ["Invalid sidecar structure."] };
@@ -83,6 +104,7 @@ export function validateSidecar(value: unknown, manifest: Manifest, trace: Trace
 	if (!sameIds(value.scenes, manifest.scenes.map((scene) => scene.id))) errors.push("Scene coverage does not match manifest order.");
 	const counts = { sourceSteps: trace.steps.length, exportedSteps: manifest.scenes.reduce((n, scene) => n + scene.steps.length, 0), scenes: manifest.scenes.length, captions: manifest.captions.length };
 	if (Object.entries(counts).some(([key, count]) => (value.counts as Record<string, unknown>)[key] !== count)) errors.push("Counts do not match manifest and trace.");
+	if (value.cards !== undefined) errors.push(...cardErrors(value.cards, manifest));
 	for (const [index, scene] of value.scenes.entries()) {
 		if (!obj(scene) || typeof scene.id !== "string" || typeof scene.positionMs !== "number" || !Number.isFinite(scene.positionMs) ||
 			typeof scene.durationMs !== "number" || !Number.isFinite(scene.durationMs) || scene.durationMs <= 0 || !obj(scene.range) ||
@@ -139,7 +161,7 @@ export function renderSidecarMarkdown(sidecar: Sidecar): string {
 	const number = (step: EvidenceStep | null) => step ? `#${step.index + 1}` : "unknown";
 	const time = (ms: number) => `${Math.floor(ms / 60000)}:${(ms % 60000 / 1000).toFixed(1).padStart(4, "0")}`;
 	const lines = ["# Replay evidence", "How to read this: source step numbers link the replay to its recorded evidence.",
-		wrap(`Title: ${sidecar.title}`), `Verdict: ${sidecar.verdict}`, wrap(`Source digest: ${sidecar.sourceDigest}`),
+		...(sidecar.title === undefined ? [] : [wrap(`Title: ${sidecar.title}`)]), `Verdict: ${sidecar.verdict}`, wrap(`Source digest: ${sidecar.sourceDigest}`),
 		wrap(`Source steps: ${sidecar.counts.sourceSteps}; exported: ${sidecar.counts.exportedSteps}; scenes: ${sidecar.counts.scenes}; captions: ${sidecar.counts.captions}`)];
 	for (const failure of sidecar.failures) lines.push(wrap(`Failure: ${failure}`));
 	for (const [index, scene] of sidecar.scenes.entries()) {
@@ -154,9 +176,8 @@ export function renderSidecarMarkdown(sidecar: Sidecar): string {
 		}
 	}
 	if (sidecar.cards) {
-		const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 		lines.push("", "## Reading time");
-		for (const { card, neededMs, givenMs } of sidecar.cards) lines.push(wrap(`- ${card}: needs ${seconds(neededMs)}, gets ${seconds(givenMs)}`));
+		for (const { card, neededMs, givenMs } of sidecar.cards) lines.push(wrap(`- ${card}: needs ${secondsText(neededMs)}, gets ${secondsText(givenMs)}`));
 	}
 	return `${lines.join("\n")}\n`;
 }
