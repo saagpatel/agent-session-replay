@@ -150,8 +150,9 @@ Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell
 In the desktop app, open a session and press **Check which edits landed**. You choose the project folder in the system's
 own dialog, and the app shows the same line, with the dropped edits first, above all those the final report still names.
 The page itself cannot read files. It can put two fixed questions to the shell about the folder you chose: which commits
-brought the session's pull requests in, and the text of named files at one commit. The shell runs `git` and `gh` with
-fixed arguments, never checks anything out, and refuses any path outside that folder. In the browser the button
+brought the session's pull requests in, and the text of named files at one commit. The shell runs
+`git` with fixed arguments and without the network, never checks anything out, and refuses any path outside that folder.
+So the answer is as fresh as your last fetch. In the browser the button
 is not there.
 
 ## Export Equivalence
