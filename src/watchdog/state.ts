@@ -27,6 +27,8 @@ export interface AlertRetry {
 	untried?: number;
 	/** The finding was gone at the last look. Left out while it stands. */
 	gone?: boolean;
+	/** When the alert was first offered. Without it no worse finding takes the alert's place. */
+	sinceMs?: number;
 }
 
 interface SessionAlerts {
@@ -97,11 +99,13 @@ function parseRetries(value: unknown, payloads: Record<string, unknown>): Record
 		Object.hasOwn(payloads, key) && isRecord(retry) && isFiniteNonNegative(retry.attempts) &&
 			isFiniteNonNegative(retry.nextMs) && typeof retry.unknown === "boolean" &&
 			(retry.untried === undefined || isFiniteNonNegative(retry.untried)) &&
-			(retry.gone === undefined || typeof retry.gone === "boolean")
+			(retry.gone === undefined || typeof retry.gone === "boolean") &&
+			(retry.sinceMs === undefined || isFiniteNonNegative(retry.sinceMs))
 			? [[key, {
 				attempts: retry.attempts, nextMs: retry.nextMs, unknown: retry.unknown,
 				...(retry.untried === undefined ? {} : { untried: retry.untried }),
 				...(retry.gone === undefined ? {} : { gone: retry.gone }),
+				...(retry.sinceMs === undefined ? {} : { sinceMs: retry.sinceMs }),
 			}]] : []));
 }
 
@@ -317,8 +321,9 @@ export function planRetry(
 	const last = entry?.retries?.[key];
 	if (!last) return undefined;
 	const untried = last.untried ?? 0;
+	const since = last.sinceMs === undefined ? {} : { sinceMs: last.sinceMs };
 	if (stored && untried < MAX_UNTRIED) {
-		const waiting = { attempts: last.attempts, nextMs: nowMs + UNTRIED_PAUSE_MS, unknown: outcome === "unknown" || last.unknown, untried: untried + 1 };
+		const waiting = { attempts: last.attempts, nextMs: nowMs + UNTRIED_PAUSE_MS, unknown: outcome === "unknown" || last.unknown, untried: untried + 1, ...since };
 		entry.retries = { ...entry.retries, [key]: waiting };
 		return waiting;
 	}
@@ -330,6 +335,7 @@ export function planRetry(
 		// Once in doubt, always in doubt: a later "failed" does not undo a banner that may have been seen.
 		unknown: outcome === "unknown" || last.unknown,
 		...(untried === 0 ? {} : { untried }),
+		...since,
 	};
 	entry.retries = { ...entry.retries, [key]: retry };
 	return retry;
@@ -397,7 +403,7 @@ export function retainPendingPayload(
 	if (pendingPayloadFor(state, sessionPath, key) !== undefined) return true;
 	const entry = state.sessions[sessionPath] ?? { findings: [], updatedMs: nowMs };
 	entry.pendingPayloads = { ...entry.pendingPayloads, [key]: payload };
-	entry.retries = { ...entry.retries, [key]: { attempts: 0, nextMs: 0, unknown: false } };
+	entry.retries = { ...entry.retries, [key]: { attempts: 0, nextMs: 0, unknown: false, sinceMs: nowMs } };
 	entry.pending = true;
 	entry.updatedMs = nowMs;
 	state.sessions[sessionPath] = entry;

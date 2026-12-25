@@ -262,14 +262,14 @@ test("a retry plan round-trips, damaged plans are left out, and a clock set back
 	const state = make();
 	assert.equal(planRetry(state, "/other.jsonl", key, "failed", 1000), undefined);
 	assert.deepEqual(planRetry(state, "/s.jsonl", key, "failed", 1000),
-		{ attempts: 1, nextMs: 1000 + FIRST_RETRY_PAUSE_MS, unknown: false });
+		{ attempts: 1, nextMs: 1000 + FIRST_RETRY_PAUSE_MS, unknown: false, sinceMs: 1000 });
 	saveState(statePath, state);
 	assert.deepEqual(loadState(statePath), state);
 	assert.equal(retryWaits(state, "/s.jsonl", key, 1000), true);
 	assert.equal(retryWaits(state, "/s.jsonl", key, 1000 + FIRST_RETRY_PAUSE_MS), false);
 	const fine = state.sessions["/s.jsonl"]!.retries![key]!;
 	for (const retries of [[], "x", { other: fine }, { [key]: null }, { [key]: { ...fine, attempts: -1 } },
-		{ [key]: { ...fine, nextMs: "soon" } }, { [key]: { ...fine, unknown: 1 } }, { [key]: { ...fine, untried: "x" } }, { [key]: { ...fine, gone: 1 } }]) {
+		{ [key]: { ...fine, nextMs: "soon" } }, { [key]: { ...fine, unknown: 1 } }, { [key]: { ...fine, untried: "x" } }, { [key]: { ...fine, gone: 1 } }, { [key]: { ...fine, sinceMs: "x" } }]) {
 		const damaged = make();
 		(damaged.sessions["/s.jsonl"] as { retries: unknown }).retries = retries;
 		saveState(statePath, damaged);
