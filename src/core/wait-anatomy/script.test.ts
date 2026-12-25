@@ -40,6 +40,7 @@ test("the script reads the helper files next to a session, even when they are la
 		assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
 		const blocks = (JSON.parse(readFileSync(join(dir, "out", "time-strip.json"), "utf8")) as { strip: { blocks: Array<{ kind: string; ms: number }> } }).strip.blocks;
 		assert.deepEqual(blocks.filter((b) => b.ms > 0).map((b) => [b.kind, b.ms]), [["working", 3_000], ["helpers", 8_000]]);
+		assert.ok((JSON.parse(readFileSync(join(dir, "out", "wait-trace.json"), "utf8")) as { spans: Array<{ id: string }> }).spans.some((span) => span.id === "e8"), "the helper's own steps are read");
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

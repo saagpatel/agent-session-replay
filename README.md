@@ -59,6 +59,41 @@ The strip never claims more than the file shows. When the file does not say, the
 
 A session with no measurable time says so instead of drawing a strip. The legend under the bar names all six blocks with their time and share, also those too thin to read in the bar. Screen readers get the same words and times.
 
+## Did the tests really pass? (claims checker)
+
+Agents end a run with a report such as "all tests pass, types are clean, pushed". The claims checker (`src/core/claims`) reads that last message and judges exactly these three claims against the session. Each is **true**, **untrue** or **unclear**, with one reason (all are listed in `types.ts`) and the step that decides. It never says more than the session shows, so unclear is a common answer.
+
+For tests and types it looks at the last run before the report. The first row that fits decides:
+
+| The session shows | Answer |
+|---|---|
+| No run it can read | unclear |
+| The last run failed, nothing changed after it, and no other run speaks against it | **untrue**, contradicted |
+| Any other failed last run | unclear |
+| The last run was good, code it covers was edited after it, and no later command could have repeated it | **untrue**, out of date |
+| The last run was good, and files changed or may have changed after it | unclear |
+| The last run was piped, chained, in the background or stopped, or it printed no summary | unclear |
+| The last run covered a part only, a different run failed, or files outside its reach were edited | unclear |
+| The last run was the whole command, exited cleanly and showed no failure | **true** |
+
+- **A run** is a known test runner or type checker. Commands joined by `&&` alone count as whole, because a clean exit covers all of them. Tests must also print a summary with a passed test. A type checker is often silent, so a clean exit without error lines is enough there.
+- **A change** is an edit, a file written by the shell, or any command that is not known to leave code alone, such as a formatter, `git pull` or a script. Edits to documents and to scratch files outside the tested folder are ignored. The answer is "out of date" only when the edited file lies in the tested folder and is written in the runner's language.
+- **Pushes.** True needs git's own line for the updated branch, or "Everything up-to-date" for a branch that the command names, and no commit left without a push. Untrue needs a rejected push, or a commit on the same branch after the last push, and no later command that could have pushed.
+- **Helper agents** count for the work: their runs and edits decide like the main agent's. Only the main agent's last message is read for claims.
+- **Claims** must be plain English statements. Negated, conditional, quoted, past and partial sentences, somebody else's report and other languages give no claim. A claim about a part, or next to failures the report names, is never called untrue.
+
+**In the app.** An opened session gets a finding when its report does not hold: a warning when the session contradicts it or it is out of date, a note when no run or push stands behind it. The finding points at the steps that decide. A claim that is only unproven raises nothing. The watchdog never raises it.
+
+**On the command line.** The terminal shows answers, reasons, step numbers and counts, never text from a session.
+
+```
+node --experimental-strip-types scripts/claims.ts <session.jsonl>
+node --experimental-strip-types scripts/claims.ts count <sessions-folder>
+node --experimental-strip-types scripts/claims.ts sheet <sessions-folder> --out <file.html>
+```
+
+`count` reads a folder that holds one folder per project. Unclear claims for which a good result is on screen are counted apart from those with nothing behind them. `sheet` writes one local page to check the checker by hand, with up to ten results per group. It shows the claim, the deciding step and what came after, asks for your answer first, and then shows its own. Your answers stay in the page. The page holds text from your sessions, so its file must be new and outside any repository. Strings that look like keys or tokens are hidden, but read the page before you share it. It is set to load nothing from anywhere.
+
 ## Run Diff (experimental)
 
 On the drop screen, choose **Compare two runs of the same task**, load one transcript per lane, and press **Compare runs**. The two runs line up step by step like a code diff, and the fork that changed the outcome is highlighted with a one- or two-sentence explanation.

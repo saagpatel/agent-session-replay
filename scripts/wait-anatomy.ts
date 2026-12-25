@@ -1,27 +1,17 @@
-import { readFileSync, writeFileSync, mkdirSync, existsSync, openSync, readdirSync, rmSync } from "node:fs";
+import { writeFileSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { resolve, join } from "node:path";
-import { mainFirst, parseTranscript } from "../src/core/parse.ts";
+import { parseTranscript } from "../src/core/parse.ts";
 import { toWaitTrace } from "../src/core/wait-anatomy/export.ts";
 import { measureSession } from "../src/core/wait-anatomy/time-strip.ts";
-
-/** Claude Code keeps subagent transcripts in `<session>/subagents/*.jsonl`; a missing directory is expected. */
-function readSidechains(sessionPath: string): string[] {
-	const subDir = join(sessionPath.replace(/\.jsonl$/, ""), "subagents");
-	if (!existsSync(subDir)) return [];
-	return readdirSync(subDir)
-		.filter((name) => name.endsWith(".jsonl"))
-		.sort()
-		.map((name) => readFileSync(join(subDir, name), "utf8"));
-}
+import { readSession } from "./session-files.ts";
 
 const args = process.argv.slice(2);
 if (args.length !== 3 || args[1] !== "--out" || !args[0] || !args[2]) {
 	console.error("Usage: node --experimental-strip-types scripts/wait-anatomy.ts <session.jsonl> --out <dir>");
 	process.exit(1);
 }
-// The main thread first, then the helper files.
-const [main, ...helpers] = mainFirst([readFileSync(args[0], "utf8"), ...readSidechains(args[0])].map((text) => ({ text })));
-const { trace } = parseTranscript(main!.text, helpers.map((file) => file.text));
+const { main, helpers } = readSession(args[0]);
+const { trace } = parseTranscript(main, helpers);
 const { strip, analysis, path } = measureSession(trace);
 console.log(strip.sentence);
 if (!strip.measurable || !analysis) {
