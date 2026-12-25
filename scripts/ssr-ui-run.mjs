@@ -8,7 +8,9 @@ const server = await createServer({
 	appType: "custom",
 });
 try {
-	await server.ssrLoadModule("/scripts/test-ui.tsx");
+	const checks = await server.ssrLoadModule("/scripts/test-ui.tsx");
+	// An empty or cut-off file loads without an error too. Only the last line of the checks sets this.
+	if (checks.finished !== true) throw new Error("scripts/test-ui.tsx did not reach its end, so nothing is proven");
 } finally {
 	await server.close();
 }

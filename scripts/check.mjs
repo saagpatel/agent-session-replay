@@ -6,10 +6,14 @@ if (!existsSync(new URL("../node_modules", import.meta.url))) {
 	process.exit(1);
 }
 
-for (const script of ["typecheck", "test", "build", "render:smoke"]) {
+// The film renders need a browser and ffmpeg and take a while, so they are left out here. The tests say so by name.
+console.log("The real film renders are not part of this check. `pnpm test:video` runs them.");
+const env = { ...process.env, ASR_SKIP_VIDEO: "1" };
+
+for (const script of ["typecheck", "test", "test:scripts", "test:ui", "build", "render:smoke"]) {
 	console.log(`\n> pnpm ${script}`);
 	const command = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-	const result = spawnSync(command, ["run", script], { stdio: "inherit" });
+	const result = spawnSync(command, ["run", script], { stdio: "inherit", env });
 	if (result.error) {
 		console.error(result.error.message);
 		process.exit(1);
