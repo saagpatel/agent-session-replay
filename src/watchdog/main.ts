@@ -155,14 +155,21 @@ try {
 		let silent: string | undefined;
 		// Sequential loop, never overlapping ticks; a tick failure logs and continues.
 		while (!stopping) {
+			let noBeat: string | undefined;
 			try {
-				const { noBeat } = await runOnce();
-				if (beat && noBeat !== silent) console.error(noBeat ? `watchdog: no heartbeat while ${noBeat}` : "watchdog: heartbeat goes on");
-				silent = noBeat;
-				// Only a whole round counts. Any other, and a crashed one, leaves the old beat to age.
-				if (!noBeat) beat?.(new Date());
+				({ noBeat } = await runOnce());
 			} catch (err) {
 				console.error(`watchdog: tick crashed: ${String(err)}`);
+				noBeat = noBeatBecause("failed");
+			}
+			// Only a whole round counts. Any other, and a crashed one, leaves the old beat to age.
+			if (beat && noBeat) {
+				if (noBeat !== silent) console.error(`watchdog: no heartbeat while ${noBeat}`);
+				silent = noBeat;
+			} else if (beat?.(new Date()) && silent) {
+				// Said only once the file really is fresh again.
+				console.error("watchdog: heartbeat goes on");
+				silent = undefined;
 			}
 			if (!stopping) await waitForNextTick();
 		}

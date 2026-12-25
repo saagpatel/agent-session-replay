@@ -322,6 +322,24 @@ test("the real loop does not beat after a round that missed something, and says 
 			for (const run of [loop, dry]) show(run);
 			await until("beats again and says so", () => text() !== old && count("heartbeat goes on") === said);
 		}
+		// The folder is back, but the beat cannot be written yet: that is no recovery.
+		rmSync(loop.codex, { recursive: true });
+		await until("the missing folder is noticed", () => count("no heartbeat while") > said);
+		const stale = text();
+		chmodSync(loop.beat, 0o400);
+		mkdirSync(loop.codex);
+		await until("the write fails", () => count("cannot write heartbeat") === 1);
+		const failedAt = loop.rounds;
+		await until("three more rounds without a write", () => loop.rounds > failedAt + 3);
+		assert.equal(text(), stale, "the file stayed old");
+		assert.equal(count("heartbeat goes on"), said, "no recovery before a write succeeds");
+		chmodSync(loop.beat, 0o600);
+		said += 1;
+		await until("the write succeeds and is said", () => text() !== stale && count("heartbeat goes on") >= said);
+		const wroteAt = loop.rounds;
+		await until("three more rounds with a write", () => loop.rounds > wroteAt + 3);
+		assert.equal(count("heartbeat goes on"), said, "the recovery is said once");
+		assert.equal(count("no heartbeat while"), said, "the stop is said once");
 		const dryAt = dry.rounds;
 		await until("a dry round after that", () => dry.rounds > dryAt + 1);
 		assert.doesNotMatch(dry.errors, /heartbeat/, "a dry run has no heartbeat to speak of");
@@ -343,12 +361,14 @@ test("the real loop beats while it turns, stops when frozen, and goes on after",
 			"--state", state, ...flags,
 		], { env: { HOME: join(root, "home"), PATH: process.env.PATH ?? "" }, stdio: ["ignore", "pipe", "pipe"] });
 		children.push(child);
-		const run = { child, state, beat: `${state}.heartbeat`, rounds: 0, failed: 0 };
+		const run = { child, state, beat: `${state}.heartbeat`, rounds: 0, failed: 0, stops: 0, recoveries: 0 };
 		createInterface({ input: child.stdout }).on("line", (line) => {
 			if (line.startsWith("automation_completion: ")) run.rounds += 1;
 		});
 		createInterface({ input: child.stderr }).on("line", (line) => {
 			if (line.startsWith("watchdog: tick crashed")) run.failed += 1;
+			if (line.startsWith("watchdog: no heartbeat while")) run.stops += 1;
+			if (line === "watchdog: heartbeat goes on") run.recoveries += 1;
 		});
 		return run;
 	};
@@ -397,8 +417,13 @@ test("the real loop beats while it turns, stops when frozen, and goes on after",
 		const before = time(loop.beat);
 		await until("three more crashed rounds", () => loop.failed > failures + 3);
 		assert.equal(time(loop.beat), before, "a crashed round must not beat");
+		assert.deepEqual([loop.stops, loop.recoveries], [1, 0], "crashed rounds say once that the beat stopped");
 		rmSync(lock);
 		await until("beats after the lock is gone", () => time(loop.beat) !== before);
+		await until("the recovery is said", () => loop.recoveries > 0);
+		const after = loop.rounds;
+		await until("three more rounds", () => loop.rounds > after + 3);
+		assert.deepEqual([loop.stops, loop.recoveries], [1, 1], "one stop and one recovery");
 
 		loop.child.kill("SIGKILL");
 		await closed(loop.child);
