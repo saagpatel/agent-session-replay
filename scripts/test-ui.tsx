@@ -387,6 +387,16 @@ console.log("UI SSR replay checks passed");
 	// A block under 4 percent is too thin to label in the bar but keeps its legend row and time.
 	assert.match(html, /time-strip__name">unexplained<\/span><span class="time-strip__time">5\.0 s</);
 	assert.doesNotMatch(html, /seg-text">unexplained</);
+	// Step ids are for the command line. The screen says it in words, or not at all.
+	const events = readFileSync("fixtures/time-strip-session.jsonl", "utf8").trim().split("\n").map((line) => JSON.parse(line));
+	const orphan = events.find((event) => event.type === "assistant");
+	orphan.parentUuid = "11111111-2222-4333-8444-555555555555";
+	const messy = [...events, { ...orphan, uuid: "99999999-2222-4333-8444-555555555555", timestamp: undefined }].map((event) => JSON.stringify(event)).join("\n");
+	const messyStrip = buildTimeStrip(parseTranscript(messy).trace);
+	const messyHtml = renderToStaticMarkup(<TimeStripView strip={messyStrip} />);
+	assert.ok(messyStrip.notes.length > 0, "the command line still gets the details");
+	assert.match(messyHtml, /1 step without a time of its own is left out\./);
+	assert.doesNotMatch(messyHtml, /[0-9a-f]{8}-[0-9a-f]{4}|top level|Examples/);
 	const empty = buildTimeStrip(parseTranscript(JSON.stringify({ type: "user", sessionId: "s", uuid: "u", timestamp: "2026-01-01T00:00:00.000Z", message: { role: "user", content: "hi" } })).trace);
 	assert.match(renderToStaticMarkup(<TimeStripView strip={empty} />), /No measurable time in this session\./);
 }

@@ -40,7 +40,7 @@ export function TimeStripView({ strip }: { strip: Strip }) {
 					</li>
 				))}
 			</ul>
-			{strip.notes.length ? <p className="time-strip__note">{strip.notes.join(" ")}</p> : null}
+			{strip.caveats.length ? <p className="time-strip__note">{strip.caveats.join(" ")}</p> : null}
 		</section>
 	);
 }

@@ -24,7 +24,7 @@ const { strip, analysis, path } = measureSession(trace);
 console.log(strip.sentence);
 if (!strip.measurable || !analysis) process.exit(0);
 for (const block of strip.blocks) console.log(`${block.label.padEnd(20)} ${block.text.padStart(10)}  ${(block.share * 100).toFixed(1).padStart(5)}%`);
-for (const note of strip.notes) console.log(`Note: ${note}`);
+for (const note of [...strip.caveats, ...strip.notes]) console.log(`Note: ${note}`);
 const out = resolve(args[2]);
 mkdirSync(out, { recursive: true });
 const plain = (value: unknown) => JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? v.toString() : v), 2) + "\n";

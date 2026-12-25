@@ -44,6 +44,9 @@ export interface TimeStrip {
 	sentence: string;
 	/** One plain sentence for screen readers: every block with its time. */
 	textAlternative: string;
+	/** What a reader of the strip should know, in plain words. */
+	caveats: string[];
+	/** Technical remarks with step ids, for the command line. */
 	notes: string[];
 }
 
@@ -82,7 +85,7 @@ export function mayHavePrompted(trace: Trace, step: Step): boolean {
 }
 
 function unmeasurable(reason: string, notes: string[] = []): TimeStrip {
-	return { measurable: false, wallMs: 0, blocks: [], longest: null, sentence: reason, textAlternative: reason, notes };
+	return { measurable: false, wallMs: 0, blocks: [], longest: null, sentence: reason, textAlternative: reason, caveats: [], notes };
 }
 
 const NS_PER_MS = 1_000_000n;
@@ -200,11 +203,16 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 	});
 	if (blocks.reduce((sum, block) => sum + block.ms, 0) !== wallMs) return none("This session's blocks do not add up to its wall clock time.", notes);
 	const longest = blocks.reduce((best, block) => (block.ms > best.ms ? block : best));
-	if (unknownMode.size > 0) notes.push(`The file does not say which permission mode applied to ${unknownMode.size} tool call${unknownMode.size === 1 ? "" : "s"}; their time is shown as tool or permission.`);
+	const untimed = trace.steps.filter((step) => !Number.isFinite(Date.parse(step.started_at)) || step.attributes[ATTR.CLAUDE_TIMESTAMP_INFERRED]).length;
+	const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+	const caveats = [
+		...(unknownMode.size ? [`The file does not say which permission mode applied to ${count(unknownMode.size, "tool call")}, so their time is shown as tool or permission.`] : []),
+		...(untimed ? [`${count(untimed, "step")} without a time of ${untimed === 1 ? "its" : "their"} own ${untimed === 1 ? "is" : "are"} left out.`] : []),
+	];
 	const sentence = `Longest block: ${longest.label}, ${longest.text}`;
 	return {
 		strip: {
-			measurable: true, wallMs, blocks, longest, sentence, notes,
+			measurable: true, wallMs, blocks, longest, sentence, caveats, notes,
 			textAlternative: `Where the time went, ${fmtSpan(wallMs)} in all. ${blocks.map((b) => `${b.label} ${b.text}, ${(b.share * 100).toFixed(1)} percent`).join("; ")}. ${sentence}.`,
 		},
 		analysis, path,
