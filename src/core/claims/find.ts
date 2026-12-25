@@ -65,7 +65,7 @@ const shortCount = (s: string): boolean => [...s.matchAll(/\b(\d+)\s*(?:\/|of|ou
  * Words that may qualify a claim, wherever in the report they stand. Broad on purpose: with one of them the session
  * cannot make the report untrue, and a claim that the session proves stays true.
  */
-const RESERVATION = /\b(?:fail\w*|red|br[eo]ak\w*|broke|errors?|skip\w*|flak[ey]\w*|known|remain\w*|still|yet|not|cannot|never|except\w*|but|however|(?:al)?though|local\w*|only|later|then|after\w*|before|since|re-?r[ua]n\w*|un(?:pushed|committed|verified|tested|finished)|to-?do|to do|needs?|needed|missing|pending|until|unless|without|partial\w*|pre-?existing|revert\w*)\b|n['’]t\b/i;
+const RESERVATION = /\b(?:fail\w*|red|break\w*|broke\w*|errors?|skip\w*|flak[ey]\w*|known|remain\w*|still|yet|not|cannot|never|except\w*|but|however|(?:al)?though|local\w*|only|later|then|after\w*|before|since|re-?r[ua]n\w*|un(?:pushed|committed|verified|tested|finished)|to-?do|to do|needs?|needed|missing|pending|until|unless|without|partial\w*|pre-?existing|revert\w*)\b|n['’]t\b/i;
 const NONE = /\b(?:no|zero|0|without(?: any)?)\s+(?:[\w-]+\s+){0,2}?(?:errors?|failures?|failed|failing|skipped)\b/gi;
 /** Anywhere outside code blocks: in lists, tables and quotes as well. */
 const reserves = (report: string): boolean => RESERVATION.test(report.replace(/```[\s\S]*?(?:```|$)/g, "\n").replace(NONE, " "));
