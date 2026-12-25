@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { groupOf, hideSecrets, sheetHtml, toItem } from "./sheet.ts";
-import type { ClaimResult } from "./types.ts";
+import { type ClaimResult, type ReasonCode, REASONS } from "./types.ts";
 
 const result = (more: Partial<ClaimResult> = {}): ClaimResult => ({ kind: "tests", sentence: "All tests pass.", whole: true, reserved: false, mark: "unclear", basis: null, reason: "no-run", why: "No run.", deciding: null, later: null, ...more });
 const token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0";
@@ -36,8 +36,9 @@ test("the page holds its data as data, may load nothing, and shows no answer bef
 	assert.ok(html.includes("'<li>'+esc(x)+'</li>'"));
 });
 
-test("unclear results with a good result on screen are a group of their own", () => {
-	assert.deepEqual([result({ reason: "printed" }), result(), result({ mark: "true", reason: "passed" })].map(groupOf), ["unclear, good result shown", "unclear", "true"]);
+test("unclear results with a good result on screen are a group of their own, whatever the reason is", () => {
+	for (const reason of Object.keys(REASONS) as ReasonCode[]) assert.deepEqual([result({ reason, shown: true }), result({ reason, shown: false }), result({ reason })].map(groupOf), ["unclear, good result shown", "unclear", "unclear"], reason);
+	assert.deepEqual([result({ mark: "true", reason: "passed", shown: true }), result({ mark: "untrue", reason: "edited", shown: true })].map(groupOf), ["true", "untrue"]);
 });
 
 test("long odd text is cleaned in little time", () => {
