@@ -64,7 +64,7 @@ function judgePush(claim: Claim, acts: readonly Act[]): Verdict {
 	if (push.result === "unknown") return ["unclear", push.why, last];
 	const maybe = since(last).filter((a) => a.effect === "other" && !a.commit && !a.noCommit);
 	// "Everything" also covers an edit that no commit surely took up: `git add` must name it, a folder above it, or all.
-	const taken = (e: Act) => commits.some((c) => isAfter(c, e) && acts.some((a) => a.adds?.some((p) => p === "/" || isInside(e.edit!.path, p)) && isAfter(a, e) && isBefore(a, c)));
+	const taken = (e: Act) => commits.some((c) => isAfter(c, e) && acts.some((a) => a.adds?.some((p) => isInside(e.edit!.path, p)) && isAfter(a, e) && isBefore(a, c)));
 	const left = claim.whole ? acts.filter((a) => a.edit && isInside(a.edit.path, last.folder) && !taken(a)) : [];
 	if (loose.length || maybe.length || left.length) {
 		const commit = loose.filter((c) => isAfter(c, last) && c.commit!.branch && push.refs.some((r) => r.from === c.commit!.branch) && related(c.folder, last.folder)).at(-1);
