@@ -60,6 +60,10 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	const rollouts = ["a", "b"].map((id) => dropped(id, id + ".jsonl",
 		JSON.stringify({ type: "session_meta", payload: { id } })));
 	await assert.rejects(combine(rollouts), /these files belong to different sessions/i);
+	await assert.rejects(
+		combine([dropped("s.jsonl", "s.jsonl", `${firstSession}\n`), dropped("trace.afr.jsonl", "trace.afr.jsonl", "{}")]),
+		/recorder archives no longer open/i,
+	);
 	const sidechainTraces: import("../src/core/types.ts").Trace[] = [];
 	const sidechainMain = JSON.stringify({ type: "assistant", sessionId: "session-a", uuid: "a1", timestamp: "2026-06-20T10:00:00.000Z", message: { content: [{ type: "text", text: "Synthetic main session" }] } });
 	const sidechain = JSON.stringify({ type: "assistant", isSidechain: true, agentId: "agent-synthetic", uuid: "sa1", timestamp: "2026-06-20T10:00:01.000Z", message: { content: [{ type: "tool_use", id: "tool-synthetic", name: "Grep", input: { pattern: "synthetic" } }] } });

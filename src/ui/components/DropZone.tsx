@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { parseJsonl } from "../../core/jsonl.ts";
 
 const JSONL = /\.jsonl?$/i;
+const RECORDER_FILE = /\.afr\.jsonl?$/i;
 
 export interface DropPayload {
 	name: string;
@@ -86,6 +87,9 @@ export async function filesFromDrop(dt: DataTransfer): Promise<DroppedFile[]> {
 export async function combine(
 	files: DroppedFile[],
 ): Promise<{ name: string; text: string } | null> {
+	if (files.some((f) => RECORDER_FILE.test(f.name))) {
+		throw new Error("Recorder archives no longer open here. Drop a Claude Code or Codex session transcript.");
+	}
 	const jsonl = files.filter((f) => JSONL.test(f.name));
 	if (jsonl.length === 0) return null;
 	jsonl.sort((a, b) => b.size - a.size); // largest = the main transcript
