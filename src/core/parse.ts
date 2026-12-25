@@ -63,3 +63,13 @@ export function parseTranscript(
 		trace: parseClaudeCodeTranscript(mainText, subagentTexts),
 	};
 }
+
+/** The file that holds the main thread first, then the helper files, each group in the order given.
+ * A file is a helper's when its first events are all flagged `isSidechain`. */
+export function mainFirst<T extends { text: string }>(files: readonly T[]): T[] {
+	const isHelper = (file: T) => {
+		const rows = parseJsonl(file.text.slice(0, 100_000)).filter((row): row is Record<string, unknown> => typeof row === "object" && row !== null && ("payload" in row || "type" in row));
+		return rows.length > 0 && rows.every((row) => row["isSidechain"] === true);
+	};
+	return files.map((file) => ({ file, late: Number(isHelper(file)) })).sort((a, b) => a.late - b.late).map(({ file }) => file);
+}

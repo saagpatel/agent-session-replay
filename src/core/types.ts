@@ -80,6 +80,23 @@ export interface Run {
 	outcome?: RunOutcome;
 }
 
+/**
+ * One recorded moment of a thread.
+ * prompt: a person typed it. input: a tool result, a notice, anything else that is not a person.
+ * start: a turn opens and the line does not say for whom. context: text the harness adds to it.
+ * output: a message chunk or a call. end: the turn ended.
+ * machine: the harness did something of its own up to here, such as a hook or a failed request.
+ * mode: the permission mode from here on, null when the file says nothing usable.
+ */
+export interface TurnEvent {
+	at: string;
+	kind: "prompt" | "input" | "start" | "context" | "output" | "end" | "machine" | "mode";
+	agent?: string; // the helper whose thread it is; none means the main thread
+	response?: string; // outputs and ends with the same value belong to one model response
+	step?: string; // the step an output became
+	mode?: string | null;
+}
+
 export interface Trace {
 	plumbline_version: string;
 	run: Run;
@@ -91,6 +108,10 @@ export interface Trace {
 	unsupported_records?: number;
 	/** Parser-known event IDs deliberately omitted from steps (for parent links). */
 	external_parent_ids?: string[];
+	/** What the file records about each thread, in file order. */
+	turn_events?: TurnEvent[];
+	/** Lines that would have been such an event but give no readable time of their own. */
+	untimed_lines?: number;
 }
 
 /**
