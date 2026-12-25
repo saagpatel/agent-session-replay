@@ -179,3 +179,33 @@ test("reading times must cover every card, in order, with time enough in whole f
 		[[...cards, cards.at(-1)!], /do not match the scenes/],
 	] as const) assert.match(validateSidecar({ ...sidecar, cards: wrong }, faithful, trace).errors.join("; "), reason);
 });
+
+test("reading times are read at each scene's own place, whatever the scenes are called", () => {
+	const { trace, faithful } = generateReplayFixtures().sessions[0]!;
+	const [first] = faithful.scenes;
+	faithful.scenes = ["a, page 1 of 2", "a"].map((id) => ({ ...first!, id }));
+	faithful.captions = [];
+	const sidecar = buildSidecar(faithful, trace, validateExport(faithful, trace));
+	const check = (...names: string[]) => validateSidecar({ ...sidecar, cards: ["title", ...names, "evidence summary"].map((card) => ({ card, neededMs: 5950, givenMs: 5960 })) }, faithful, trace).errors;
+	const named = "scene a, page 1 of 2, page 1 of 1";
+	assert.deepEqual(check(named, "scene a, page 1 of 1"), []);
+	assert.deepEqual(check(named, "scene a, page 1 of 2", "scene a, page 2 of 2"), []);
+	for (const count of ["99", "2", "0", "-3", "1.5", "NaN", "Infinity", "4294967296", "", "01"]) {
+		assert.deepEqual(check(named, `scene a, page 1 of ${count}`), ["Reading times do not match the scenes."], `page 1 of ${count}`);
+	}
+});
+
+test("evidence.md rounds a time up to the next minute and never cuts through an emoji", () => {
+	const { trace, faithful } = generateReplayFixtures().sessions[0]!;
+	const family = "👨‍👩‍👧‍👦";
+	faithful.title = family.repeat(30);
+	const sidecar = buildSidecar(faithful, trace, validateExport(faithful, trace));
+	sidecar.scenes[0]!.positionMs = 59_960;
+	const markdown = renderSidecarMarkdown(sidecar);
+	assert.match(markdown, /^Plays at 1:00\.0 for /m);
+	const title = /^Title:\n([\s\S]*?)\nVerdict:/m.exec(markdown)![1]!.split("\n");
+	assert.equal(title.join(""), faithful.title);
+	assert.ok(title.length > 1 && title.every((line) => line.length <= 116 && line.replaceAll(family, "") === ""));
+	const marks = renderSidecarMarkdown({ ...sidecar, title: `e${"\u0301".repeat(300)}` });
+	assert.ok(marks.split("\n").every((line) => line.length <= 116), "one letter longer than a line is still wrapped");
+});

@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { generateReplayFixtures } from "../src/core/export/fixtures/generate.ts";
 import { validateExport } from "../src/core/export/index.ts";
 import { MAX_CAPTION_LETTERS, MAX_CARD_MS, letterCount, readingMs } from "../src/core/export/reading-time.ts";
+import { traceDigest } from "../src/core/export/manifest.ts";
 import { buildSidecar } from "../src/core/export/sidecar.ts";
 import { clip, main, planScenePages, promoteBundle, promotionFs } from "./export-replay.ts";
 
@@ -34,7 +35,7 @@ test("a very long lane name does not stall pagination", () => {
 
 /** Counted apart from the planner: every letter a viewer reads on the page. */
 function lettersOn(page: ReturnType<typeof planScenePages>[number], heading: string): number {
-	return letterCount([page.heading ? clip(heading, 64) : "", ...page.steps.map((step) => clip(step.label, 60) + step.status + (step.lane ?? "").replaceAll("-", " ")), ...page.captions.map((caption) => `✓${caption.text}`)].join(""));
+	return letterCount([page.heading ? clip(heading, 64) : "", ...page.steps.flatMap((step) => [clip(step.label, 60), clip(step.status, 24), clip(step.lane ?? "", 24).replaceAll("-", " ")]), ...page.captions.map((caption) => `✓ ${caption.text}`)].join("\n"));
 }
 
 /** The words on a rendered card that a viewer has to read, taken from the HTML itself. Whatever is only there to look up is removed. */
@@ -42,7 +43,7 @@ function readableText(html: string): string {
 	const body = /<main>([\s\S]*)<\/main>/.exec(html)![1]!;
 	return body
 		.replace(/<footer>[\s\S]*?<\/footer>|<span class="num">[^<]*<\/span>|<div class="caption-ref">[^<]*<\/div>|<div class="eyebrow">Scene [^<]*<\/div>/g, "")
-		.replace(/<[^>]+>/g, " ").replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+		.replace(/<[^>]+>/g, "\n").replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
 }
 
 test("crowded scenes keep every row and caption, and every page lasts as long as its text needs", () => {
@@ -75,6 +76,7 @@ test("a long label is cut on the card and says so", () => {
 	assert.equal(clip("npm  test\n", 60), "npm test");
 	const cut = clip("command ".repeat(20), 60);
 	assert.ok(cut.endsWith("…") && Array.from(cut).length <= 60);
+	assert.equal(clip("ab cd", 4), "ab…");
 	assert.equal(clip("👍".repeat(70), 60), `${"👍".repeat(59)}…`);
 });
 
@@ -119,11 +121,20 @@ test("letters are counted the same when a card is planned and when it is filled"
 	withinLimits(pages, scene.id);
 });
 
+test("letters that would join across the parts of a step line are counted apart, as the card shows them", () => {
+	const scene = crowdedScene();
+	const steps = scene.steps.map((step) => ({ ...step, label: "Read \u0600", status: "\u0301ok", lane: "\u0301worker" }));
+	const [page] = planScenePages({ ...scene, id: "s", steps: steps.slice(0, 1), captions: [] });
+	assert.equal(page!.neededMs, readingMs(1 + 5 + 3 + 7));
+	withinLimits(planScenePages({ ...scene, steps }), scene.id);
+});
+
 test("a valid scene without steps or captions still gets its heading card", () => {
 	const scene = crowdedScene();
 	const pages = planScenePages({ ...scene, durationMs: 1, steps: [], captions: [] });
 	assert.deepEqual(shape(pages), [[true, 0, 0]]);
 	assert.equal(pages[0]!.durationMs, 2000);
+	assert.deepEqual(shape(planScenePages({ ...scene, steps: [], captions: scene.captions.slice(1, 4) })), [[true, 0, 3]], "short captions share a card");
 });
 
 test("no mix of headings, steps and captions breaks the limit, loses an item or stalls", () => {
@@ -154,10 +165,14 @@ test("a card with three 400-letter captions is refused by name", () => {
 	});
 });
 
-test("a 401-character caption is rejected before rendering", () => {
-	const scene = crowdedScene();
-	scene.captions[0]!.text = "x".repeat(401);
-	assert.throws(() => planScenePages(scene), /Caption caption-0 exceeds 400 characters/);
+test("a caption is limited by its letters, not by how many characters write them", () => {
+	const scene = { ...crowdedScene(), steps: [] };
+	const plan = (text: string) => planScenePages({ ...scene, captions: [{ ...scene.captions[0]!, text }] });
+	assert.throws(() => plan("x".repeat(401)), /Caption caption-0 needs 20\.60 s to read, and a card lasts 15\.00 s at most\. Shorten it to 289 letters\./);
+	assert.throws(() => plan("x".repeat(MAX_CAPTION_LETTERS + 1)), /Shorten it to 289 letters/);
+	const families = "👨‍👩‍👧‍👦".repeat(60);
+	assert.ok(Array.from(families).length > 400);
+	withinLimits(plan(families), scene.id);
 });
 
 const bundleFiles = ["evidence.json", "evidence.md", "replay.mp4"];
@@ -403,7 +418,7 @@ for (const failure of ["invalid manifest", "malformed manifest", "missing Chrome
 			const expected = {
 				"invalid manifest": /Invalid manifest; refusing to render/, "malformed manifest": /invalid structure/,
 				"missing Chrome": /Chrome not found/, "missing ffmpeg": /ffmpeg not found/,
-				"layout failure": /Chrome layout check failed/, "long caption": /exceeds 400 characters/,
+				"layout failure": /Chrome layout check failed/, "long caption": /Caption \S+ needs 20\.60 s to read[\s\S]*Shorten it to 289 letters/,
 				"slow captions": /Caption one needs 20\.55 s[\s\S]*Caption two[\s\S]*Caption three/,
 			}[failure];
 			assert.match(error, expected);
@@ -413,15 +428,7 @@ for (const failure of ["invalid manifest", "malformed manifest", "missing Chrome
 }
 
 // These process stubs exercise bundle handling, not browser layout or real video encoding.
-for (const scenario of ["none", "screenshot", "encoding", "missing cause", "missing effect", "missing shows"] as const) {
-	const missing = scenario.startsWith("missing");
-	const failure = missing ? "none" : scenario;
-	test(`staged render ${scenario}: ${failure === "none" ? "replaces" : "preserves"} all three bundle files`, () => {
-		const dir = mkdtempSync(resolve(tmpdir(), "asr-staging-test-"));
-		try {
-			bundleFiles.forEach((name) => writeFileSync(resolve(dir, name), `previous ${name}`));
-			const tool = resolve(dir, "mock-tool.cjs");
-			writeFileSync(tool, `#!${process.execPath}
+const MOCK_TOOL = `#!${process.execPath}
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
@@ -429,7 +436,8 @@ const args = process.argv.slice(2);
 if (args.includes("--headless=new")) assert.ok(args.includes("--use-mock-keychain") && args.includes("--password-store=basic"), "no window on the user's screen");
 const screenshot = args.find((arg) => arg.startsWith("--screenshot="));
 if (args.includes("--dump-dom")) {
-	console.log('<meta name="replay-layout" content="ok">');
+	const card = path.basename(args.at(-1), ".html");
+	console.log('<meta name="replay-layout" content="' + (process.env.ASR_MOCK_FAIL === "layout " + card ? "overflow" : "ok") + '">');
 } else if (screenshot) {
 	if (process.env.ASR_MOCK_FAIL === "screenshot") { console.error("synthetic screenshot failure"); process.exit(1); }
 	const html = require("node:url").fileURLToPath(args.at(-1));
@@ -446,7 +454,116 @@ if (args.includes("--dump-dom")) {
 	fs.writeFileSync(output, "mock encoded video");
 	if (process.env.ASR_MOCK_FAIL === "encoding") { console.error("synthetic encoding failure"); process.exit(1); }
 }
-`, { mode: 0o755 });
+`;
+
+type Session = ReturnType<typeof generateReplayFixtures>["sessions"][number];
+interface Film { status: number | null; error: string; cards: Array<{ card: string; neededMs: number; givenMs: number }>; html: string[]; evidence: Record<string, unknown> }
+/** Exports a changed session with the stand-in browser and ffmpeg. */
+function stagedFilm(change: (session: Session) => void, fail = "none", ...flags: string[]): Film {
+	const dir = mkdtempSync(resolve(tmpdir(), "asr-film-test-"));
+	try {
+		const session = generateReplayFixtures().sessions[0]!;
+		change(session);
+		bundleFiles.forEach((name) => writeFileSync(resolve(dir, name), `previous ${name}`));
+		const tool = resolve(dir, "mock-tool.cjs");
+		writeFileSync(tool, MOCK_TOOL, { mode: 0o755 });
+		writeFileSync(resolve(dir, "trace.json"), JSON.stringify(session.trace));
+		writeFileSync(resolve(dir, "manifest.json"), JSON.stringify({ ...session.faithful, source: { ...session.faithful.source, digest: traceDigest(session.trace) } }));
+		const run = spawnSync(process.execPath, ["--experimental-strip-types", "scripts/export-replay.ts", resolve(dir, "trace.json"), resolve(dir, "manifest.json"), "--out", dir, ...flags], {
+			encoding: "utf8", env: { ...process.env, CHROME_PATH: tool, FFMPEG_PATH: tool, ASR_MOCK_OUT: dir, ASR_MOCK_FAIL: fail },
+		});
+		const entries = readdirSync(dir);
+		const failed = entries.find((name) => name.startsWith("failed-"));
+		const evidence = JSON.parse(readFileSync(resolve(dir, failed ?? "", "evidence.json"), "utf8"));
+		const html = entries.filter((name) => name.startsWith("captured-")).map((_, i) => readFileSync(resolve(dir, `captured-${i}.html`), "utf8"));
+		return { status: run.status, error: failed ? readFileSync(resolve(dir, failed, "error.txt"), "utf8") : run.stderr, cards: evidence.cards, html, evidence };
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+}
+/** One scene with one step, and nothing else. */
+const smallest = ({ trace, faithful }: Session) => {
+	const id = trace.steps[0]!.step_id;
+	faithful.scenes = [{ id: "b", range: { from: id, to: id }, steps: [id] }];
+	faithful.captions = [];
+	faithful.title = "a";
+};
+const timedAsShown = ({ cards, html }: Film) => {
+	assert.equal(html.length, cards.length);
+	cards.forEach((card, i) => assert.equal(card.neededMs, readingMs(letterCount(readableText(html[i]!))), card.card));
+};
+
+test("a long title, scene name, status and lane are cut on the card, and the timing counts the cut text", () => {
+	const film = stagedFilm((session) => {
+		smallest(session);
+		session.faithful.title = "T".repeat(90);
+		session.faithful.scenes[0]!.id = "N".repeat(90);
+		Object.assign(session.trace.steps[0]!, { status: "S".repeat(90), subagent_id: "L-".repeat(45) });
+	});
+	assert.equal(film.status, 0, film.error);
+	assert.ok(film.html[0]!.includes(`<h1>${"T".repeat(63)}…</h1>`));
+	assert.ok(film.html[1]!.includes(`<h1>${"N".repeat(63)}…</h1>`));
+	assert.ok(film.html[1]!.includes(`<span class="pill">${"S".repeat(23)}…</span><span class="lane">${"L ".repeat(12).trim()}…</span>`));
+	timedAsShown(film);
+	const step = (film.evidence.scenes as Array<{ steps: Array<{ status: string; lane: string }> }>)[0]!.steps[0]!;
+	assert.deepEqual([film.evidence.title, step.status, step.lane], ["T".repeat(90), "S".repeat(90), "L-".repeat(45)], "the evidence keeps the full text");
+});
+
+test("signs that would join two parts of a card do not shorten its time", () => {
+	const film = stagedFilm(({ trace, faithful }) => {
+		faithful.title = "Film of a fairly long name to be read \u0600";
+		for (const step of trace.steps) Object.assign(step, { status: "\u0301ok" });
+	});
+	assert.equal(film.status, 0, film.error);
+	timedAsShown(film);
+});
+
+test("even the smallest film holds its opening and closing card for three and a half seconds", () => {
+	const film = stagedFilm(smallest);
+	assert.equal(film.status, 0, film.error);
+	assert.deepEqual(film.cards.map(({ card }) => card), ["title", "scene b, page 1 of 1", "evidence summary"]);
+	for (const card of [film.cards[0]!, film.cards.at(-1)!]) assert.ok(card.givenMs >= 3500, card.card);
+});
+
+test("finished evidence that does not hold up is refused before anything is drawn", () => {
+	// A hold too long to count exactly passes the manifest check and only shows up in the finished reading times.
+	const film = stagedFilm((session) => { smallest(session); session.faithful.scenes[0]!.durationMs = 1e300; });
+	assert.notEqual(film.status, 0);
+	assert.match(film.error, /^Invalid sidecar: Invalid reading times\./);
+	assert.equal(film.html.length, 0);
+});
+
+test("a caption that needs the whole card is drawn without the heading", () => {
+	const film = stagedFilm((session) => {
+		smallest(session);
+		const [step] = session.faithful.scenes[0]!.steps;
+		session.faithful.scenes[0]!.id = "h".repeat(60);
+		session.faithful.captions = [{ id: "c", sceneId: "h".repeat(60), kind: "shows", refs: [step!], text: "x".repeat(MAX_CAPTION_LETTERS) }];
+	});
+	assert.equal(film.status, 0, film.error);
+	assert.deepEqual(film.html.map((html) => html.includes("<h1>")), [true, true, false, true]);
+	timedAsShown(film);
+});
+
+test("--allow-invalid still draws a film whose range names an unknown step", () => {
+	const film = stagedFilm((session) => { smallest(session); session.faithful.scenes[0]!.range.to = "missing"; }, "none", "--allow-invalid");
+	assert.equal(film.status, 0, film.error);
+	assert.equal(film.evidence.verdict, "INVALID");
+});
+
+test("a card that does not fit is refused by its name", () => {
+	const film = stagedFilm(smallest, "layout 1");
+	assert.notEqual(film.status, 0);
+	assert.match(film.error, /Chrome layout check failed: scene b, page 1 of 1; captions must fit four lines/);
+});
+
+for (const scenario of ["none", "screenshot", "encoding", "missing cause", "missing effect", "missing shows"] as const) {
+	const missing = scenario.startsWith("missing");
+	const failure = missing ? "none" : scenario;
+	test(`staged render ${scenario}: ${failure === "none" ? "replaces" : "preserves"} all three bundle files`, () => {
+		const dir = mkdtempSync(resolve(tmpdir(), "asr-staging-test-"));
+		try {
+			bundleFiles.forEach((name) => writeFileSync(resolve(dir, name), `previous ${name}`));
+			const tool = resolve(dir, "mock-tool.cjs");
+			writeFileSync(tool, MOCK_TOOL, { mode: 0o755 });
 			const session = generateReplayFixtures().sessions[0]!;
 			const ids = session.trace.steps.map((step) => step.step_id);
 			session.faithful.scenes = [
@@ -494,7 +611,7 @@ if (args.includes("--dump-dom")) {
 				assert.deepEqual(firstPages.map((html) => (html.match(/class="step"/g) ?? []).length), plan.map((page) => page.steps.length));
 				assert.deepEqual(firstPages.map((html) => (html.match(/class="caption"/g) ?? []).length), plan.map((page) => page.captions.length));
 				firstPages.forEach((html, i) => assert.ok(html.includes(`page ${i + 1} of ${plan.length}`)));
-				assert.ok(firstPages[0]!.includes(session.faithful.captions[0]!.text));
+				assert.ok(firstPages[0]!.includes(`<p>${missing ? "✗" : "✓"} ${session.faithful.captions[0]!.text}</p>`));
 				if (missing) {
 					const detail = scenario === "missing cause" ? "cause: unknown (id missing-cause) → effect: #2" :
 						scenario === "missing effect" ? "cause: #1 → effect: unknown (id missing-effect)" : "unknown (id missing-shown), #1";
@@ -520,6 +637,7 @@ if (args.includes("--dump-dom")) {
 				const inputs = film.flatMap((arg, i) => arg === "-t" ? [Math.round(Number(film[i + 1]) * 1000)] : []);
 				const starts = [...film[film.indexOf("-filter_complex") + 1]!.matchAll(/duration=([\d.]+):offset=([\d.]+)/g)].map((match) => [Number(match[1]) * 1000, Math.round(Number(match[2]) * 1000)]);
 				assert.ok(inputs.every((ms) => ms % 40 === 0) && starts.every(([fade, at]) => fade === FADE_MS && at! % 40 === 0), "every hold is a whole number of frames");
+				starts.forEach(([, at], i) => assert.equal(inputs[i], at! - (starts[i - 1]?.[1] ?? 0) + FADE_MS, "a card is there until the next one has faded in"));
 				const ends = [...starts.map(([, at]) => at!), starts.at(-1)![1]! + inputs.at(-1)!];
 				cards.forEach((card, i) => assert.equal(card.givenMs, ends[i]! - (i === 0 ? 0 : ends[i - 1]! + FADE_MS), `${card.card} is fully visible as long as the evidence says`));
 				for (const card of cards) {

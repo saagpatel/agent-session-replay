@@ -23,7 +23,6 @@ const CAPTIONS_PER_PAGE = 3;
 const FPS = 1000 / FRAME_MS;
 const FADE_MS = 10 * FRAME_MS;
 const MIN_PAGE_MS = 2000;
-const BOOKEND_MS = 3500;
 /** Without the last two, a Chrome with a fresh profile can put a keychain window on the user's screen. */
 const CHROME_FLAGS = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--window-size=1280,720", "--use-mock-keychain", "--password-store=basic"];
 /** A card shows at most this much of a heading or step label, less when the letters are wide. The evidence file keeps
@@ -42,7 +41,9 @@ export function clip(text: string, limit: number): string {
 const stepText = (step: EvidenceScene["steps"][number]) => ({
 	label: clip(step.label, LABEL_CHARS), status: clip(step.status, STATUS_CHARS), lane: clip(step.lane ?? "", LANE_CHARS).replaceAll("-", " "),
 });
-const stepLetters = (step: EvidenceScene["steps"][number]) => letterCount(Object.values(stepText(step)).join(""));
+/** Parts stand apart on the card, so each is counted on a line of its own: no sign can join letters across a line break. */
+const lettersApart = (parts: string[]) => letterCount(parts.join("\n"));
+const stepLetters = (step: EvidenceScene["steps"][number]) => lettersApart(Object.values(stepText(step)));
 const captionText = (caption: EvidenceScene["captions"][number]) => `${caption.ok ? "✓" : "✗"} ${caption.text}`;
 /** Rounded up, so what the evidence file says a card gets is what the film gives it. */
 const wholeFrames = (ms: number) => Math.ceil(ms / FRAME_MS) * FRAME_MS;
@@ -51,9 +52,6 @@ const wholeFrames = (ms: number) => Math.ceil(ms / FRAME_MS) * FRAME_MS;
  * The heading counts on every page that shows it, with step lines and captions. Scene and page counters, step numbers
  * and caption references are there to look up, and do not count. */
 export function planScenePages(scene: EvidenceScene): ScenePage[] {
-	for (const caption of scene.captions) {
-		if (Array.from(caption.text).length > 400) throw new Error(`Caption ${caption.id} exceeds 400 characters; refusing to render.`);
-	}
 	const slow = scene.captions.filter((caption) => letterCount(caption.text) > MAX_CAPTION_LETTERS);
 	if (slow.length) {
 		throw new Error(slow.map((caption) => `Caption ${caption.id} needs ${secondsText(readingMs(letterCount(captionText(caption))))} to read, and a card lasts ${secondsText(MAX_CARD_MS)} at most. Shorten it to ${MAX_CAPTION_LETTERS} letters.`).join("\n"));
@@ -287,14 +285,14 @@ export function main(args = process.argv.slice(2)): void {
 			eyebrow: "Replay complete", heading: "Evidence summary",
 			lines: [`${counts.exportedSteps} of ${counts.sourceSteps} source steps · ${counts.scenes} scenes · ${counts.captions} captions`, "Evidence: evidence.md"],
 		};
-		const bookend = ({ eyebrow, heading, lines }: typeof opening) => readingMs(letterCount([eyebrow, heading, sidecar.verdict, ...lines].join("")));
+		const bookend = ({ eyebrow, heading, lines }: typeof opening) => readingMs(lettersApart([eyebrow, heading, sidecar.verdict, ...lines]));
 		const openingNeed = bookend(opening), closingNeed = bookend(closing);
 		const timeline = [
-			{ card: "title", neededMs: openingNeed, durationMs: wholeFrames(Math.max(BOOKEND_MS, openingNeed)) },
+			{ card: "title", neededMs: openingNeed, durationMs: wholeFrames(openingNeed) },
 			...sidecar.scenes.flatMap((scene, i) => pages[i]!.map((page) => ({
 				card: `scene ${scene.id}, page ${page.page} of ${page.pageCount}`, neededMs: page.neededMs, durationMs: page.durationMs,
 			}))),
-			{ card: "evidence summary", neededMs: closingNeed, durationMs: wholeFrames(Math.max(BOOKEND_MS, closingNeed + FADE_MS)) },
+			{ card: "evidence summary", neededMs: closingNeed, durationMs: wholeFrames(closingNeed + FADE_MS) },
 		];
 		// Every card but the first fades in, and only counts as readable once the fade is over.
 		sidecar.cards = timeline.map(({ card, neededMs, durationMs }, i) => ({ card, neededMs, givenMs: durationMs - (i === 0 ? 0 : FADE_MS) }));

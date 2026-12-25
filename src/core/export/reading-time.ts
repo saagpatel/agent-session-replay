@@ -11,7 +11,8 @@ export const MAX_CARD_MS = 15_000;
 /** The film's frames. A card's time on screen is a whole number of them. */
 export const FRAME_MS = 40;
 
-const graphemes = new Intl.Segmenter("en-US", { granularity: "grapheme" });
+/** Splits text into the letters a reader sees, so an emoji made of several signs is one. */
+export const graphemes = new Intl.Segmenter("en-US", { granularity: "grapheme" });
 
 export function letterCount(text: string): number {
 	let count = 0;

@@ -3,7 +3,7 @@ import { buildCausalGraph, evidencedOnly, findPath } from "./causal.ts";
 import type { Manifest } from "./manifest.ts";
 import type { validateExport } from "./index.ts";
 import { stepLabel } from "./operations.ts";
-import { FRAME_MS, secondsText } from "./reading-time.ts";
+import { FRAME_MS, graphemes, secondsText } from "./reading-time.ts";
 
 type Validation = ReturnType<typeof validateExport>;
 interface EvidenceStep { id: string; label: string; status: string; index: number; timestamp: string; lane?: string }
@@ -73,10 +73,14 @@ function cardErrors(cards: unknown, manifest: Manifest): string[] {
 		if (Number(givenMs) < Number(neededMs)) errors.push(`Too little reading time: ${card}`);
 		if (Number(givenMs) % FRAME_MS !== 0) errors.push(`Not a whole number of frames: ${card}`);
 	}
+	// Read each scene's cards at their own place: a scene may have a name that looks like another scene's card.
+	let at = 1;
 	const expected = manifest.scenes.flatMap((scene) => {
 		const start = `scene ${scene.id}, page 1 of `;
-		const pages = Number(names.find((name) => name.startsWith(start))?.slice(start.length));
-		return Array.from({ length: pages >= 1 && pages <= names.length ? pages : 1 }, (_, i) => `scene ${scene.id}, page ${i + 1} of ${pages}`);
+		const found = names[at]?.startsWith(start) ? Number(names[at]!.slice(start.length)) : 1;
+		const pages = Number.isInteger(found) && found >= 1 && found <= names.length ? found : 1;
+		at += pages;
+		return Array.from({ length: pages }, (_, i) => `scene ${scene.id}, page ${i + 1} of ${pages}`);
 	});
 	if (JSON.stringify(names) !== JSON.stringify(["title", ...expected, "evidence summary"])) errors.push("Reading times do not match the scenes.");
 	return errors;
@@ -145,7 +149,7 @@ function wrap(text: string): string {
 	const words = text.replace(/\s+/g, " ").trim().split(" ");
 	const lines: string[] = []; let line = "";
 	for (let word of words) {
-		while (word.length > 116) { if (line) { lines.push(line); line = ""; } lines.push(word.slice(0, 116)); word = word.slice(116); }
+		while (word.length > 116) { if (line) { lines.push(line); line = ""; } const cut = graphemes.segment(word).containing(116)?.index || 116; lines.push(word.slice(0, cut)); word = word.slice(cut); }
 		if (line && line.length + word.length + 1 > 116) { lines.push(line); line = ""; }
 		line += `${line ? " " : ""}${word}`;
 	}
@@ -159,7 +163,7 @@ export function formatCaptionRefs(caption: Sidecar["scenes"][number]["captions"]
 }
 export function renderSidecarMarkdown(sidecar: Sidecar): string {
 	const number = (step: EvidenceStep | null) => step ? `#${step.index + 1}` : "unknown";
-	const time = (ms: number) => `${Math.floor(ms / 60000)}:${(ms % 60000 / 1000).toFixed(1).padStart(4, "0")}`;
+	const time = (ms: number) => { const tenths = Math.round(ms / 100); return `${Math.floor(tenths / 600)}:${(tenths % 600 / 10).toFixed(1).padStart(4, "0")}`; };
 	const lines = ["# Replay evidence", "How to read this: source step numbers link the replay to its recorded evidence.",
 		...(sidecar.title === undefined ? [] : [wrap(`Title: ${sidecar.title}`)]), `Verdict: ${sidecar.verdict}`, wrap(`Source digest: ${sidecar.sourceDigest}`),
 		wrap(`Source steps: ${sidecar.counts.sourceSteps}; exported: ${sidecar.counts.exportedSteps}; scenes: ${sidecar.counts.scenes}; captions: ${sidecar.counts.captions}`)];
