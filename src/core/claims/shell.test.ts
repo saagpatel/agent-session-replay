@@ -37,7 +37,7 @@ test("a run is whole only with options that are known to leave nothing out", () 
 	for (const command of ["pytest --collect-only", "cargo test --no-run", "tsc --version", "node --test-only a.ts", "uv run --directory b pytest", "pnpm --filter a test", "xcodebuild build", "tsc --init"]) assert.equal(read(command).stages[0]?.tool, undefined, command);
 });
 
-test("how the stages hang together", () => {
+test("how the stages hang together, and that scratch is a place outside every project, not a folder name", () => {
 	assert.deepEqual(["a && b", "a; b", "a || b", "a\nb", "(a)", "! a", "if a; then b; fi"].map((c) => read(c).plain), [true, false, false, false, false, false, false]);
 	assert.deepEqual(["a &", "a&", "a & b", "a 2>&1", "a && b"].map((c) => read(c).background), [true, true, true, false, false]);
 	assert.deepEqual(["cd sub && ls", "cd ../b && ls", "cd $X && ls", "cd - && ls", "cd /x && cd y && ls"].map((c) => read(c).stages.at(-1)?.folder), [`${APP}/sub`, "/work/b", null, null, "/x/y"]);
@@ -45,9 +45,6 @@ test("how the stages hang together", () => {
 	assert.equal(read("pnpm test | tail").stages[0]?.piped, true);
 	assert.equal(read("pnpm test>out.log").stages[0]?.tool?.whole, true);
 	assert.deepEqual(read("a;".repeat(300)).stages.map((s) => s.effect), ["other"]);
-});
-
-test("scratch is a place outside every project, not a folder name", () => {
 	for (const path of ["/tmp/a", "/private/tmp/a", "/var/folders/x/a", "/dev/null", "/Users/x/.claude/plans/a.md"]) assert.equal(isScratch(path), true, path);
 	for (const path of ["/work/app/src/scratch/x.ts", "/work/app/scratchpad/x.ts", "/work/tmp/a", "/work/app/.claude/x", "/Users/x/.claude/worktrees/a/b.ts"]) assert.equal(isScratch(path), false, path);
 });

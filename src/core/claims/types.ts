@@ -45,13 +45,13 @@ export interface Claim {
 	whole: boolean;
 	/** The report has a word somewhere that may qualify the claim. Such a claim is never called untrue. */
 	reserved: boolean;
-	/** The runners that a claim about tests or types names. "?" stands for a language, a suite, a place, a command that cannot be compared, or another sentence about it that is no plain claim. */
+	/** The runners that a report with a claim about tests or types names anywhere. "?" stands for a language, a suite, a place, a command that cannot be compared, or another sentence about it that is no plain claim. */
 	about?: string[];
 	/** A push claim about the branch as it is: it names no single thing, and the report speaks of no other commit. */
 	bare?: boolean;
-	/** The numbers of tests that the claim names. */
-	counts?: number[];
-	/** Every branch-like name in the items or lines of push claims, and "?" for a sentence about pushing that is no plain claim. */
+	/** The numbers of tests that the claim names, each with the runner when its sentence names one alone. */
+	counts?: Array<[count: number, runner?: string]>;
+	/** Every branch-like name in the items or lines of push claims, or at the start of another sentence, and "?" for a sentence about pushing that is no plain claim. */
 	names?: string[];
 	/** The branch a push claim names, or "?" when it names a target that this checker cannot read. */
 	branch?: string;

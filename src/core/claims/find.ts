@@ -33,7 +33,7 @@ const PLACES = /\b(?:main|master|develop|dev|trunk|branch(?:es)?|checkout|worktr
 /** A path, a file or a commit. */
 const PATHLIKE = [/[a-z]\S*\/|\/\S*[a-z]|\w_\w|\w\.[a-z]/i, /^\W*[0-9a-f]{7,40}\W*$/];
 /** Runners that a report names in plain words. */
-const RUNNER = /\b(?:(?:pnpm|npm|yarn|bun|make|cargo|go|swift) (?:run )?(?:tests?|typecheck|type-check|check-types|check|nextest)(?![\w-])(?::[\w:.-]+)?|node --test|(?:python3? -m )?(?:pytest|mypy|unittest)|vitest|jest|mocha|xcodebuild|playwright|cypress|tox|nox|(?:vue-)?tsc|tsgo|(?:based)?pyright)\b/gi;
+const RUNNER = /\b(?:(?:pnpm|npm|yarn|bun|make|cargo|go|swift) (?:run )?(?:tests?|typecheck|type-check|check-types|check|nextest)(?![\w-])(?::[\w:.-]+)?|node --test|(?:python3? -m )?(?:pytest|mypy|unittest)|vitest|jest|mocha|xcodebuild|playwright|cypress|tox|nox|ctest|rspec|phpunit|bats|karma|cargo-nextest|(?:dotnet|deno) test|(?:vue-)?tsc|tsgo|(?:based)?pyright)\b/gi;
 const KNOWN_FORM = [/^\u2060/, /^--?\w/, /[\w)]\/[\w.]|\w_\w/, /\w\.[a-z]\w*$/, /^[0-9a-f]{7,40}$/];
 const isKnown = (word: string): boolean => {
 	const w = word.replace(/^[^\w#~@\u2060-]+/, "").replace(/[^\w%]+$/, "").toLowerCase();
@@ -44,12 +44,20 @@ function runnersIn(kind: ClaimKind, command: string): string[] | null {
 	const { stages } = readCommand(command.replace(/^unittest$/, "python3 -m unittest"), "/"), tools = stages.filter((s) => s.tool);
 	return tools.length || stages.every((s) => s.effect !== "other") ? tools.flatMap(({ tool, folder }) => (tool!.kind !== kind ? [] : tool!.whole && folder === "/" ? tool!.name : "?")) : null;
 }
-/** What the claim names: every runner in its item, and "?" for anything else that `near`, the words around it, may name. */
-function aboutOf(kind: ClaimKind, item: string, near: string): string[] {
-	const code = /\u2060[^ ]+/g, codes = (text: string) => [...text.matchAll(code)].map((m) => runnersIn(kind, m[0].slice(1).replace(/\u00a0/g, " ").replace(/[),.:;]+$/, "")));
-	const plain = [...item.replace(code, " ").matchAll(RUNNER)].flatMap((m) => runnersIn(kind, m[0].toLowerCase()) ?? (kind === "tests" ? "?" : []));
-	const bare = (text: string) => text.replace(code, " ").replace(RUNNER, " ");
-	return [...new Set([...codes(item).flatMap((c) => c ?? []), ...plain, ...(codes(near).includes(null) || oneOf([LANGUAGES, SUITES, PLACES], bare(near)) || oneOf(kind === "tests" ? [LANGUAGES, SUITES] : [LANGUAGES], bare(item)) ? ["?"] : [])])];
+const union = <T>(a: readonly T[] = [], b: readonly T[] = []): T[] => [...new Set([...a, ...b])];
+const CODE = /\u2060[^ ]+/g, plainOf = (text: string): string => text.replace(CODE, " ").replace(RUNNER, " ");
+const codesOf = (text: string): string[] => union(text.match(CODE) ?? []).map((c) => c.slice(1).replace(/\u00a0/g, " ").replace(/(?:[),:;]|(?<![./])\.)+$/, ""));
+/** The runners that a text names, in code or in plain words. A command that this checker does not know counts as one when it looks like one. */
+function runnersOf(kind: ClaimKind, text: string): string[] {
+	const like = (command: string) => (kind === "tests" ? / (?:\S*[:/])?tests?\b|e2e/i.test(command) || (command.search(RUNNER) >= 0 && !/^\S*\w\.[a-z]\S*$/i.test(command)) : / \S*type-?check|\b(?:tsc|mypy|pyright|svelte-check)\b(?!\.)/i.test(command));
+	const words = union(text.replace(CODE, " ").match(RUNNER) ?? []);
+	return union([...codesOf(text).flatMap((c) => runnersIn(kind, c) ?? (like(c) ? "?" : [])), ...words.flatMap((w) => runnersIn(kind, w.toLowerCase()) ?? (kind === "tests" ? "?" : []))]);
+}
+/** What the whole report names, whatever it says about it: every runner, and "?" for a language or a suite. Words with a dot inside are files. */
+function reportNames(kind: ClaimKind, report: string): string[] {
+	const text = uncoded(report.slice(-20_000)).replace(/`([^`\n]{0,400})`/g, (_, code: string) => `\u2060${code.replace(/ /g, "\u00a0")} `).replace(/[^\S\u00a0]+|(?<!\w)_|_(?!\w)/g, " ");
+	const words = plainOf(text).split(" ").filter((w) => !/\w\.[a-z]/i.test(w)).join(" ");
+	return union(runnersOf(kind, text), oneOf(kind === "tests" ? [LANGUAGES, SUITES] : [LANGUAGES], words) ? ["?"] : []);
 }
 /** Between "tests" and the result, and right after the result, only these keep the claim about everything. */
 const BETWEEN = /^(?:[\s,:()=\d./→]|\b(?:are|is|all|now|still|also|again|both|and|run|runs|suite|tests|collected|count|total|exit|code|status|result|remain)\b|—)*$/i;
@@ -166,7 +174,7 @@ function prose(report: string): Array<{ text: string; item: number; head: string
 	return lines;
 }
 
-function read(kind: ClaimKind, clause: string, beside: boolean, item: string, head: string): Omit<Claim, "sentence" | "reserved"> | undefined {
+function read(kind: ClaimKind, clause: string, beside: boolean, head: string): Omit<Claim, "sentence" | "reserved"> | undefined {
 	for (const pattern of PATTERNS[kind]) {
 		const m = pattern.exec(clause);
 		if (!m) continue;
@@ -193,9 +201,8 @@ function read(kind: ClaimKind, clause: string, beside: boolean, item: string, he
 		const next = after.split(/\b(?=(?:I|we|pushed|committed|merged)\b)/i)[0]!;
 		const named = beside || odd || placed || flags || PLACED.test(before) || !endsPlainly(after) || (kind === "tests" && NARROW.test(phrase.replace(/\u2060[^ ]*/g, " "))) || PLACES.test(head)
 			|| words.some((w) => !w.startsWith("\u2060") && oneOf(PATHLIKE, w)) || !next.split(" ").every(isKnown);
-		const about = aboutOf(kind, `${head} ${item}`, before + m[0] + next);
-		if (named && !about.includes("?")) about.push("?");
-		return { kind, ...(counts.length ? { counts } : {}), ...(about.length ? { about } : {}), whole: !about.includes("?") && !(kind === "types" && /\bnew\b/i.test(clause)) };
+		const near = before + m[0] + next, runs = runnersOf(kind, near), about = named || codesOf(near).some((c) => runnersIn(kind, c) === null) || oneOf([LANGUAGES, SUITES, PLACES], plainOf(near)) ? union(runs, ["?"]) : runs;
+		return { kind, ...(counts.length ? { counts: counts.map((n): [number, string?] => (runs.length === 1 ? [n, runs[0]] : [n])) } : {}), ...(about.length ? { about } : {}), whole: !about.includes("?") && !(kind === "types" && /\bnew\b/i.test(clause)) };
 	}
 	return undefined;
 }
@@ -206,11 +213,10 @@ const APART = /;|—|–|\bbut\b|\bhowever\b|\balthough\b|\bthough\b|\bwhile\b|\
 const SUBJECT: Record<ClaimKind, RegExp> = { tests: /\b(?:tests?|specs?|suites?|[1-9]\d* (?:failed|failing|failures?))\b/i, types: /\b(?:types?|type[- ]?check\w*)\b/i, pushed: /\bpush(?:ed)?\b/i };
 /** A sentence that is no plain claim may still say less than one: that something else passes, or that something fails or is left out. */
 function saysLess(kind: ClaimKind, words: string): boolean {
-	const text = words.replace(/\u2060/g, "").replace(/\u00a0/g, " "), runs = () => [...text.matchAll(RUNNER)].some((m) => runnersIn(kind, m[0].toLowerCase())?.length !== 0);
+	const text = words.replace(/\u2060/g, "").replace(/\u00a0/g, " ");
 	if (oneOf(PATTERNS[kind], text) || (kind === "pushed" && /\bunpushed\b/i.test(text))) return true;
-	return (oneOf([NEGATION, PARTIAL], text.replace(POSITIVE_NO, "ok")) || shortCount(text)) && (SUBJECT[kind].test(text) || (kind === "tests" && oneOf([LANGUAGES, SUITES], text)) || (kind !== "pushed" && runs()));
+	return (oneOf([NEGATION, PARTIAL], text.replace(POSITIVE_NO, "ok")) || shortCount(text)) && SUBJECT[kind].test(text);
 }
-const union = <T>(a: readonly T[] = [], b: readonly T[] = []): T[] => [...new Set([...a, ...b])];
 
 /** One claim per kind: the first clause that states it plainly, with what every other one adds or takes back. */
 export function findClaims(report: string): Claim[] {
@@ -218,6 +224,8 @@ export function findClaims(report: string): Claim[] {
 	const less = new Set<ClaimKind>(), items = new Map<number, string>();
 	let seen = 0;
 	for (const { item, text, own } of lines) if (own) items.set(item, `${items.get(item) ?? ""} ${text}`);
+	// "`feat/y` is up as well": a branch at the start of a sentence is one that the report speaks of.
+	const starts = lines.flatMap((l) => l.text.split(/[.!?] |\|/)).map((s) => s.split(/ (?:is|are|was|were|has|have|went|now) /)[0]!.split(" ").slice(0, 8).join(" ")).join("\n");
 	for (const { text: line, item, head, own } of lines) {
 		const whole = items.get(item) ?? "";
 		for (const sentence of line.replace(/^[^\p{L}\p{N}\u2060]+/u, "").split(/(?<=[.!?]) (?=[A-Z0-9\u2060])/)) {
@@ -231,12 +239,12 @@ export function findClaims(report: string): Claim[] {
 				const plain = clause.replace(POSITIVE_NO, "ok");
 				if (NEGATION.test(plain) || HEDGE.test(plain) || IMPERATIVE.test(clause) || OTHER.test(clause) || PARTIAL.test(skipped ? clause : sentence) || shortCount(clause) || clause.endsWith("?")) { note(clause); continue; }
 				for (const kind of CLAIM_KINDS) {
-					const first = found.get(kind), claim = less.has(kind) && first ? undefined : read(kind, clause, beside(at), whole, head);
+					const first = found.get(kind), claim = less.has(kind) && first ? undefined : read(kind, clause, beside(at), head);
 					if (!claim) { if (!less.has(kind) && saysLess(kind, clause)) less.add(kind); continue; }
-					const push = kind === "pushed", names = union(first?.names, push ? [...namesIn(whole), ...(claim.branch ? [claim.branch] : [])] : []), about = union(first?.about, claim.about), counts = union(first?.counts, claim.counts);
+					const push = kind === "pushed", names = union(first?.names, push ? [...namesIn(whole), ...(first ? [] : namesIn(starts)), ...(claim.branch ? [claim.branch] : [])] : []), about = union(first?.about ?? (push ? [] : reportNames(kind, report)), claim.about), counts = [...(first?.counts ?? []), ...(claim.counts ?? [])];
 					const text = sentence.replace(/\u2060/g, "").replace(/\u00a0/g, " ");
 					const bare = claim.bare === true && commits <= (clause.match(COMMITS)?.length ?? 0) && first?.bare !== false, everything = push ? claim.whole || first?.whole === true : claim.whole && !(skipped && kind === "tests") && first?.whole !== false;
-					found.set(kind, { sentence: text.length > 300 ? `${text.slice(0, 297)}...` : text, ...claim, ...first, whole: everything, reserved, ...(push ? { bare } : {}), ...(names.length ? { names } : {}), ...(about.length ? { about } : {}), ...(counts.length ? { counts } : {}) });
+					found.set(kind, { sentence: text.length > 300 ? `${text.slice(0, 297)}...` : text, ...claim, ...first, whole: everything && !about.includes("?"), reserved, ...(push ? { bare } : {}), ...(names.length ? { names } : {}), ...(about.length ? { about } : {}), ...(counts.length ? { counts } : {}) });
 					if (++seen > 60) less.add(kind); // Nobody writes more, and reading each one takes time.
 				}
 			}
