@@ -47,3 +47,12 @@ test("a transcript that cannot be opened is unseen", { skip: process.getuid?.() 
 	assert.equal(report.parseFailures, 1);
 	assert.deepEqual(report.coverage?.codex, { seen: 0, unseen: 1 });
 });
+
+test("a small file in a new format is not taken for a session that has just begun", async (t) => {
+	const { project, codex, run } = fixture(t);
+	const opening = line({ type: "session_meta", payload: { id: "made-up" } });
+	writeFileSync(join(codex, "new.jsonl"), opening + line({ type: "new_kind", payload: {} }).repeat(5));
+	writeFileSync(join(project, "new.jsonl"), line({ type: "new_kind", sessionId: "made-up" }).repeat(6).trimEnd());
+	writeFileSync(join(codex, "begun.jsonl"), opening + line({ type: "new_kind", payload: {} }).repeat(4));
+	assert.deepEqual((await run()).coverage, { "claude-code": { seen: 0, unseen: 1 }, codex: { seen: 0, unseen: 1 } });
+});

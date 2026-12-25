@@ -163,8 +163,9 @@ function readBounded(path: string, byteBudget: number): BoundedRead {
 function parseSession(
 	session: SessionFile,
 	maxBytes: number,
-): { trace: Trace; windowed: boolean; mtimeMs: number } {
+): { trace: Trace; windowed: boolean; mtimeMs: number; lines: number } {
 	let remaining = maxBytes;
+	let lines = 0;
 	let pathsRemaining = 1 + session.subagentPaths.length;
 	let windowed = false;
 	let mtimeMs = session.mtimeMs;
@@ -179,10 +180,11 @@ function parseSession(
 		pathsRemaining -= 1;
 		windowed ||= result.windowed;
 		mtimeMs = Math.max(mtimeMs, result.mtimeMs);
+		for (let at = 0; at < result.text.length; lines++) at = (result.text.indexOf("\n", at) + 1) || result.text.length;
 		return result.text;
 	};
 	if (session.harness === "codex")
-		return { trace: parseCodexTranscript(read(session.path)), windowed, mtimeMs };
+		return { trace: parseCodexTranscript(read(session.path)), windowed, mtimeMs, lines };
 	// Read the smallest components first: each takes only what it needs from an
 	// even share, so the unused remainder flows to the larger ones and a session
 	// whose components fit the ceiling together is parsed whole.
@@ -205,6 +207,7 @@ function parseSession(
 		),
 		windowed,
 		mtimeMs,
+		lines,
 	};
 }
 
@@ -489,11 +492,13 @@ async function tickWithProgress(
 		let trace: Trace;
 		let windowed: boolean;
 		let observedMtimeMs: number;
+		let lines: number;
 		try {
 			const parsed = parseSession(session, config.maxSessionBytes);
 			trace = parsed.trace;
 			windowed = parsed.windowed;
 			observedMtimeMs = parsed.mtimeMs;
+			lines = parsed.lines;
 			if (parsed.windowed) report.windowedSessions += 1;
 		} catch (err) {
 			if (err instanceof TranscriptBudgetError) {
@@ -549,7 +554,7 @@ async function tickWithProgress(
 			continue;
 		}
 
-		const look = lookOf(trace, session.sizeBytes);
+		const look = lookOf(trace, lines);
 		addLook(coverage, session.harness, look);
 		// It is read again every round, but named only when it is new or has changed.
 		if (look === "unseen" && state.sessions[session.path]?.processedMtimeMs !== session.mtimeMs)

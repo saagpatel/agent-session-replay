@@ -9,12 +9,12 @@ import type { DiscoveryDiagnostic, Harness, RoundCoverage } from "./types.ts";
 
 /**
  * seen: at least one event was recognised. unseen: the transcript could not be read, or nothing
- * in it was recognised. early: a small file that so far only names its session, or an empty one.
+ * in it was recognised. early: a file of a few lines that only name the session, or an empty one.
  */
 export type Look = "seen" | "unseen" | "early";
 
-/** A session's opening lines, with the instructions Codex stores in them, stay well below this. */
-export const EARLY_MAX_BYTES = 128 * 1024;
+/** Before its first event a session writes a line or two about itself. A format nobody knows soon has more. */
+export const EARLY_MAX_LINES = 5;
 /**
  * One damaged file among many is a note, not an alarm. From a quarter of all transcripts on,
  * and at least three, the watchdog misses too much to say that all is well.
@@ -26,11 +26,11 @@ export function emptyCoverage(): RoundCoverage {
 	return { "claude-code": { seen: 0, unseen: 0 }, codex: { seen: 0, unseen: 0 } };
 }
 
-export function lookOf(trace: Trace, sizeBytes: number): Look {
+export function lookOf(trace: Trace, lines: number): Look {
 	if (trace.steps.length > 0 || (trace.turn_events?.length ?? 0) > 0) return "seen";
-	if (sizeBytes === 0) return "early";
+	if (lines === 0) return "early";
 	const named = trace.run.run_id !== "unknown" && !trace.malformed_lines;
-	return named && sizeBytes <= EARLY_MAX_BYTES ? "early" : "unseen";
+	return named && lines <= EARLY_MAX_LINES ? "early" : "unseen";
 }
 
 export function addLook(coverage: RoundCoverage, harness: Harness, look: Look): void {

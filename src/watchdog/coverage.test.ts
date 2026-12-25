@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { parseClaudeCodeTranscript } from "../core/parsers/claude-code.ts";
 import { parseCodexTranscript } from "../core/parsers/codex.ts";
-import { addLook, blindBecause, EARLY_MAX_BYTES, emptyCoverage, lookOf } from "./coverage.ts";
+import { addLook, blindBecause, EARLY_MAX_LINES, emptyCoverage, lookOf } from "./coverage.ts";
 
 const AT = "2026-01-02T03:04:05.000Z";
 const lines = (...events: unknown[]) => events.map((event) => `${JSON.stringify(event)}\n`).join("");
@@ -16,18 +16,18 @@ const codexOpening = lines({ type: "session_meta", timestamp: AT, payload: { id:
 const codex = codexOpening + lines({ type: "turn_context", timestamp: AT, payload: { model: "m", approval_policy: "never" } });
 const strange = lines({ kind: "a-new-format", body: "text" });
 
-for (const [name, look, trace, size] of [
-	["one Claude Code prompt", "seen", parseClaudeCodeTranscript(claude), 100],
-	["one Codex turn", "seen", parseCodexTranscript(codex), 100],
+for (const [name, look, trace, count] of [
+	["one Claude Code prompt", "seen", parseClaudeCodeTranscript(claude), 1],
+	["one Codex turn", "seen", parseCodexTranscript(codex), 2],
 	["an empty file", "early", parseCodexTranscript(""), 0],
-	["a Codex file with only its opening line", "early", parseCodexTranscript(codexOpening), 40_000],
-	["a Claude Code file that only names its session", "early", parseClaudeCodeTranscript(claudeOpening), 100],
-	["a large file that only names its session", "unseen", parseCodexTranscript(codexOpening), EARLY_MAX_BYTES + 1],
-	["an unknown format for Claude Code", "unseen", parseClaudeCodeTranscript(strange), 100],
-	["an unknown format for Codex", "unseen", parseCodexTranscript(strange), 100],
-	["text that is no JSON", "unseen", parseClaudeCodeTranscript("not json\n"), 9],
+	["a Codex file with only its opening line", "early", parseCodexTranscript(codexOpening), 1],
+	["a Claude Code file that only names its session", "early", parseClaudeCodeTranscript(claudeOpening), EARLY_MAX_LINES],
+	["a longer file that only names its session", "unseen", parseCodexTranscript(codexOpening), EARLY_MAX_LINES + 1],
+	["an unknown format for Claude Code", "unseen", parseClaudeCodeTranscript(strange), 1],
+	["an unknown format for Codex", "unseen", parseCodexTranscript(strange), 1],
+	["text that is no JSON", "unseen", parseClaudeCodeTranscript("not json\n"), 1],
 ] as const) {
-	test(`${name} is ${look}`, () => assert.equal(lookOf(trace, size), look));
+	test(`${name} is ${look}`, () => assert.equal(lookOf(trace, count), look));
 }
 
 function roots(t: TestContext) {
