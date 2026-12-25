@@ -38,13 +38,14 @@ test("a word anywhere in the report that may qualify the claim is a reservation"
 	const reserved = (text: string) => findClaims(text)[0]?.reserved;
 	for (const text of ["All tests pass. One test is failing in the parser.", "All tests pass. The parser test is red, it needs a new fixture.", "All tests passed, then I renamed one variable.", "All tests pass. I have not rerun them since the last edit.", "Pushed the fix. The docs commit is local only.", "I pushed the fix, but the last commit is only local.", "Pushed the fix. I also committed a changelog entry locally, which is not pushed yet.",
 		"All tests pass. Two known failures remain.", "All tests pass.\n\n| a | flaky |", "All tests pass.\n\n> it doesn't build", "All tests pass. Lint has 2 errors."]) assert.equal(reserved(text), true, text);
+	for (const word of "fails failure failing red broken breaks error skipped flaky known remaining still yet not isn't cannot except but however local locally only later then after afterwards since rerun re-run unpushed uncommitted todo needs".split(" ")) assert.equal(reserved(`All tests pass. One ${word} thing.`), true, word);
 	for (const text of ["All tests pass.", "All tests pass, 0 failed, no type errors.", "All tests pass, no errors.", "All tests pass.\n```\n1 failed\n```", "142 passed, 0 failed in the suite."]) assert.equal(reserved(text), false, text);
 });
 
 test("every branch-like name beside a push claim, and every number of tests", () => {
 	const names = (text: string) => findClaims(text).find((c) => c.kind === "pushed")?.names;
 	for (const [text, want] of [["Committed on main and pushed.", ["main"]], ["I merged feat/y into main and pushed.", ["feat/y", "main"]], ["On `feat/y`, committed and pushed.", ["feat/y"]], ["Pushed (branch `feat/y`).", ["feat/y"]], ["Pushed: `feat/y`.", ["feat/y"]], ["Work is on origin/feat/y.\nPushed.", ["feat/y"]], ["Pushed the branch release.", ["release"]], ["- Pushed.\n- On feat/y.", undefined],
-		["Pushed the branch to origin.", undefined], ["Pushed to https://example.test/o/r.", undefined], ["Pushed to github.com/o/r.", undefined], ["I fixed `src/a.ts` and pushed.", undefined], ["5/5 tests pass, pushed.", undefined]] as const) assert.deepEqual(names(text), want, text);
+		["Pushed the branch to origin.", undefined], ["Pushed to https://example.test/o/r.", undefined], ["Pushed to github.com/o/r.", undefined], ["I fixed `src/a.ts` and pushed.", undefined], ["I fixed `core/a.ts` and pushed.", undefined], ["Pushed to http://localhost/o/r.", undefined], ["5/5 tests pass, pushed.", undefined]] as const) assert.deepEqual(names(text), want, text);
 	assert.deepEqual(["All 142 tests pass.", "1,019 tests passed.", "142/142 tests pass.", "`pnpm test`: 142 passed", "All tests pass."].map((text) => findClaims(text)[0]?.counts), [[142], [1019], [142], [142], undefined]);
 });
 
