@@ -971,6 +971,99 @@ test("an answer that the adapter only repeats uses up no offer, for a day", asyn
 	assert.equal(long.plan()!.attempts, 2, "then it counts");
 });
 
+test("a finding that got worse outside the scan gets its critical alert", async (t) => {
+	const { config, path, start, write, plan, said } = await undeliveredAlert(t);
+	write(path, ccGrindTranscript(5000), 1);
+	const severities = () => attemptedPayloads(config).map(text => (JSON.parse(text) as NotificationEvent).context.severity);
+	await tick(config, start + 60 * MINUTE);
+	assert.deepEqual(severities(), ["warning", "critical"]);
+	assert.equal(plan()!.gone, true);
+	assert.match(said(), /grind_loop@warning was not delivered and is not offered again: it got worse/);
+	assert.deepEqual(await offersAt(config, start, [74]), [2]);
+	outcomeAdapter(config, "accepted_by_os");
+	assert.equal((await tick(config, start + 75 * MINUTE)).alertsPosted, 1);
+	assert.ok(hasAlerted(loadState(config.statePath), path, "grind_loop@critical"));
+	assert.deepEqual(await offersAt(config, start, [1000]), [3]);
+	assert.deepEqual(severities(), ["warning", "critical", "critical"]);
+});
+
+test("a worse finding that was told already ends the old alert, and one without room leaves it due", async (t) => {
+	const told = await undeliveredAlert(t);
+	told.write(told.path, ccGrindTranscript(5000), 1);
+	const state = loadState(told.config.statePath);
+	state.sessions[told.path]!.findings.push("grind_loop@critical");
+	saveState(told.config.statePath, state);
+	assert.deepEqual(await offersAt(told.config, told.start, [60]), [1]);
+	assert.equal(told.plan()!.gone, true);
+
+	const full = await undeliveredAlert(t);
+	full.write(full.path, ccGrindTranscript(5000), 1);
+	const crowded = loadState(full.config.statePath);
+	for (let i = 0; retainedPayloadStats(crowded).retainedPayloadBytes < MAX_RETAINED_PAYLOAD_BYTES - 1000; i++) {
+		const other = `/elsewhere/${i}.jsonl`;
+		const room = MAX_RETAINED_PAYLOAD_BYTES - retainedPayloadStats(crowded).retainedPayloadBytes;
+		retainPendingPayload(crowded, other, "grind_loop@warning", retainedEvent(other, "grind_loop@warning", "x".repeat(Math.max(0, Math.min(15_000, room - 700)))), full.start);
+		crowded.sessions[other]!.retries!["grind_loop@warning"]!.gone = true;
+	}
+	saveState(full.config.statePath, crowded);
+	outcomeAdapter(full.config, "failed", {}, "lookup_failed");
+	const report = await tick(full.config, full.start + 60 * MINUTE);
+	assert.deepEqual([report.postFailures, offers(full.config)], [1, 1]);
+	assert.equal(full.plan()!.gone, undefined);
+});
+
+test("a missing session folder does not end the offers", async (t) => {
+	const { config, claudeRoot } = fixture();
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	const path = writeCcSession(claudeRoot, ccGrindTranscript(320));
+	const start = Date.now();
+	outcomeAdapter(config, "failed");
+	await tick(config, start);
+	fs.renameSync(claudeRoot, `${claudeRoot}-away`);
+	assert.deepEqual(await offersAt(config, start, [60]), [2]);
+	assert.equal(loadState(config.statePath).sessions[path]!.retries!["grind_loop@warning"]!.gone, undefined);
+});
+
+test("a due alert from an older sidechain is offered while the main session goes on, and ends when it is gone", async (t) => {
+	const { config, claudeRoot } = fixture();
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	const path = writeCcSession(claudeRoot, ccGrindTranscript(2));
+	const helpers = join(path.slice(0, -6), "subagents");
+	mkdirSync(helpers, { recursive: true });
+	const helper = join(helpers, "agent-a.jsonl");
+	writeFileSync(helper, ccGrindTranscript(320));
+	const start = Date.now();
+	const touch = (file: string, minute: number) => fs.utimesSync(file, start / 1000 + minute * 60, start / 1000 + minute * 60);
+	outcomeAdapter(config, "failed");
+	touch(helper, 0);
+	assert.deepEqual(await offersAt(config, start, [0]), [1]);
+	touch(path, 60);
+	assert.deepEqual(await offersAt(config, start, [60, 61]), [2, 2]);
+	writeFileSync(helper, ccGrindTranscript(2));
+	touch(helper, 61);
+	touch(path, 120);
+	assert.deepEqual(await offersAt(config, start, [120]), [2]);
+	assert.ok(Object.values(loadState(config.statePath).sessions[path]!.retries!).every(retry => retry.gone));
+});
+
+test("a budget alert does not end because the unreadable sidechain got old", async (t) => {
+	const { config, claudeRoot } = fixture({ maxSessionBytes: 1000 });
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	const path = writeCcSession(claudeRoot, ccGrindTranscript(1));
+	const helpers = join(path.slice(0, -6), "subagents");
+	mkdirSync(helpers, { recursive: true });
+	writeFileSync(join(helpers, "agent-a.jsonl"), JSON.stringify({ body: "x".repeat(5000) }));
+	const start = Date.now();
+	outcomeAdapter(config, "failed");
+	assert.deepEqual(await offersAt(config, start, [0]), [1]);
+	fs.utimesSync(path, start / 1000 + 3600, start / 1000 + 3600);
+	assert.deepEqual(await offersAt(config, start, [60]), [2]);
+	assert.equal(loadState(config.statePath).sessions[path]!.retries!["transcript_budget_exceeded@critical"]!.gone, undefined);
+});
+
 test("a budget alert ends once the transcript can be read again", async (t) => {
 	const { config, claudeRoot } = fixture({ maxSessionBytes: 32 });
 	cleanupFixture(t, config);

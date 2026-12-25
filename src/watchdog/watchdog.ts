@@ -7,8 +7,8 @@
  * into a permanent coverage outage merely by growing past the ceiling.
  */
 
-import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { basename, join, resolve, sep } from "node:path";
 
 import { detect } from "../core/detect/engine.ts";
 import { parseClaudeCodeTranscript } from "../core/parsers/claude-code.ts";
@@ -310,7 +310,7 @@ async function tickWithProgress(
 	const isGone = (session: SessionFile, key: string): boolean => {
 		const keys = observedKeys.get(session.path);
 		if (!keys || keys.has(key)) return false;
-		return readWhole.has(session.path) || (key === BUDGET_KEY && !session.incomplete);
+		return readWhole.has(session.path) || (key === BUDGET_KEY && !session.incomplete && !session.olderSidechains);
 	};
 	const cancelPlan = (path: string, key: string, reason: string): void => {
 		cancelRetry(state, path, key);
@@ -423,43 +423,65 @@ async function tickWithProgress(
 	/**
 	 * A session leaves the scan half an hour after its last write, often before a retry is due. It may have
 	 * changed since it was last read, or be deleted, so a due alert is checked against the files first.
+	 * The same goes for a scanned session whose older sidechains the scan left out.
 	 */
 	const offerOutsideScan = async (): Promise<void> => {
 		if (config.dryRun) return;
+		// A folder that is missing as a whole, such as one on an unmounted disk, says nothing about its sessions.
+		const present = [config.claudeProjectsDir, config.codexSessionsDir].filter(root => existsSync(root)).map(root => join(root) + sep);
 		let left = MAX_LATE_OFFERS;
 		let wide: { sessions: Map<string, SessionFile>; complete: boolean } | undefined;
 		for (const [path, entry] of Object.entries(state.sessions)) {
-			if (sessionsByPath.has(path)) continue; // the scan itself knows whether its finding still stands
+			const scanned = sessionsByPath.get(path);
+			const seen = observedKeys.get(path);
+			// The scan itself knows whether the finding still stands, unless it left out sidechains.
+			if (scanned && (!scanned.olderSidechains || (observedKeys.has(path) && !seen))) continue;
+			let reread = scanned !== undefined;
 			for (const [key, retry] of Object.entries(entry.retries ?? {})) {
-				if (retry.gone || retryWaits(state, path, key, nowMs)) continue;
+				if (retry.gone || seen?.has(key) || retryWaits(state, path, key, nowMs)) continue;
 				if (left === 0) return; // the others stay due for the next round
 				if (!wide) {
 					const found = scanSessions(config.claudeProjectsDir, config.codexSessionsDir, nowMs - STATE_MAX_AGE_MS);
 					wide = { sessions: new Map(found.sessions.map(session => [session.path, session])), complete: found.diagnostics.length === 0 };
 				}
 				const session = wide.sessions.get(path);
-				if (!session && wide.complete) {
+				if (!session && wide.complete && present.some(root => path.startsWith(root))) {
 					cancelPlan(path, key, "the session is no longer there");
 					continue;
 				}
-				const finding = session && keysFor(session)?.get(key);
-				if (session && isGone(session, key)) {
+				if (reread) observedKeys.delete(path);
+				reread = false;
+				const findings = session && keysFor(session);
+				const worse = [...findings?.values() ?? []].find(({ id, severity }) => severity === "critical" && key !== `${id}@critical` && key.startsWith(`${id}@`));
+				const offerKey = worse ? findingKey(worse) : key;
+				if (worse && (hasAlerted(state, path, offerKey) || entry.retries?.[offerKey])) {
+					cancelPlan(path, key, "it got worse and has an alert of its own");
+					continue;
+				}
+				const finding = findings?.get(offerKey);
+				if (session && !worse && isGone(session, key)) {
 					cancelPlan(path, key, "the session no longer shows it");
 					continue;
 				}
 				if (session && finding && liveVerdict(finding, nowMs - session.mtimeMs, config.stallQuietSeconds * 1000) !== "alert") continue;
 				left -= 1;
 				const payload = pendingPayloadFor(state, path, key)!;
-				const result = await postPending(path, key, () => JSON.parse(payload) as NotificationEvent);
-				if (!applyOutcome(path, key, result)) {
+				const result = await postPending(path, offerKey, () => session && worse ? buildEvent(worse, session, undefined) : JSON.parse(payload) as NotificationEvent);
+				// Without room for the new alert the old one stays due.
+				if (worse && pendingPayloadFor(state, path, offerKey) !== undefined) cancelPlan(path, key, "it got worse and has an alert of its own");
+				else if (worse) {
+					report.postFailures += 1;
+					return;
+				}
+				if (!applyOutcome(path, offerKey, result)) {
 					report.postFailures += 1;
 					console.error(`watchdog: post failed (${result.status ?? "no-response"}): ${result.error ?? ""}`);
 					if (undelivered(result)) continue;
 					// A broken adapter gives no usable answer. It gets the same pauses and the same limit.
 					dirty = true;
-					if (!planRetry(state, path, key, "failed", nowMs)) {
-						dropRetry(state, path, key);
-						console.error(`watchdog: ${key} was not delivered and is not offered again: the adapter gave no usable answer`);
+					if (!planRetry(state, path, offerKey, "failed", nowMs)) {
+						dropRetry(state, path, offerKey);
+						console.error(`watchdog: ${offerKey} was not delivered and is not offered again: the adapter gave no usable answer`);
 					}
 					return; // asking it again in this round would only take time
 				}
