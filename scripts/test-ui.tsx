@@ -542,8 +542,6 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 }
 
 console.log("UI SSR replay checks passed");
-<<<<<<< HEAD
-
 // ---- Report claims ----------------------------------------------------------
 
 {
@@ -562,7 +560,5 @@ console.log("UI SSR replay checks passed");
 	// App ranks this finding with those of the detectors.
 	assert.match(readFileSync("src/ui/App.tsx", "utf8"), /rankFindings\(\[\.\.\.detect\(trace\), \.\.\.claimFindings\(trace, payload\.session\.text\)\]\)/);
 }
-||||||| d78cee2
-=======
+
 export const finished = true;
->>>>>>> land/claims-judged
