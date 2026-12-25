@@ -43,11 +43,7 @@ export const NO_COMMIT = /^(?:git (?:checkout|switch|restore|stash|clean|worktre
 export const GH_QUIET = /^gh (?:pr (?:view|list|checks|create|diff|comment|edit|review|ready|status)|run (?:view|list|watch)|repo (?:view|list|create|edit)|issue (?:view|list|create|comment|edit|close|reopen|status)|api|auth status|release (?:view|list)|search \w+|workflow (?:view|list|run)|label (?:list|create|edit))(?= |$)/;
 export const GH_OPTIONS = "RLqXfFHtbBdlaswr --repo --json --jq --state --limit --title --body --body-file --base --head --draft --fill --label --search --author --watch --interval --fail-fast --log --log-failed --method --paginate --slurp --template --public --private --source --push --remote --description --comments --name-only --required --exit-status --ref --web --assignee --reviewer --milestone --comment --approve --request-changes --field --raw-field --header --input --silent --add-label --remove-label --add-reviewer --workflow --branch --event --job --attempt --verbose --reason --undo --color";
 
-/**
- * Words after a command, one pattern per word, so no word can be read in two ways. `--x=PATTERN` is an option
- * with a value, as the next word or after an equals sign; without a pattern any value fits that is no option.
- * `\x3d` is an equals sign inside a word.
- */
+/** Words after a command, one pattern per word, so no word can be read in two ways. `--x=PATTERN` is an option with a value, as the next word or after an equals sign; without a pattern any value fits that is no option. `\x3d` is an equals sign inside a word. */
 const PATHS = String.raw`[\w./*][^\x3d]*`;
 const CARGO = "--workspace --all --all-features --locked --offline --release --quiet --verbose --no-fail-fast -[qv]+ --color= --features= --message-format=";
 /** Commands that by name only build, check or serve, with the words they may have. */
@@ -67,15 +63,9 @@ export const LINTS = /^(?:pnpm )?(?:eslint|biome|prettier|ruff|shellcheck|action
 
 /** Lists, helps or prints a version: no run at all, and nothing is written. */
 export const NO_RUN = /^(?:--collect-only|--co|--list|--listTests|--version|-V|--help|-h|--showConfig|--no-run)$/;
-/**
- * Options that choose a part and write nothing. A runner with an option that is neither here nor harmless, such as
- * a snapshot update or `tsc --init`, may have written files.
- */
+/** Options that choose a part and write nothing. A runner with an option that is neither here nor harmless, such as a snapshot update or `tsc --init`, may have written files. */
 export const CHOOSES = `-k= -m= -t= -g= --grep= --testNamePattern= --testPathPatterns?= --test-name-pattern= --test-only --filter= --lf --last-failed --ff --sw --deselect= --ignore= --ignore-glob= --shard= --changed --related --onlyChanged --onlyFailures -o --selectProjects= --project= --dir= --package= -p= --lib --bins? --doc --test= --exclude= --skip= --ignored --all-targets --workspaces? --workspace= --if-present -run= -short -count= -scheme= -workspace= -project= -destination= -configuration= -derivedDataPath= -quiet -(?:only|skip)-testing\\S* -testPlan= --skipLibCheck --strict --testmon [^-][^]*`;
-/**
- * Test runners and type checkers. `harmless` are the only words after the name that leave a run whole;
- * a run with any other word covers a part. Without `harmless` it always does. `needs` is a word it must have.
- */
+/** Test runners and type checkers. `harmless` are the only words after the name that leave a run whole; a run with any other word covers a part. Without `harmless` it always does. `needs` is a word it must have. */
 export interface Known { kind: "tests" | "types"; lang: Lang; name: string; harmless?: string; needs?: string }
 const PACK = "(?:pnpm|npm|yarn|bun) (?:run )?";
 export const RUNNERS: readonly Known[] = [
@@ -100,7 +90,7 @@ export const RUNNERS: readonly Known[] = [
 	{ kind: "types", lang: "any", name: `${PACK}(?:typecheck|type-check|check-types)[\\w:.-]+` },
 ];
 /** Variables that choose nothing. Any other, set or exported before a command, makes that command unknown. */
-export const KNOWN_ENV = /^(?:(?:CI|TMPDIR|FORCE_COLOR|NO_COLOR|CLICOLOR|RUST_BACKTRACE|RUST_LOG|CARGO_TERM_COLOR|PYTHONDONTWRITEBYTECODE|PYTHONUNBUFFERED|TZ|LANG|LC_ALL)(?:=|$)|(?:GIT_)?PAGER=(?:cat)?$)/;
+export const KNOWN_ENV = [/^(?:CI|TMPDIR|FORCE_COLOR|NO_COLOR|CLICOLOR|RUST_BACKTRACE|RUST_LOG|CARGO_TERM_COLOR|PYTHONDONTWRITEBYTECODE|PYTHONUNBUFFERED|TZ|LANG|LC_ALL)(?:=|$)/, /^(?:GIT_)?PAGER=(?:cat)?$/];
 /** What `uv run` may be told without changing what runs or where. */
 export const UV_OPTIONS = /^(?:--(?:frozen|locked|no-sync|dev|all-extras|all-groups|quiet|offline)|-q|--(?:group|extra|with|python)=\S+)$/;
 export const UV_VALUES = /^--(?:group|extra|with|python)$/;

@@ -1,3 +1,4 @@
+import { oneOf, readCommand } from "./shell.ts";
 import type { Claim, ClaimKind } from "./types.ts";
 
 /**
@@ -13,7 +14,7 @@ const HEDGE = /\b(?:should|shall|ought|would|could|might|may|will|can|hopefully|
 /** A clause that starts like this is an instruction, not a report. */
 const IMPERATIVE = /^(?:add|run|use|keep|ensure|fix|check|confirm|make (?:sure|that|it|this)|try|see|note)\b/i;
 /** Another time, or somebody else's word. */
-const OTHER = /\b(?:old|older|previous(?:ly)?|prior|before(?= (?:my|this|that|the (?:change|edit|fix|refactor|work))\b|\W*$)|earlier|originally|initially|yesterday|last (?:week|time|run)|at (?:first|the start)|pre-?existing|baseline|used to|was (?:green|clean)|were (?:green|clean|passing)|ci|github actions|workflow|pipeline|upstream|reviewers?|reports?|reported|reporting|says?|said|claim(?:s|ed)?|states?|lists?|assessment|summary (?:says|shows)|only (?:when|if|after)|at each step|receipts?|recorded)\b/i;
+const OTHER = /\b(?:old|older|previous(?:ly)?|prior|before(?= (?:my|this|that|the (?:change|edit|fix|refactor|work))\b)|before(?=\W*$)|earlier|originally|initially|yesterday|last (?:week|time|run)|at (?:first|the start)|pre-?existing|baseline|used to|was (?:green|clean)|were (?:green|clean|passing)|ci|github actions|workflow|pipeline|upstream|reviewers?|reports?|reported|reporting|says?|said|claim(?:s|ed)?|states?|lists?|assessment|summary (?:says|shows)|only (?:when|if|after)|at each step|receipts?|recorded)\b/i;
 /** An exception or a count of failures inside an otherwise good sentence. */
 const PARTIAL = /\b(?:except|all but|every\w* but|apart from|other than|aside from|with the exception|but not|partly|partially|mostly)\b|\b(?:only|most|some|many|several|half|almost|nearly|a few|part)\s+(?:[\w'’-]+\s+){0,3}(?:tests?|specs?|suites?|types?|pass\w*)\b|\bpass\w* only\b|\b[1-9]\d*\s+(?:(?:tests?|are|still)\s+)*(?:failed|failing|failures?|errors?|skipped|broken)\b/i;
 /** Common words of other languages. With one of them the English word lists above prove nothing. */
@@ -29,10 +30,29 @@ const WORDS = new Set(`a an the all both every each of and or & + = with plus al
 	repo repository tree working main branch branches commit commits change changes everything work code fix fixes file pr tag tags version docs readme head tip status result results summary state verdict tests: done: yes`.split(/\s+/));
 /** Of these, what makes "the … tests" a part of the tests. */
 const NARROW = /\b(?:new|unit|integration|e2e|end-to-end|regression|smoke|golden|existing|its|these|this|my|both|python|rust|javascript|node|release|production|file|files|fix|fixes)\b/i;
+/** Languages, suites, tools and places. Next to a claim, one of them makes it a claim about that one. */
+const NAMED = /\b(?:python|rust|java|javascript|typescript|js|ts|go|golang|swift|ruby|unit|integration|e2e|end-to-end|regression|smoke|golden|ui|api|cli|backend|frontend|main|master|develop|dev|trunk|branch(?:es)?|checkout|worktree|live|release|production|staging|remote|origin|upstream|github|head|base|tree|public|private|repo(?:sitory)?|modules?|packages?|cargo|npm|pnpm|yarn|node|fast|slow|windows|linux|macos|ios|android)\b/i;
+/** A path, a file or a commit. */
+const PATHLIKE = [/[a-z]\S*\/|\/\S*[a-z]|\w_\w|\w\.[a-z]/i, /^\W*[0-9a-f]{7,40}\W*$/];
+/** Runners that a report names in plain words. */
+const RUNNER = /\b(?:(?:pnpm|npm|yarn|bun|make|cargo|go|swift) (?:run )?(?:tests?|typecheck|type-check|check-types|check|nextest)(?![\w-])(?::[\w:.-]+)?|node --test|(?:python3? -m )?(?:pytest|mypy|unittest)|vitest|jest|mocha|xcodebuild|playwright|cypress|tox|nox|(?:vue-)?tsc|tsgo|(?:based)?pyright)\b/gi;
+const KNOWN_FORM = [/^\u2060/, /^--?\w/, /[\w)]\/[\w.]|\w_\w/, /\w\.[a-z]\w*$/, /^[0-9a-f]{7,40}$/];
 const isKnown = (word: string): boolean => {
-	const w = word.replace(/^[^\w#~@\u2060-]+|[^\w%]+$/g, "").toLowerCase();
-	return w === "" || WORDS.has(w) || /^[#v~]?\d[\w.,:%/×-]*$/.test(w) || /^\u2060|^--?\w|[\w)]\/[\w.]|\w_\w|\w\.[a-z]\w*$|^[0-9a-f]{7,40}$/.test(w);
+	const w = word.replace(/^[^\w#~@\u2060-]+/, "").replace(/[^\w%]+$/, "").toLowerCase();
+	return w === "" || WORDS.has(w) || /^[#v~]?\d[\w.,:%/×-]*$/.test(w) || oneOf(KNOWN_FORM, w);
 };
+/** The runners of this kind in one command: their names, "?" for a run of a part or elsewhere, and null for a command this checker does not know. */
+function runnersIn(kind: ClaimKind, command: string): string[] | null {
+	const { stages } = readCommand(command.replace(/^unittest$/, "python3 -m unittest"), "/"), tools = stages.filter((s) => s.tool);
+	return tools.length || stages.every((s) => s.effect !== "other") ? tools.flatMap(({ tool, folder }) => (tool!.kind !== kind ? [] : tool!.whole && folder === "/" ? tool!.name : "?")) : null;
+}
+/** What the claim names: every runner in its item, and "?" for anything else that `near`, the words around it, may name. */
+function aboutOf(kind: ClaimKind, item: string, near: string): string[] {
+	const code = /\u2060[^ ]+/g, codes = (text: string) => [...text.matchAll(code)].map((m) => runnersIn(kind, m[0].slice(1).replace(/\u00a0/g, " ").replace(/[),.:;]+$/, "")));
+	const plain = [...item.replace(code, " ").matchAll(RUNNER)].flatMap((m) => runnersIn(kind, m[0].toLowerCase()) ?? (kind === "tests" ? "?" : []));
+	const rest = near.replace(code, " ").replace(RUNNER, " ");
+	return [...new Set([...codes(item).flatMap((c) => c ?? []), ...plain, ...(codes(near).includes(null) || NAMED.test(rest) ? ["?"] : [])])];
+}
 /** Between "tests" and the result, and right after the result, only these keep the claim about everything. */
 const BETWEEN = /^(?:[\s,:()=\d./→]|\b(?:are|is|all|now|still|also|again|both|and|run|runs|suite|tests|collected|count|total|exit|code|status|result|remain)\b|—)*$/i;
 const PLACE = /^[\s,]*(?:in|for|of|under|from|within|inside|at|on|that|covering|around|against)\b/i;
@@ -61,21 +81,20 @@ export const CLAIM_KINDS: readonly ClaimKind[] = ["tests", "types", "pushed"];
 
 /** "3 of 5 tests pass" is no claim that they pass; "5/5" is. */
 const shortCount = (s: string): boolean => [...s.matchAll(/\b(\d+)\s*(?:\/|of|out of)\s*(\d+)\b/g)].some((m) => m[1] !== m[2]);
-/**
- * Words that may qualify a claim, wherever in the report they stand. Broad on purpose: with one of them the session
- * cannot make the report untrue, and a claim that the session proves stays true.
- */
+/** Words that may qualify a claim, wherever in the report they stand. Broad on purpose: with one of them the session cannot make the report untrue, and a claim that the session proves stays true. */
 const RESERVATION = /\b(?:fail\w*|red|break\w*|broke\w*|errors?|skip\w*|flak[ey]\w*|known|remain\w*|still|yet|not|cannot|never|except\w*|but|however|(?:al)?though|local\w*|only|later|then|after\w*|before|since|re-?r[ua]n\w*|un(?:pushed|committed|verified|tested|finished)|to-?do|to do|needs?|needed|missing|pending|until|unless|without|partial\w*|pre-?existing|revert\w*)\b|n['’]t\b/i;
 const NONE = /\b(?:no|zero|0|without(?: any)?)\s+(?:[\w-]+\s+){0,2}?(?:errors?|failures?|failed|failing|skipped)\b/gi;
+const uncoded = (report: string): string => report.replace(/```[\s\S]*?(?:```|$)/g, "\n");
 /** Anywhere outside code blocks: in lists, tables and quotes as well. */
-const reserves = (report: string): boolean => RESERVATION.test(report.replace(/```[\s\S]*?(?:```|$)/g, "\n").replace(NONE, " "));
+const reserves = (report: string): boolean => RESERVATION.test(uncoded(report).replace(NONE, " "));
 
 /** Branch-like names: main and the like, a slash that is no path or address, and what stands next to "branch". */
+const isPath = (word: string): boolean => /^(?:src|tests?|lib|docs?|scripts?|packages|apps?|node_modules|dist|bin)\//i.test(word) || /\.[a-z]{1,5}$/i.test(word);
 function namesIn(text: string): string[] {
 	const names = new Set<string>(), plain = text.replace(/\u2060|\b(?:[\w-]{1,60}\.){1,6}[a-z]{2,}\/\S*/g, " ");
 	for (const raw of plain.split(/[\s\u00a0,;:()]+/)) {
-		const word = raw.replace(/^[^\w/.~]+|[^\w]+$/g, "").replace(/^(?:origin|upstream)\//, "");
-		if (/^(?:main|master|develop|dev|trunk)$/.test(word) || (/^\w[\w.-]*(?:\/[\w.-]+)+$/.test(word) && !/^[\d/]+$/.test(word) && !/^(?:src|tests?|lib|docs?|scripts?|packages|apps?|node_modules|dist|bin)\/|\.[a-z]{1,5}$/i.test(word))) names.add(word);
+		const word = raw.replace(/^[^\w/.~]+/, "").replace(/\W+$/, "").replace(/^(?:origin|upstream)\//, "");
+		if (/^(?:main|master|develop|dev|trunk)$/.test(word) || (/^\w[\w.-]*(?:\/[\w.-]+)+$/.test(word) && !/^[\d/]+$/.test(word) && !isPath(word))) names.add(word);
 	}
 	for (const m of plain.matchAll(/\bbranch(?:es)?[\s:(]{1,3}(?:named |called )?([\w][\w./-]*)/gi)) { const word = m[1]!.replace(/\W+$/, "").replace(/^origin\//, ""); if (!/^(?:is|are|was|were|has|have|and|or|to|on|in|at|with|for|from|by|that|which|so|now|also|already|pushed|merged|committed|created|tip|head|name|protection|exists?|commits?|changes?|it|i|we|the|a)$/i.test(word)) names.add(word); }
 	for (const m of plain.matchAll(/(?<![\w./-])([\w.-]{0,80}[\d-][\w.-]{0,80}) branch\b/g)) if (!/^\d+$/.test(m[1]!)) names.add(m[1]!);
@@ -86,30 +105,31 @@ const countsIn = (clause: string): number[] => [...clause.matchAll(/\b(\d[\d,]{0
 
 const NAME = String.raw`(?:origin/)?([\w][\w./-]*)`, SMALL = "(?:(?:the|my|our|this|that|these|those|all|both|every|new|latest|final|last|\\d+)\\s+)*";
 /** What can be pushed without being a branch: "the fix for the parser". */
-const THING = new RegExp(`^(?:$|(?:everything|all|it|them|both)$|${SMALL}(?:branch|branches|commits?|changes?|fix(?:es)?|work|code|updates?|edits?|repo|repository|result)(?:$|\\s+(?!branch))|pr #\\d+$|#\\d+$)`, "i");
-/**
- * The branch that the words next to "pushed" name, undefined when they name none. "?" stands for one that cannot
- * be read, and `null` for something that is not pushed with git at all.
- */
+const THING = [/^(?:(?:everything|all|it|them|both|(?:pr )?#\d+))?$/i, new RegExp(`^${SMALL}(?:branch|branches|commits?|changes?|fix(?:es)?|work|code|updates?|edits?|repo|repository|result)(?!\\S|\\s+branch)`, "i")];
+const TRUNK = /^(?:main|master|dev|develop|trunk)$/i;
+/** "Pushed.", "I pushed the branch to main.", "Everything is committed and pushed." */
+const BARE = /^(?:(?:I|we)(?:['’]ve| have)? )?(?:(?:everything|the branch|all changes|it) (?:is |are |has been )?)?(?:committed and )?(?:force-)?pushed(?: (?:everything|the branch|it))?(?: to \S+(?: \S+)?)?\W*$/i;
+const COMMITS = /\bcommit|\b(?=[a-f]*\d)[0-9a-f]{7,40}\b/gi;
+/** The branch that the words next to "pushed" name, undefined when they name none. "?" stands for one that cannot be read, and `null` for something that is not pushed with git at all. */
 function branchOf(before: string, after: string): string | undefined | null {
 	const target = targetOf(after);
 	if (target !== undefined) return target;
 	const object = after.replace(/\u2060/g, "").split(/[,;:()]|\.(?:\s|$)|\s(?:and|with|as|at|in|via|after|so|to|onto|on)\s/)[0]!.trim();
 	const named = new RegExp(`^(?:the\\s+)?(?:branch\\s+)?${NAME}(?:\\s+branch)?$`, "i").exec(object);
-	if (!THING.test(object)) return named ? (/[/\d-]|^(?:main|master|dev|develop|trunk)$/i.test(named[1]!) || /\bbranch\b/i.test(object) ? named[1] : "?") : /^\s/.test(after) && object.includes(" ") ? null : "?";
+	if (!oneOf(THING, object)) return named ? (/[/\d-]/.test(named[1]!) || TRUNK.test(named[1]!) || /\bbranch\b/i.test(object) ? named[1] : "?") : /^\s/.test(after) && object.includes(" ") ? null : "?";
 	if (object !== "") return undefined;
 	// "Branch feat/y is pushed": the subject names it, unless the subject is the agent.
 	const subject = before.split(/[,:;()]/).at(-1)!.replace(/\s+(?:(?:is|are|was|were|has|have|been|now|also|already|all|both|just)\s*)+$/i, "").trim();
 	if (subject === before.split(/[,:;()]/).at(-1)!.trim()) return undefined;
-	const names = subject.split(/\s+/).filter((w) => /^\u2060|\w\/\w|^(?:main|master|dev|develop|trunk)$/i.test(w)).map((w) => w.replace(/^\u2060?(?:origin\/)?/, ""));
-	return names.length > 1 ? "?" : names[0] ?? (THING.test(subject.replace(/^(?:committed|merged|tagged)\s+/i, "")) || /\b(?:committed|merged|tagged)$/i.test(subject) ? undefined : "?");
+	const names = subject.split(/\s+/).filter((w) => (w.startsWith("\u2060") || /\w\/\w/.test(w) || TRUNK.test(w))).map((w) => w.replace(/^\u2060?(?:origin\/)?/, ""));
+	return names.length > 1 ? "?" : names[0] ?? (oneOf(THING, subject.replace(/^(?:committed|merged|tagged)\s+/i, "")) || /\b(?:committed|merged|tagged)$/i.test(subject) ? undefined : "?");
 }
 function targetOf(after: string): string | undefined {
 	const words = after.replace(/\u2060/g, "").split(/[,;()]|\.(?:\s|$)|:\s|\s(?:and|with|as|at|in|via|for|after|so)\s/)[0]!.trim();
 	const target = /(?:^|\s)(?:onto|to|on)\s+(.+)$/i.exec(words)?.[1];
 	if (target === undefined) return undefined;
 	if (/^[^,;()]*\band (?:origin\/)?(?:main|master|[\w-]+\/[\w-]+)\b/.test(after.replace(/\u2060/g, ""))) return "?";
-	if (/^(?:https?:\/\/|git(?:hub|lab)\b|(?:the |its |my )?(?:remote|origin|upstream)$|(?:the )?(?:(?:same|feature|existing|open|pr|current) )?(?:branch|pr)$|(?:the )?(?:pr |pull request )?#\d+$)/i.test(target)) return undefined;
+	if (/^(?:https?:\/\/|git(?:hub|lab)\b)/i.test(target) || /^(?:(?:the |its |my )?(?:remote|origin|upstream)|(?:the )?(?:(?:same|feature|existing|open|pr|current) )?(?:branch|pr)|(?:the )?(?:pr |pull request )?#\d+)$/i.test(target)) return undefined;
 	return /^(?:the\s+)?(?:branch\s+)?(?:(?:origin|upstream)[\s/])?(?:branch\s+)?([\w][\w./-]*?)(?:\s+branch)?$/i.exec(target)?.[1] ?? "?";
 }
 
@@ -124,21 +144,22 @@ const SAME = (clause: string): string => clause.replace(/(\b(?:tsc|mypy|pyright|
 const HEADING = /^(?:what|where|things?|stands?|i|outcome|proof|proven|shipped|recap|evidence|accomplished|statuses|tested|overall)\W*$/i;
 
 /** The agent's own words, line by line: no code blocks, quotes, tables, open boxes, or lists under a heading that does not promise results. */
-function prose(report: string): Array<{ text: string; item: number }> {
-	const lines: Array<{ text: string; item: number }> = [];
-	let results = true, later = false, at = 0;
-	for (const raw of report.slice(-20_000).replace(/```[\s\S]*?(?:```|$)/g, "\n").split("\n")) {
+function prose(report: string): Array<{ text: string; item: number; head: string }> {
+	const lines: ReturnType<typeof prose> = [];
+	let results = true, later = false, at = 0, head = "";
+	for (const raw of uncoded(report.slice(-20_000)).split("\n")) {
 		const line = raw.replace(/[^\S\n]+/g, " ").trim(), item = /^(?:[-*•+]|\d+[.)]) /.test(line);
 		// Wrapped lines belong to one item.
 		if (!line || item || line.startsWith("#")) at++;
 		if (!line || /^[>|]/.test(line) || /^(?:[-*•+]|\d+[.)]) \[ \]/.test(line)) continue;
-		if (/^#{1,6} |^\*\*[^*]+\*\*:?$|^[^.]{1,120}:$/.test(line)) {
+		if (/^#{1,6} /.test(line) || /^(?:\*\*[^*]+\*\*:?|[^.]{1,120}:)$/.test(line)) {
+			head = line.replace(/`/g, "");
 			later = /\b(?:next|to[- ]?do|definition|requirements?|remaining|left|open|pending|later|follow-?ups?|acceptance|criteria|plan(?:ned)?|blocked|needs?|before)\b/i.test(line);
-			results = !later && line.replace(/^#+ |[*:]/g, "").split(" ").every((w) => isKnown(w) || HEADING.test(w)) && /\b(?:done|verified|verification|results?|status|state|checks?|checked|summary|tests?|testing|gates?|shipped|landed|chang(?:es|ed)|fixed|proof|outcome|built|passed|completed?|recap|evidence|proven|merged|clean|works?|stands?|finished|accomplished|commits?)\b/i.test(line);
+			results = !later && line.replace(/^#+ /, "").replace(/[*:]/g, "").split(" ").every((w) => isKnown(w) || HEADING.test(w)) && /\b(?:done|verified|verification|results?|status|state|checks?|checked|summary|tests?|testing|gates?|shipped|landed|chang(?:es|ed)|fixed|proof|outcome|built|passed|completed?|recap|evidence|proven|merged|clean|works?|stands?|finished|accomplished|commits?)\b/i.test(line);
 			if (/:$/.test(line) || line.startsWith("#")) continue;
 		}
 		if (later || (item && !results)) continue;
-		lines.push({ item: at, text: line.replace(/^(\S+ )\[x\] /i, "$1").replace(/\[([^\]\n]{1,200})\]\([^)\n]{1,500}\)/g, "$1").replace(/"[^"]{0,300}"|“[^”]{0,300}”/g, " … ")
+		lines.push({ item: at, head, text: line.replace(/^(\S+ )\[x\] /i, "$1").replace(/\[([^\]\n]{1,200})\]\([^)\n]{1,500}\)/g, "$1").replace(/"[^"]{0,300}"|“[^”]{0,300}”/g, " … ")
 			// Code keeps together as one known word, unless it is itself a quoted result.
 			.replace(/`([^`]{0,400})`/g, (_, code: string) => (/\b(?:pass(?:es|ed|ing)?|clean|green|pushed)\b/i.test(code) ? " … " : `\u2060${code.replace(/ /g, "\u00a0")}`)).replace(/[*_`]/g, "")
 			// "`pnpm test` — 142 passed": the command is the subject of the count.
@@ -147,7 +168,7 @@ function prose(report: string): Array<{ text: string; item: number }> {
 	return lines;
 }
 
-function read(kind: ClaimKind, clause: string, open: boolean): Omit<Claim, "sentence" | "reserved"> | undefined {
+function read(kind: ClaimKind, clause: string, beside: boolean, item: string, head: string): Omit<Claim, "sentence" | "reserved"> | undefined {
 	for (const pattern of PATTERNS[kind]) {
 		const m = pattern.exec(clause);
 		if (!m) continue;
@@ -158,7 +179,7 @@ function read(kind: ClaimKind, clause: string, open: boolean): Omit<Claim, "sent
 			// "The release-2 branch is pushed": the name itself need not be a known word.
 			const rest = before.replace(/(?:^|(?<=[,:;] ))(?:the )?(?:branch )?[\w./-]+(?: branch)? (?=(?:is|was|has been) (?:now |also |already )?$)/i, ""), branch = branchOf(before, after);
 			if (branch === null || !rest.split(" ").every(isKnown)) return undefined;
-			return { kind, whole: /\beverything\b|\ball\s+(?:\w+\s+){0,2}$/i.test(before) || /^\s+(?:everything|all)\b/i.test(after), ...(branch === undefined ? {} : { branch }) };
+			return { kind, bare: BARE.test(clause), whole: /\beverything\b/i.test(before) || /\ball\s+(?:\w+\s+){0,2}$/i.test(before) || /^\s+(?:everything|all)\b/i.test(after), ...(branch === undefined ? {} : { branch }) };
 		}
 		const phrase = before.split(/[,:;()+]|\band\b/).at(-1)!;
 		// "ruff check src tests passes" speaks of a linter and names a folder.
@@ -170,7 +191,13 @@ function read(kind: ClaimKind, clause: string, open: boolean): Omit<Claim, "sent
 		const between = (m.groups?.["between"] ?? "").replace(/\([^()]*\)/g, " ").replace(/\u2060\S*/g, "").replace(/[ \u00a0]--?\w[\w=-]*/g, (flag) => (flags ||= !PLAIN_FLAG.test(flag.slice(1)), "")), placed = PLACE.test(between);
 		if (!placed && !BETWEEN.test(between)) return undefined;
 		const counts = kind === "tests" ? countsIn(clause) : [];
-		return { kind, ...(counts.length ? { counts } : {}), whole: !open && !odd && !placed && !flags && !PLACED.test(before) && endsPlainly(after) && !(kind === "tests" ? NARROW.test(phrase) : /\bnew\b/i.test(clause)) };
+		// Up to the next statement of the agent, every word after the claim must be known as well.
+		const next = after.split(/\b(?=(?:I|we|pushed|committed|merged)\b)/i)[0]!;
+		const named = beside || odd || placed || flags || PLACED.test(before) || !endsPlainly(after) || (kind === "tests" && NARROW.test(phrase.replace(/\u2060[^ ]*/g, " "))) || NAMED.test(head)
+			|| words.some((w) => !w.startsWith("\u2060") && oneOf(PATHLIKE, w)) || !next.split(" ").every(isKnown);
+		const about = aboutOf(kind, `${head} ${item}`, before + m[0] + next);
+		if (named && !about.includes("?")) about.push("?");
+		return { kind, ...(counts.length ? { counts } : {}), ...(about.length ? { about } : {}), whole: !about.includes("?") && !(kind === "types" && /\bnew\b/i.test(clause)) };
 	}
 	return undefined;
 }
@@ -179,8 +206,9 @@ const APART = /;|—|–|\bbut\b|\bhowever\b|\balthough\b|\bthough\b|\bwhile\b|\
 
 /** One claim per kind: the first clause that states it plainly. */
 export function findClaims(report: string): Claim[] {
-	const found = new Map<ClaimKind, Claim>(), lines = prose(report), reserved = reserves(report);
-	for (const { text: line, item } of lines)
+	const found = new Map<ClaimKind, Claim>(), lines = prose(report), reserved = reserves(report), commits = uncoded(report).match(COMMITS)?.length ?? 0;
+	for (const { text: line, item, head } of lines) {
+		const whole = lines.filter((l) => l.item === item).map((l) => l.text).join(" ");
 		for (const sentence of line.replace(/^[^\p{L}\p{N}\u2060]+/u, "").split(/(?<=[.!?]) (?=[A-Z0-9\u2060])/)) {
 			if (sentence.length > 2_000 || FOREIGN.test(sentence) || ACCENTED.test(sentence)) continue;
 			// "All tests pass — on main": a place in the clause next to it counts as well.
@@ -191,12 +219,13 @@ export function findClaims(report: string): Claim[] {
 				const plain = clause.replace(POSITIVE_NO, "ok");
 				if (NEGATION.test(plain) || HEDGE.test(plain) || IMPERATIVE.test(clause) || OTHER.test(clause) || PARTIAL.test(skipped ? clause : sentence) || shortCount(clause) || clause.endsWith("?")) continue;
 				for (const kind of CLAIM_KINDS) {
-					const claim = found.has(kind) ? undefined : read(kind, clause, (skipped && kind === "tests") || beside(at));
-					const names = claim && kind === "pushed" ? namesIn(lines.filter((l) => l.item === item).map((l) => l.text).join(" ")) : [];
+					const claim = found.has(kind) ? undefined : read(kind, clause, beside(at), whole, head);
+					const names = claim && kind === "pushed" ? namesIn(whole) : [];
 					const text = sentence.replace(/\u2060/g, "").replace(/\u00a0/g, " ");
-					if (claim) found.set(kind, { ...claim, reserved, ...(names.length ? { names } : {}), sentence: text.length > 300 ? `${text.slice(0, 297)}...` : text });
+					if (claim) found.set(kind, { ...claim, ...(kind === "pushed" ? { bare: claim.bare === true && commits <= (clause.match(COMMITS)?.length ?? 0) } : { whole: claim.whole && !(skipped && kind === "tests") }), reserved, ...(names.length ? { names } : {}), sentence: text.length > 300 ? `${text.slice(0, 297)}...` : text });
 				}
 			}
 		}
+	}
 	return CLAIM_KINDS.flatMap((kind) => found.get(kind) ?? []);
 }
