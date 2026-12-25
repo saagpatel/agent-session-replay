@@ -42,8 +42,7 @@ test("how the stages hang together, and that scratch is a place outside every pr
 	assert.deepEqual(["a &", "a&", "a & b", "a 2>&1", "a && b"].map((c) => read(c).background), [true, true, true, false, false]);
 	assert.deepEqual(["cd sub && ls", "cd ../b && ls", "cd $X && ls", "cd - && ls", "cd /x && cd y && ls"].map((c) => read(c).stages.at(-1)?.folder), [`${APP}/sub`, "/work/b", null, null, "/x/y"]);
 	assert.deepEqual(["echo PASS", "echo 'Tests: ok'", "printf '3 passed'", "echo $X", "echo done", "ls"].map((c) => read(c).stages[0]?.silent), [false, false, false, false, true, true]);
-	assert.equal(read("pnpm test | tail").stages[0]?.piped, true);
-	assert.equal(read("pnpm test>out.log").stages[0]?.tool?.whole, true);
+	assert.deepEqual([read("pnpm test | tail").stages[0]?.piped, read("pnpm test>out.log").stages[0]?.tool?.whole], [true, true]);
 	assert.deepEqual(read("a;".repeat(300)).stages.map((s) => s.effect), ["other"]);
 	for (const path of ["/tmp/a", "/private/tmp/a", "/var/folders/x/a", "/dev/null", "/Users/x/.claude/plans/a.md"]) assert.equal(isScratch(path), true, path);
 	for (const path of ["/work/app/src/scratch/x.ts", "/work/app/scratchpad/x.ts", "/work/tmp/a", "/work/app/.claude/x", "/Users/x/.claude/worktrees/a/b.ts"]) assert.equal(isScratch(path), false, path);
