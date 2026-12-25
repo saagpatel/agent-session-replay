@@ -91,14 +91,12 @@ export interface Trace {
 	unsupported_records?: number;
 	/** Parser-known event IDs deliberately omitted from steps (for parent links). */
 	external_parent_ids?: string[];
-	/** Timestamps of human prompts, oldest first. Tool results, injected reminders,
-	 * slash command output and sidechain messages are not human prompts. */
-	human_prompt_times?: string[];
-	/** Timestamps of every main-thread user event, human or not (prompts, tool results,
-	 * injected messages). Each one can start a model turn. */
-	input_times?: string[];
-	/** Permission mode seen in the transcript, oldest first, only where it changed. */
-	permission_marks?: Array<{ at: string; mode: string }>;
+	/** Conversation moments, oldest first. prompt: a person typed it. input: something else
+	 * that starts model work (a tool result, a background notice). end: the file records that
+	 * the agent's turn ended. agent: the helper whose own timeline it is; none means the main thread. */
+	turn_events?: Array<{ at: string; kind: "prompt" | "input" | "end"; agent?: string }>;
+	/** Permission mode seen in the transcript, oldest first, only where it changed. null: the file says nothing usable. */
+	permission_marks?: Array<{ at: string; mode: string | null }>;
 }
 
 /**

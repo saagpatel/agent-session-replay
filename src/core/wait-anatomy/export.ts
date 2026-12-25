@@ -1,4 +1,4 @@
-import { ATTR, type Trace } from "../types.ts";
+import { ATTR, type Step, type Trace } from "../types.ts";
 
 export interface WaitSpan {
 	id: string; parent_id: string | null; name: string;
@@ -9,6 +9,11 @@ export interface WaitTrace {
 	format: "traceglass-wait/0.1"; origin: "agent-session-replay"; trace_id: string;
 	window_ns: [number, number]; spans: WaitSpan[]; declared_gaps: []; notes: string[];
 }
+/** Steps that can be placed in time: the last sighting of each id (the one a result was merged into), a readable start, and a time the file really gave (not one filled in from the line before). */
+export function timedSteps(trace: Trace): Step[] {
+	const last = new Map(trace.steps.map((step, index) => [step.step_id, index]));
+	return trace.steps.filter((step, index) => last.get(step.step_id) === index && Number.isFinite(Date.parse(step.started_at)) && !step.attributes[ATTR.CLAUDE_TIMESTAMP_INFERRED]);
+}
 export function toWaitTrace(trace: Trace): { waitTrace: WaitTrace; notes: string[]; earliestMs: number } {
 	const notes: string[] = [];
 	const diagnostics = new Map<string, { count: number; examples: string[] }>();
@@ -18,7 +23,9 @@ export function toWaitTrace(trace: Trace): { waitTrace: WaitTrace; notes: string
 		if (entry.examples.length < 5) entry.examples.push(id.slice(0, 200));
 		diagnostics.set(kind, entry);
 	};
-	const valid = trace.steps.flatMap((step) => {
+	const timed = timedSteps(trace);
+	if (timed.length < trace.steps.length) notes.push(`${trace.steps.length - timed.length} steps repeat an earlier step or have no time of their own; skipped.`);
+	const valid = timed.flatMap((step) => {
 		const start = Date.parse(step.started_at);
 		const end = step.ended_at ? Date.parse(step.ended_at) : NaN;
 		if (!step.ended_at || !Number.isFinite(start) || !Number.isFinite(end) || end < start) {
@@ -39,7 +46,7 @@ export function toWaitTrace(trace: Trace): { waitTrace: WaitTrace; notes: string
 	if (latest <= earliest) notes.push("No measurable time in this session (window is zero-length); nothing to analyze.");
 	const offset = (time: number) => {
 		const ns = (time - earliest) * 1_000_000;
-		if (!Number.isSafeInteger(ns)) throw new Error("Trace duration exceeds safe integer precision");
+		if (!Number.isSafeInteger(ns)) throw new Error("This session runs for more than 104 days from its first event to its last, which is more than this view can measure exactly.");
 		return ns;
 	};
 	const byId = new Map(valid.map((item) => [item.step.step_id, item]));

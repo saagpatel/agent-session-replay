@@ -289,8 +289,17 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	let lastComposite: string | null = null;
 	let prevModel: string | undefined;
 	let modeSeq = 0;
-	const promptTimes: string[] = [];
-	const permissionMarks: Array<{ at: string; mode: string }> = [];
+	const turns: NonNullable<Trace["turn_events"]> = [];
+	const permissionMarks: Array<{ at: string; mode: string | null }> = [];
+	// A turn that starts with no user message of its own is an input too (closed at its end).
+	let turnStart: string | undefined;
+	let prompted = false;
+	let first = Infinity, last = -Infinity;
+	const closeTurn = (at?: string) => {
+		if (turnStart && !prompted) turns.push({ at: turnStart, kind: "input" });
+		if (at) turns.push({ at, kind: "end" });
+		turnStart = undefined; prompted = false;
+	};
 
 	const mergeOutput = (
 		callId: string,
@@ -368,8 +377,10 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	events.forEach((ev, idx) => {
 		const ts = str(ev["timestamp"]) ?? lastTs;
 		if (str(ev["timestamp"])) lastTs = ev["timestamp"] as string;
-		started ??= ts;
-		ended = ts;
+		// The run runs from the earliest to the latest time the file can be read at, wherever those lines sit.
+		const own = Date.parse(str(ev["timestamp"]) ?? "");
+		if (own < first) { first = own; started = ts; }
+		if (own > last) { last = own; ended = ts; }
 
 		const etype = str(ev["type"]);
 		const p = asObj(ev["payload"]);
@@ -384,8 +395,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		}
 
 		if (etype === "turn_context") {
-			const policy = str(p["approval_policy"]);
-			if (policy) permissionMarks.push({ at: ts, mode: policy });
+			permissionMarks.push({ at: ts, mode: str(p["approval_policy"]) ?? null });
 			const m = str(p["model"]);
 			model ??= m;
 			if (m) currentModel = m;
@@ -525,7 +535,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 
 		if (etype === "event_msg") {
 			// The person's own message; injected context arrives as response_item messages.
-			if (ptype === "user_message") promptTimes.push(ts);
+			if (ptype === "user_message") { turns.push({ at: ts, kind: "prompt" }); prompted = true; }
             if (!ptype || ptype === "item_completed") unsupportedRecords++;
 			if (ptype === "token_count") {
 				const usage = asObj(asObj(p["info"])["total_token_usage"]);
@@ -549,21 +559,26 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 			} else if (ptype === "context_compacted") {
 				steps.push(compactionStep(`compact${idx}`, ts));
 			} else if (ptype === "task_started") {
+				closeTurn();
+				turnStart = ts;
 				// A new turn reopens the run: an earlier turn's completion or abort
 				// no longer describes it.
 				outStatus = undefined;
 				outSummary = undefined;
 			} else if (ptype === "task_complete") {
+				closeTurn(ts);
 				outStatus = "completed";
 				const last = str(p["last_agent_message"]);
 				if (last) outSummary = last;
 			} else if (ptype === "turn_aborted") {
+				closeTurn(ts);
 				outStatus = "aborted";
 				outSummary = undefined;
 			}
 		}
 	});
 
+	closeTurn();
 	const run: Run = {
 		run_id: runId,
 		harness: {
@@ -593,7 +608,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	);
 	return { plumbline_version: PLUMBLINE_VERSION, run, steps,
 		...(unsupportedRecords ? { unsupported_records: unsupportedRecords } : {}),
-		...(promptTimes.length ? { human_prompt_times: promptTimes.sort(byTime) } : {}),
+		...(turns.length ? { turn_events: turns.sort((a, b) => byTime(a.at, b.at)) } : {}),
 		...(permissionMarks.length ? { permission_marks: modeChanges(permissionMarks) } : {}),
 	};
 }

@@ -6,120 +6,144 @@ import { parseTranscript } from "../parse.ts";
 import { isHumanPrompt } from "../parsers/claude-code.ts";
 import { modeChanges } from "../parsers/times.ts";
 import { ATTR, type Step, type Trace } from "../types.ts";
-import { BLOCKS, buildTimeStrip, fmtSpan, mayHavePrompted, measureSession } from "./time-strip.ts";
+import { BLOCKS, buildTimeStrip, fmtSpan, measureSession } from "./time-strip.ts";
 
 const sessionText = readFileSync("fixtures/time-strip-session.jsonl", "utf8");
-const ms = (strip: ReturnType<typeof buildTimeStrip>) => Object.fromEntries(strip.blocks.map((b) => [b.kind, b.ms]));
+type Strip = ReturnType<typeof buildTimeStrip>;
+const ms = (strip: Strip) => Object.fromEntries(strip.blocks.map((b) => [b.kind, b.ms]));
+const ZERO = { working: 0, tools: 0, helpers: 0, waiting_you: 0, tool_or_permission: 0, unexplained: 0 };
+const expectBlocks = (strip: Strip, want: Partial<typeof ZERO>, about: string) => {
+	assert.equal(strip.measurable, true, `${about}: ${strip.sentence}`);
+	assert.deepEqual(ms(strip), { ...ZERO, ...want }, about);
+	assert.equal(strip.blocks.reduce((sum, b) => sum + b.ms, 0), strip.wallMs, `${about}: adds up`);
+};
+
+// Small made-up sessions. Times are seconds after 10:00; a null time means the line has none.
+const T = (s: number) => new Date(Date.UTC(2026, 0, 1, 10) + s * 1000).toISOString();
+let seq = 0;
+const line = (at: number | null, type: string, extra: Record<string, unknown>) => ({ type, sessionId: "s", uuid: `u${seq++}`, ...(at === null ? {} : { timestamp: T(at) }), ...extra });
+const say = (at: number | null, content: unknown = "go", extra: Record<string, unknown> = {}) => line(at, "user", { message: { role: "user", content }, ...extra });
+const reply = (at: number | null, stop: string | null, content: unknown = [{ type: "text", text: "ok" }], extra: Record<string, unknown> = {}) => line(at, "assistant", { message: { role: "assistant", id: `m${seq}`, model: "m", stop_reason: stop, content }, ...extra });
+const call = (at: number, id: string, name = "Bash", extra: Record<string, unknown> = {}) => reply(at, "tool_use", [{ type: "tool_use", id, name, input: {} }], extra);
+const back = (at: number, id: string, extra: Record<string, unknown> = {}) => say(at, [{ type: "tool_result", tool_use_id: id, content: "done" }], extra);
+const strip = (...events: object[]) => buildTimeStrip(parseTranscript(events.map((e) => JSON.stringify(e)).join("\n")).trace);
+const END = "end_turn";
+const side = { isSidechain: true, agentId: "a1" };
 
 test("the synthetic session splits into the hand-counted blocks", () => {
-	const strip = buildTimeStrip(parseTranscript(sessionText).trace);
-	assert.equal(strip.measurable, true);
-	assert.equal(strip.wallMs, 500_000);
+	const s = buildTimeStrip(parseTranscript(sessionText).trace);
 	// 60 s Bash under the default mode, 60 s helper, 20 s Bash under bypass, 265 s idle
 	// plus a 60 s question, six model turns of 5 s each, and 5 s after the last turn.
-	assert.deepEqual(ms(strip), { working: 30_000, tools: 20_000, helpers: 60_000, waiting_you: 325_000, tool_or_permission: 60_000, unexplained: 5_000 });
-	assert.equal(strip.sentence, "Longest block: waiting on you, 5 min");
-	assert.match(strip.textAlternative, /Where the time went, 8 min in all\..*waiting on you 5 min/);
+	expectBlocks(s, { working: 30_000, tools: 20_000, helpers: 60_000, waiting_you: 325_000, tool_or_permission: 60_000, unexplained: 5_000 }, "fixture");
+	assert.equal(s.wallMs, 500_000);
+	assert.equal(s.sentence, "Longest block: waiting on you, 5 min");
+	assert.match(s.textAlternative, /Where the time went, 8 min in all\..*waiting on you 5 min, 65\.0%/);
 });
 
 test("blocks sum exactly to wall clock for every jsonl fixture", () => {
 	const files: string[] = [];
 	const walk = (dir: string) => { for (const name of readdirSync(dir)) { const p = join(dir, name); statSync(p).isDirectory() ? walk(p) : p.endsWith(".jsonl") && files.push(p); } };
 	walk("fixtures");
-	assert.ok(files.length >= 10);
 	let measured = 0;
 	for (const file of files) {
-		const strip = buildTimeStrip(parseTranscript(readFileSync(file, "utf8")).trace);
-		if (!strip.measurable) { assert.equal(strip.blocks.length, 0, file); continue; }
+		const s = buildTimeStrip(parseTranscript(readFileSync(file, "utf8")).trace);
+		if (!s.measurable) { assert.equal(s.blocks.length, 0, file); continue; }
 		measured++;
-		assert.equal(strip.blocks.reduce((sum, b) => sum + b.ms, 0), strip.wallMs, file);
-		assert.equal(strip.blocks.length, BLOCKS.length, file);
+		assert.equal(s.blocks.reduce((sum, b) => sum + b.ms, 0), s.wallMs, file);
+		assert.equal(s.blocks.length, BLOCKS.length, file);
 	}
-	assert.ok(measured >= 3);
+	assert.ok(files.length >= 10 && measured >= 3);
 });
 
 test("a session with no measurable time says so", () => {
-	const one = JSON.stringify({ type: "user", sessionId: "s", uuid: "u", timestamp: "2026-01-01T00:00:00.000Z", message: { role: "user", content: "hi" } });
-	const strip = buildTimeStrip(parseTranscript(one).trace);
-	assert.equal(strip.measurable, false);
-	assert.equal(strip.sentence, "No measurable time in this session.");
-	assert.deepEqual(strip.blocks, []);
+	const s = strip(say(0));
+	assert.deepEqual([s.measurable, s.sentence, s.blocks], [false, "No measurable time in this session.", []]);
 });
 
-const user = (extra: Record<string, unknown>, content: unknown = "Do the thing.") => ({ type: "user", message: { role: "user", content }, ...extra });
+const SESSIONS: Array<[string, object[], Partial<typeof ZERO>]> = [
+	["a wait starts at the end of a turn and ends at the next prompt", [say(0), reply(10, END), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
+	["two prompts in a row are no wait", [say(0), say(60), reply(65, END)], { working: 5_000, unexplained: 60_000 }],
+	["a message typed in the middle of a turn is no wait", [say(0), reply(2, "tool_use"), say(30), reply(35, END)], { working: 7_000, unexplained: 28_000 }],
+	["a tool without a result does not become a wait", [say(0), call(2, "b"), say(50), reply(55, END)], { working: 7_000, unexplained: 48_000 }],
+	["an interrupt starts the wait at the interrupt", [say(0, "go", { permissionMode: "default" }), call(2, "b"), back(20, "b"), say(21, "[Request interrupted by user for tool use]"), say(100), reply(105, END)], { working: 7_000, tool_or_permission: 18_000, unexplained: 1_000, waiting_you: 79_000 }],
+	["a reply at exactly the prompt's time does not reach back over the wait", [say(0), reply(10, END), say(70), reply(70, END)], { working: 10_000, waiting_you: 60_000 }],
+	["a reply without a time of its own makes no working time", [say(0), reply(10, END), say(70), reply(null, END)], { working: 10_000, waiting_you: 60_000 }],
+	["a repeated line with the same uuid counts once", (() => { const c = call(2, "b"); return [say(0), c, c, back(12, "b"), reply(13, END)]; })(), { working: 3_000, tool_or_permission: 10_000 }],
+	["a model message with no input before it is no work", [say(0), reply(10, END), reply(3600, END)], { working: 10_000, unexplained: 3_590_000 }],
+	["a background notice leaves the quiet before it unexplained", [say(0), reply(10, END), say(3600, "<task-notification>x</task-notification>", { origin: { kind: "task-notification" } }), reply(3605, END)], { working: 15_000, unexplained: 3_590_000 }],
+	["local commands neither reset nor split a wait", [say(0), reply(10, END), say(70, "<command-name>/model</command-name>"), say(71, "<local-command-stdout>ok</local-command-stdout>"), say(100, "<bash-input>ls</bash-input>"), say(101, "<bash-stdout>x</bash-stdout>"), say(130), reply(135, END)], { working: 15_000, waiting_you: 120_000 }],
+	["a standalone permission-mode event sets the mode", [say(0), line(1, "permission-mode", { permissionMode: "bypassPermissions" }), call(2, "b"), back(12, "b"), reply(13, END)], { working: 3_000, tools: 10_000 }],
+	["a helper's mode does not leak into the main thread", [say(0, "go", { permissionMode: "default" }), say(1, "x", { ...side, permissionMode: "bypassPermissions" }), call(2, "b"), back(12, "b"), reply(13, END)], { working: 3_000, tool_or_permission: 10_000 }],
+	["a helper continued later is not running in between", [say(0, "go", { permissionMode: "bypassPermissions" }), call(2, "ag", "Agent"), say(3, "do it", side), reply(8, END, undefined, side), back(10, "ag", { toolUseResult: { agentId: "a1", status: "completed" } }), reply(11, END), say(510, "more", side), reply(520, END, undefined, side)], { working: 3_000, helpers: 18_000, unexplained: 499_000 }],
+];
+for (const reason of ["end_turn", "stop_sequence", "max_tokens", "refusal", "tool_use", "pause_turn", null]) {
+	const ends = ["end_turn", "stop_sequence", "max_tokens", "refusal"].includes(reason ?? "");
+	SESSIONS.push([`stop reason ${reason} ${ends ? "ends" : "does not end"} the turn`, [say(0), reply(10, reason), say(70), reply(75, END)], ends ? { working: 15_000, waiting_you: 60_000 } : { working: 15_000, unexplained: 60_000 }]);
+}
+for (const [name, events, want] of SESSIONS) test(name, () => expectBlocks(strip(...events), want, name));
 
-test("only a person's own main-thread messages are human prompts", () => {
-	assert.equal(isHumanPrompt(user({})), true);
-	assert.equal(isHumanPrompt(user({ origin: { kind: "human" } })), true);
-	assert.equal(isHumanPrompt(user({}, "<command-name>/review</command-name>")), true, "a slash command the person ran");
-	assert.equal(isHumanPrompt(user({}, [{ type: "text", text: "see this" }, { type: "image", source: {} }])), true);
-	assert.equal(isHumanPrompt(user({}, [{ type: "image", source: {} }])), true);
-	assert.equal(isHumanPrompt(user({}, [{ type: "tool_result", tool_use_id: "x", content: "ok" }])), false, "tool result");
-	assert.equal(isHumanPrompt(user({}, "<system-reminder>be brief</system-reminder>")), false, "injected reminder");
-	assert.equal(isHumanPrompt(user({}, "<local-command-stdout>ok</local-command-stdout>")), false, "slash command output");
-	assert.equal(isHumanPrompt(user({}, "<local-command-caveat>x</local-command-caveat>")), false);
-	assert.equal(isHumanPrompt(user({}, "[Request interrupted by user]")), false);
-	assert.equal(isHumanPrompt(user({ isSidechain: true, agentId: "a" })), false, "sidechain");
-	assert.equal(isHumanPrompt(user({ isMeta: true })), false);
-	assert.equal(isHumanPrompt(user({ isCompactSummary: true })), false);
-	assert.equal(isHumanPrompt(user({ origin: { kind: "task-notification" } })), false);
-	assert.equal(isHumanPrompt(user({ origin: { kind: "plugin", name: "x" } })), false);
-	assert.equal(isHumanPrompt({ type: "assistant", message: { content: "hello" } }), false);
+test("a reply without a time is named in the note, and a tie names both blocks", () => {
+	assert.match(strip(say(0), reply(10, END), say(70), reply(null, END)).caveats.join(" "), /1 step without a time of its own is left out/);
+	assert.equal(strip(say(0), reply(10, END), say(20), reply(20, END)).sentence, "Longest blocks, tied: working and waiting on you, 10 s each");
 });
 
-test("the synthetic session keeps exactly its two prompt times and mode changes", () => {
-	const { trace } = parseTranscript(sessionText);
-	assert.deepEqual(trace.human_prompt_times, ["2026-01-01T10:00:00.000Z", "2026-01-01T10:06:40.000Z"]);
-	assert.deepEqual(trace.permission_marks?.map((m) => m.mode), ["default", "bypassPermissions"]);
+// Each row: mode in force, tool, the block its 10 s fall into.
+const MODES: Array<[string | undefined, string, keyof typeof ZERO]> = [
+	["default", "Bash", "tool_or_permission"], ["plan", "Bash", "tool_or_permission"], ["auto", "Bash", "tool_or_permission"], ["default", "mcp__x__y", "tool_or_permission"],
+	["bypassPermissions", "Bash", "tools"], ["dontAsk", "Bash", "tools"], ["default", "ToolSearch", "tools"],
+	["acceptEdits", "Edit", "tools"], ["acceptEdits", "Write", "tools"], ["acceptEdits", "MultiEdit", "tools"], ["acceptEdits", "NotebookEdit", "tools"], ["acceptEdits", "Bash", "tool_or_permission"],
+	["default", "AskUserQuestion", "waiting_you"], ["default", "ExitPlanMode", "waiting_you"], ["bypassPermissions", "ExitPlanMode", "waiting_you"], ["default", "request_user_input", "waiting_you"],
+	[undefined, "Bash", "tool_or_permission"],
+];
+test("the tool-or-permission rule, by mode and tool", () => {
+	for (const [mode, tool, block] of MODES) {
+		const s = strip(say(0, "go", mode ? { permissionMode: mode } : {}), call(1, "b", tool), back(11, "b"), reply(12, END));
+		expectBlocks(s, { working: 2_000, [block]: 10_000 }, `${mode} ${tool}`);
+		assert.equal(s.caveats.some((c) => /does not say which permission mode/.test(c)), mode === undefined && block === "tool_or_permission", `${mode} ${tool} note`);
+	}
 });
 
-test("Codex user messages are prompts and the approval policy is the mode", () => {
-	const line = (timestamp: string, type: string, payload: Record<string, unknown>) => JSON.stringify({ timestamp, type, payload });
-	const text = [
-		line("2026-01-01T10:00:00.000Z", "session_meta", { id: "c1", cwd: "/x", cli_version: "1" }),
-		line("2026-01-01T10:00:00.500Z", "turn_context", { model: "m", approval_policy: "on-request", sandbox_policy: { type: "workspace-write" } }),
-		line("2026-01-01T10:00:01.000Z", "event_msg", { type: "user_message", message: "go" }),
-		line("2026-01-01T10:00:01.000Z", "response_item", { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>x</environment_context>" }] }),
-		line("2026-01-01T10:00:02.000Z", "response_item", { type: "function_call", name: "shell", call_id: "k", arguments: "{}" }),
-		line("2026-01-01T10:00:12.000Z", "response_item", { type: "function_call_output", call_id: "k", output: "ok" }),
-		line("2026-01-01T10:00:14.000Z", "response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] }),
-		line("2026-01-01T10:05:00.000Z", "event_msg", { type: "user_message", message: "again" }),
-	].join("\n");
-	const { trace } = parseTranscript(text);
-	assert.deepEqual(trace.human_prompt_times, ["2026-01-01T10:00:01.000Z", "2026-01-01T10:05:00.000Z"]);
-	const strip = buildTimeStrip(trace);
-	assert.equal(strip.blocks.reduce((sum, b) => sum + b.ms, 0), strip.wallMs);
-	assert.equal(ms(strip).waiting_you, 286_000);
-	assert.equal(ms(strip).tool_or_permission, 10_000, "on-request may ask");
+const cx = (at: number | string, type: string, payload: Record<string, unknown>) => JSON.stringify({ timestamp: typeof at === "number" ? T(at) : at, type, payload });
+const shell = (at: number, id: string, name = "shell") => cx(at, "response_item", { type: "function_call", name, call_id: id, arguments: "{}" });
+const output = (at: number, id: string) => cx(at, "response_item", { type: "function_call_output", call_id: id, output: "ok" });
+const said = (at: number) => cx(at, "response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] });
+const msg = (at: number | string, type: string) => cx(at, "event_msg", { type, message: "go" });
+const policy = (at: number, approval_policy: unknown) => cx(at, "turn_context", { model: "m", approval_policy });
+const codex = (...lines: string[]) => buildTimeStrip(parseTranscript([cx(0, "session_meta", { id: "c1", cwd: "/x", cli_version: "1" }), ...lines].join("\n")).trace);
+const twoTurns = (second: unknown) => [policy(0, "on-request"), msg(1, "user_message"), shell(4, "k1"), output(14, "k1"), said(16), msg(17, "task_complete"), policy(77, second), msg(77, "user_message"), shell(80, "k2"), output(90, "k2"), msg(91, "task_complete")];
+
+test("Codex: every block, model time before a call, and a policy change between turns", () => {
+	expectBlocks(codex(...twoTurns("never")), { working: 8_000, tools: 10_000, waiting_you: 60_000, tool_or_permission: 10_000, unexplained: 3_000 }, "never");
+	// A policy that is not a word is unknown. It is not the policy before it.
+	const unknown = codex(...twoTurns({ granular: {} }));
+	expectBlocks(unknown, { working: 8_000, waiting_you: 60_000, tool_or_permission: 20_000, unexplained: 3_000 }, "object policy");
+	assert.equal(unknown.caveats.length, 1);
+	expectBlocks(codex(msg(1, "user_message"), shell(4, "k", "request_user_input"), output(44, "k"), said(46)), { working: 5_000, waiting_you: 40_000, unexplained: 1_000 }, "asks a person");
+	expectBlocks(codex(msg(1, "task_started"), said(5), msg(6, "task_complete")), { working: 4_000, unexplained: 2_000 }, "a turn with no user message still starts from its start");
 });
 
-const toolStep = (name: string): Step => ({ step_id: "t", kind: "tool_call", started_at: "2026-01-01T10:00:10.000Z", ended_at: "2026-01-01T10:00:20.000Z", attributes: { [ATTR.TOOL_NAME]: name } });
-const withModes = (...modes: string[]): Trace => ({ plumbline_version: "1", run: { run_id: "r", harness: { name: "h" }, started_at: "2026-01-01T10:00:00.000Z" }, steps: [], permission_marks: modes.map((mode, i) => ({ at: `2026-01-01T10:00:0${i}.000Z`, mode })) });
-
-test("the tool-or-permission rule", () => {
-	assert.equal(mayHavePrompted(withModes("default"), toolStep("Bash")), true);
-	assert.equal(mayHavePrompted(withModes("default"), toolStep("mcp__x__y")), true);
-	assert.equal(mayHavePrompted(withModes("bypassPermissions"), toolStep("Bash")), false);
-	assert.equal(mayHavePrompted(withModes("plan"), toolStep("Bash")), false);
-	assert.equal(mayHavePrompted(withModes("never"), toolStep("shell")), false);
-	assert.equal(mayHavePrompted(withModes("acceptEdits"), toolStep("Edit")), false);
-	assert.equal(mayHavePrompted(withModes("acceptEdits"), toolStep("Bash")), true);
-	assert.equal(mayHavePrompted(withModes("auto"), toolStep("Bash")), true);
-	assert.equal(mayHavePrompted(withModes("default"), toolStep("ToolSearch")), false, "never asks in any mode");
-	assert.equal(mayHavePrompted(withModes(), toolStep("Bash")), true, "mode unknown: never guessed");
-	assert.equal(mayHavePrompted(withModes("default", "bypassPermissions"), toolStep("Bash")), false, "the latest mode before the call");
+test("Codex: a last line before the final prompt, or with no readable time, keeps the strip", () => {
+	for (const last of [2, "not a time"]) {
+		expectBlocks(codex(msg(1, "user_message"), said(5), msg(6, "task_complete"), msg(66, "user_message"), msg(last, "token_count")), { working: 4_000, waiting_you: 60_000, unexplained: 2_000 }, `last line ${last}`);
+	}
 });
 
-test("a tool still running when the person types keeps its time; nothing is called waiting", () => {
-	const t = (s: number) => new Date(Date.UTC(2026, 0, 1, 10, 0, s)).toISOString();
-	const events = [
-		{ type: "user", sessionId: "s", uuid: "u1", timestamp: t(0), permissionMode: "bypassPermissions", message: { role: "user", content: "start" } },
-		{ type: "assistant", sessionId: "s", uuid: "a1", timestamp: t(2), message: { role: "assistant", model: "m", content: [{ type: "tool_use", id: "b", name: "Bash", input: {} }] } },
-		{ type: "user", sessionId: "s", uuid: "u2", timestamp: t(30), permissionMode: "bypassPermissions", message: { role: "user", content: "also this" } },
-		{ type: "user", sessionId: "s", uuid: "r1", timestamp: t(60), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "b", content: "ok" }] } },
-	].map((e) => JSON.stringify(e)).join("\n");
-	const strip = buildTimeStrip(parseTranscript(events).trace);
-	assert.deepEqual(ms(strip), { working: 2_000, tools: 58_000, helpers: 0, waiting_you: 0, tool_or_permission: 0, unexplained: 0 });
+test("a session resumed after more than 104 days says what the limit is", () => {
+	const day = 86_400;
+	const s = strip(say(0), reply(10, END), say(105 * day), reply(105 * day + 5, END));
+	assert.equal(s.measurable, false);
+	assert.match(s.sentence, /more than 104 days/);
+	assert.doesNotMatch(s.sentence, /integer|precision/);
+});
+
+const call10 = (marks: Trace["permission_marks"]): Trace => ({
+	plumbline_version: "1", run: { run_id: "r", harness: { name: "h" }, started_at: T(0), ended_at: T(20) }, permission_marks: marks,
+	steps: [{ step_id: "t", kind: "tool_call", started_at: T(5), ended_at: T(15), attributes: { [ATTR.TOOL_NAME]: "Bash" } } as Step],
+});
+test("a mode mark with an impossible time is ignored and the rest still count", () => {
+	const marks = [{ at: T(0), mode: "default" }, { at: "garbage", mode: "plan" }, { at: T(1), mode: "bypassPermissions" }];
+	assert.equal(ms(buildTimeStrip(call10(marks))).tools, 10_000);
+	assert.equal(ms(buildTimeStrip(call10([...marks.slice(0, 2), { at: T(1), mode: null }]))).tool_or_permission, 10_000, "mode unknown");
 });
 
 test("mode changes count by their time, also when the file is out of order", () => {
@@ -127,25 +151,44 @@ test("mode changes count by their time, also when the file is out of order", () 
 		{ at: "2026-01-01T10:00:05.000Z", mode: "plan" }, { at: "2026-01-01T10:00:01.000Z", mode: "default" },
 		{ at: "2026-01-01T10:00:02.000Z", mode: "default" }, { at: "2026-01-01T10:00:07.000Z", mode: "plan" },
 	]), [{ at: "2026-01-01T10:00:01.000Z", mode: "default" }, { at: "2026-01-01T10:00:05.000Z", mode: "plan" }]);
-	const marks = withModes("default", "bypassPermissions", "default", "plan");
-	for (const [second, asks] of [[0, true], [1, false], [2, true], [3, false], [9, false]] as const) {
-		assert.equal(mayHavePrompted(marks, { ...toolStep("Bash"), started_at: `2026-01-01T10:00:0${second}.000Z` }), asks, `second ${second}`);
+	const marks = ["default", "bypassPermissions", "default", "bypassPermissions"].map((mode, at) => ({ at: T(at * 10), mode }));
+	for (const [second, tools] of [[5, 0], [15, 10_000], [25, 0], [35, 10_000]] as const) {
+		const trace = { ...call10(marks), steps: [{ ...call10(marks).steps[0]!, started_at: T(second), ended_at: T(second + 5) }] };
+		assert.equal(ms(buildTimeStrip({ ...trace, run: { ...trace.run, ended_at: T(60) } })).tools, tools === 0 ? 0 : 5_000, `second ${second}`);
 	}
 });
 
-test("a long session with a prompt before every turn adds up, also without a run id", () => {
-	const turns = 6000;
-	const at = (ms: number) => new Date(Date.UTC(2026, 0, 1) + ms).toISOString();
+const user = (extra: Record<string, unknown>, content: unknown = "Do the thing.") => ({ type: "user", message: { role: "user", content }, ...extra });
+test("only a person's own main-thread messages are human prompts", () => {
+	for (const yes of [user({}), user({ origin: { kind: "human" } }), user({}, "<command-name>/review</command-name>"), user({}, "Caveat: my own words"),
+		user({}, [{ type: "text", text: "see this" }, { type: "image", source: {} }]), user({}, [{ type: "image", source: {} }])]) assert.equal(isHumanPrompt(yes), true, JSON.stringify(yes));
+	const texts = ["<system-reminder>be brief</system-reminder>", "<local-command-stdout>ok</local-command-stdout>", "<local-command-caveat>x</local-command-caveat>", "<bash-stdout>x</bash-stdout>",
+		"<bash-input>ls</bash-input>", "<task-notification>done</task-notification>", "<user-prompt-submit-hook>x</user-prompt-submit-hook>", "[Request interrupted by user]"];
+	for (const text of texts) assert.equal(isHumanPrompt(user({}, text)), false, text);
+	for (const no of [user({}, [{ type: "tool_result", tool_use_id: "x", content: "ok" }]), user({ isSidechain: true, agentId: "a" }), user({ isMeta: true }), user({ isMeta: true }, "Caveat: x"),
+		user({ isCompactSummary: true }), user({ origin: { kind: "task-notification" } }), user({ origin: { kind: "plugin", name: "x" } }), { type: "assistant", message: { content: "hello" } }]) assert.equal(isHumanPrompt(no), false, JSON.stringify(no));
+});
+
+test("the synthetic session keeps exactly its two prompt times and mode changes", () => {
+	const { trace } = parseTranscript(sessionText);
+	assert.deepEqual(trace.turn_events?.filter((e) => e.kind === "prompt").map((e) => e.at), ["2026-01-01T10:00:00.000Z", "2026-01-01T10:06:40.000Z"]);
+	assert.deepEqual(trace.permission_marks?.map((m) => m.mode), ["default", "bypassPermissions"]);
+});
+
+test("a long session adds up and stays fast: 150,000 events, no run id", () => {
+	const turns = 50_000;
+	const at = (n: number) => new Date(Date.UTC(2026, 0, 1) + n).toISOString();
 	const steps: Step[] = Array.from({ length: turns }, (_, i) => ({ step_id: `s${i}`, kind: "llm", started_at: at(i * 3000 + 1000), ended_at: at(i * 3000 + 1000), attributes: {} }));
-	const trace: Trace = {
-		plumbline_version: "1", run: { run_id: " ", harness: { name: "h" }, started_at: at(0), ended_at: at(turns * 3000) }, steps,
-		human_prompt_times: steps.map((_, i) => at(i * 3000)),
-	};
-	assert.deepEqual(ms(buildTimeStrip(trace)), { working: turns * 1000, tools: 0, helpers: 0, waiting_you: (turns - 1) * 2000, tool_or_permission: 0, unexplained: 2000 });
+	const events = steps.flatMap((_, i) => [{ at: at(i * 3000), kind: "prompt" as const }, { at: at(i * 3000 + 1000), kind: "end" as const }]);
+	const trace: Trace = { plumbline_version: "1", run: { run_id: " ", harness: { name: "h" }, started_at: at(0), ended_at: at(turns * 3000) }, steps, turn_events: events };
+	const began = performance.now();
+	const s = buildTimeStrip(trace);
+	assert.ok(performance.now() - began < 2000, "under two seconds");
+	expectBlocks(s, { working: turns * 1000, waiting_you: (turns - 1) * 2000, unexplained: 2000 }, "long");
 });
 
 test("plain duration words", () => {
-	assert.deepEqual([850, 2_300, 12_400, 59_700, 41 * 60_000, 72 * 60_000].map(fmtSpan), ["850 ms", "2.3 s", "12 s", "1 min", "41 min", "1 h 12 min"]);
+	assert.deepEqual([0, 850, 2_300, 12_400, 59_700, 41 * 60_000, 72 * 60_000].map(fmtSpan), ["0 s", "850 ms", "2.3 s", "12 s", "1 min", "41 min", "1 h 12 min"]);
 });
 
 test("measureSession exposes a path that tiles the window", () => {
