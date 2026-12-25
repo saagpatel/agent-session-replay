@@ -146,14 +146,32 @@ node --experimental-strip-types scripts/landed.ts <session.jsonl>
 # 41 kept, 6 dropped, 3 unknown. Still in the project today: 38.
 ```
 
-It reads the session, `git show` and `gh pr view`, and changes nothing. It never checks anything out. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
+It reads the session, files and dates from git, and `gh pr view`, and changes nothing. It never checks anything out, never downloads what a partial clone lacks (git must know `--no-lazy-fetch`), and runs no program from a repository's settings. Local checkouts are found under `~/Projects`; `--repos <folder>` points elsewhere, and `--json` prints everything.
 
-- **Kept:** lines the edit brought, and the file did not have before the session, are in the merged commit or on the default branch. Squashed pull requests are found by the number Claude Code records in the session. Spaces do not count, and a line that was reworked still counts when most of it arrived in one piece.
-- **Dropped:** a later edit in the same session undid it, its pull request was closed, or the merged pull request touched the file without these lines.
-- **Unknown:** no pull request or commit proves either way, or the edit is too small to recognize.
-- **Outside:** files outside every project, and files git ignores.
+An edit's own lines are those the file did not have on the default branch just before the edit was made. Spaces do not count, and a line that was reworked still counts when most of it arrived in one piece. An edit that only removed lines is judged by whether they are there less often. The default branch is the one the clone last saw on `origin`. A project without a remote is compared with its checked-out branch, and a note says so.
 
-Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell command wrote. If someone else brought the same lines after the session began, the edit reads as kept.
+The first line that fits decides:
+
+| What git and GitHub show | Verdict |
+|---|---|
+| Outside every project, or ignored by git and not tracked | outside |
+| The folder is gone and its project is not known, or the default branch or the state just before the edit is not known, as in a shallow clone | unknown |
+| The edit has no lines of its own, or only very short ones | unknown |
+| A version on the default branch since the edit has at least half of its lines | **kept** |
+| A version there has fewer than half | unknown, with the share |
+| A pull request merged into another branch has some of them | unknown |
+| Another file of a pull request that ended after the edit has some of them | unknown (moved) |
+| Something that could hold the edit cannot be read: a pull request, its merge commit, its full file list or a version of the file | unknown |
+| The edit only removed lines, and the whole file is gone or the session itself had added one of those lines | unknown |
+| The project was only guessed from the start of a removed worktree's name | unknown |
+| Later edits of the session took out nearly all of its lines, and none put them back | **dropped** |
+| A pull request of the session is still open | unknown |
+| A pull request that touched the file was merged or closed after the edit, without these lines | **dropped** |
+| Anything else | unknown |
+
+Dropped and unknown edits are listed with the reason. Pull requests are found by the number Claude Code records in the session.
+
+Known limits: only Edit, MultiEdit and Write calls are judged, not files a shell command wrote. If someone else brought the same lines after the edit, it reads as kept. A pull request the session does not name counts only through the default branch, and git knows that branch only up to the last fetch.
 
 ## Export Equivalence
 

@@ -1,113 +1,233 @@
 import { squash, type SessionEdit } from "./edits.ts";
 
-/** Read-only view of one repository. A null file is absent at that commit. */
+/** Read-only view of one repository. Undefined always means: could not be read, so it proves nothing. */
 export interface RepoSnapshot {
-	read(ref: string, path: string): string | null;
+	/** A file at a commit. Null when it is absent there. */
+	read(ref: string, path: string): string | null | undefined;
+	/** The default branch just before this time. Null when it had no commit yet. */
+	before(time: string): string | null | undefined;
+	/** The commits after that one that changed a file on the default branch. */
+	since(before: string | null, path: string): readonly string[] | undefined;
 }
 
 /** A pull request the session opened, with what became of it. */
 export interface PullRequest {
 	number: number;
-	state: "merged" | "open" | "closed";
+	/** Unreadable: GitHub gave no answer. */
+	state: "merged" | "open" | "closed" | "unreadable";
+	/** When it was merged or closed. It says nothing about later edits. */
+	endedAt: string | null;
 	/** The commit that reached the target branch, squashed or not. Null when git does not have it. */
 	merge: string | null;
-	files: readonly string[];
+	/** Whether that commit is on the default branch. */
+	onDefault: boolean;
+	/** Null when the full list is not known. */
+	files: readonly string[] | null;
 }
 
 export interface Project {
 	snapshot: RepoSnapshot;
-	/** The default branch just before the session began. Null when the project had no commit yet. */
-	before: string | null;
-	/** The default branch now. */
-	today: string;
+	/** The default branch now. Null when git does not say which one that is. */
+	today: string | null;
 	pullRequests: readonly PullRequest[];
 }
 
 /** An edit with the project and the path inside it, or null for a file outside every project. */
-export interface PlacedEdit { edit: SessionEdit; project: string | null; path: string }
+export interface PlacedEdit {
+	edit: SessionEdit;
+	project: string | null;
+	path: string;
+	/** The folder is gone: its project was guessed from the start of its name, or is not known at all. */
+	doubt?: "project-guessed" | "place-unknown";
+}
 
 export type Mark = "kept" | "dropped" | "unknown" | "outside";
 export type Reason =
-	| "landed" | "landed-in-part" | "replaced-later" | "not-in-merge" | "pull-request-closed"
-	| "pull-request-open" | "no-landing-found" | "already-there" | "too-small" | "outside-every-project";
+	| "landed" | "replaced-later" | "not-in-merge" | "pull-request-closed" | "outside-every-project"
+	| "landed-in-part" | "merged-elsewhere" | "not-readable" | "moved" | "deletion-unclear" | "project-guessed" | "place-unknown"
+	| "pull-request-open" | "no-landing-found" | "already-there" | "too-small" | "no-default-branch" | "before-unknown";
 
 export interface EditVerdict extends PlacedEdit {
 	mark: Mark;
 	reason: Reason;
-	/** The pull request that carried it in, or that proves it was left out. */
+	/** The pull request the reason is about. */
 	pullRequest: number | null;
-	/** Share of the edit's own lines that arrived. */
+	/** Share of the edit's own lines in the version on the default branch that decided. */
 	share: number;
-	/** Whether a kept edit is still in the project today. */
+	/** Whether a kept edit is still in the project today. Null when that cannot be told. */
 	stillThere: boolean | null;
-	/** The later edit in the same session that took these lines out again. */
+	/** The later edit in the same session that took the last of these lines out again. */
 	replacedBy: number | null;
 }
 
-type Finding = Pick<EditVerdict, "mark" | "reason" | "share"> & { pullRequest: number | null; at: string | null };
+const HALF = 0.5;
+const NEARLY_ALL = 0.9;
+/** Character comparisons spent on one reworked line, so that a file of one repeated sign cannot stall. */
+const MAX_STEPS = 1_000_000;
 
-/** What an edit changed, compared with the project before the session: lines it brought and lines it took away. */
-function evidence(edit: SessionEdit, before: string): { brought: string[]; took: string[] } {
-	return { brought: edit.added.filter((line) => !before.includes(line)), took: edit.removed.filter((line) => before.includes(line)) };
+/** An edit's own lines: those it brought and those it took away, compared with the file just before it. */
+interface Own { brought: string[]; took: string[]; before: string; old: string }
+
+function ownLines(edit: SessionEdit, before: string): Own {
+	const old = [before, ...edit.removed].join("\n");
+	return { brought: edit.added.filter((line) => !old.includes(line)), took: edit.removed.filter((line) => before.includes(line)), before, old };
 }
 
-/** Most of a line in one piece, when the rest was reworked on its way in. Text the file already had proves nothing. */
-function survives(line: string, body: string, before: string): boolean {
+/** Most of a line in one piece, when the rest was reworked on its way in. Text that was there before proves nothing. */
+function survives(line: string, body: string, old: string): boolean {
 	if (body.includes(line)) return true;
 	const size = Math.max(16, Math.ceil(line.length * 0.6));
-	for (let i = 0; i + size <= line.length; i++) {
-		const piece = line.slice(i, i + size);
-		if (body.includes(piece) && !before.includes(piece)) return true;
+	if (size >= line.length) return false;
+	// A piece that long always covers the middle, so look only there and grow to both sides.
+	const from = line.length - size, middle = line.slice(from, size);
+	let steps = 0;
+	for (let at = body.indexOf(middle); at >= 0 && steps < MAX_STEPS; at = body.indexOf(middle, at + 1)) {
+		let left = 0, right = 0;
+		while (left < from && body[at - left - 1] === line[from - left - 1]) left++;
+		while (size + right < line.length && body[at + middle.length + right] === line[size + right]) right++;
+		if (left + middle.length + right >= size && !old.includes(line.slice(from - left, size + right))) return true;
+		steps += left + right + 1;
 	}
 	return false;
 }
 
-/** How much of the edit is in this version of the file. New lines are the proof. Without any, removed lines must be gone. */
-function arrived({ brought, took }: { brought: string[]; took: string[] }, body: string, before: string): number {
-	if (brought.length) return brought.filter((line) => survives(line, body, before)).length / brought.length;
-	return took.filter((line) => !body.includes(line)).length / took.length;
+const count = (body: string, line: string) => body.split(line).length - 1;
+
+/** How much of the edit is in this version of the file. New lines are the proof. Without any, removed lines must be there less often. */
+function arrived({ brought, took, before, old }: Own, body: string | null): number {
+	if (body === null) return 0;
+	if (brought.length) return brought.filter((line) => survives(line, body, old)).length / brought.length;
+	return took.filter((line) => count(body, line) < count(before, line)).length / took.length;
 }
 
-function judge({ edit, path }: PlacedEdit, project: Project): Finding {
-	const text = (ref: string | null) => (ref === null ? "" : squash(project.snapshot.read(ref, path) ?? ""));
-	const before = text(project.before);
-	const own = evidence(edit, before);
-	if (!own.brought.length && !own.took.length) {
-		return { mark: "unknown", reason: edit.added.length + edit.removed.length ? "already-there" : "too-small", share: 0, pullRequest: null, at: null };
+/** The later edit after which nearly all of these lines were gone from the same file, and put back nowhere. */
+function replacedBy(item: PlacedEdit, lines: readonly string[], placed: readonly PlacedEdit[]): number | null {
+	const taken = new Map<string, number>();
+	for (const { edit } of placed) {
+		if (edit.number <= item.edit.number) continue;
+		for (const line of lines) {
+			if (edit.added.includes(line)) taken.delete(line);
+			else if (edit.file !== item.edit.file) continue;
+			else if (edit.whole === null ? edit.removed.includes(line) : !edit.whole.includes(line)) taken.set(line, taken.get(line) ?? edit.number);
+			else if (edit.whole !== null) taken.delete(line);
+		}
 	}
-	const landings = [
-		...project.pullRequests.filter((pr) => pr.state === "merged" && pr.merge).map((pr) => ({ at: pr.merge!, pullRequest: pr.number, touched: pr.files.includes(path) })),
-		{ at: project.today, pullRequest: null, touched: false },
-	].map((landing) => ({ ...landing, share: arrived(own, text(landing.at), before) }));
-	const best = landings.reduce((a, b) => (b.share > a.share ? b : a));
-	if (best.share > 0) return { mark: "kept", reason: best.share < 0.5 ? "landed-in-part" : "landed", share: best.share, pullRequest: best.pullRequest, at: best.at };
-	// Only a pull request that touched this file can prove that an edit to it was left out.
-	const merged = landings.filter((landing) => landing.touched).at(-1);
-	if (project.pullRequests.some((pr) => pr.state === "open" && pr.files.includes(path))) return { mark: "unknown", reason: "pull-request-open", share: 0, pullRequest: null, at: null };
-	if (merged) return { mark: "dropped", reason: "not-in-merge", share: 0, pullRequest: merged.pullRequest, at: null };
-	const closed = project.pullRequests.find((pr) => pr.state === "closed" && pr.files.includes(path));
-	if (closed) return { mark: "dropped", reason: "pull-request-closed", share: 0, pullRequest: closed.number, at: null };
-	return { mark: "unknown", reason: "no-landing-found", share: 0, pullRequest: null, at: null };
+	return taken.size > 0 && taken.size >= lines.length * NEARLY_ALL ? Math.max(...taken.values()) : null;
+}
+
+/** All that is known about one edit, collected before anything is decided. Numbers are pull requests. */
+interface Evidence {
+	/** A version on the default branch with at least half of the edit, or else the one with most of it. */
+	best: { share: number; pullRequest: number | null };
+	mergedElsewhere: number | null;
+	unreadable: boolean;
+	moved: number | null;
+	/** For an edit that only removed lines: the whole file is gone, or the session itself had put a line there. */
+	deletionUnclear: boolean;
+	guessed: boolean;
+	replacedBy: number | null;
+	open: number | null;
+	/** Ended after the edit and touched its file. */
+	merged: number | null;
+	closed: number | null;
+	stillThere: boolean | null;
+}
+
+type Text = (ref: string | null, path: string) => string | null | undefined;
+
+/** Collects the evidence, or says why there can be none. */
+function collect(item: PlacedEdit, project: Project, placed: readonly PlacedEdit[], text: Text): Evidence | Reason {
+	const { edit, path } = item, { snapshot, today } = project;
+	if (today === null) return "no-default-branch";
+	const start = edit.at === null ? undefined : snapshot.before(edit.at);
+	const before = start === undefined ? undefined : text(start, path);
+	if (edit.at === null || start === undefined || before === undefined) return "before-unknown";
+	const own = ownLines(edit, before ?? "");
+	if (!own.brought.length && !own.took.length) return edit.added.length + edit.removed.length ? "already-there" : "too-small";
+
+	const made = Date.parse(edit.at);
+	const couldHold = project.pullRequests.filter((pr) => pr.endedAt === null || Date.parse(pr.endedAt) > made);
+	const ended = couldHold.filter((pr) => pr.state === "merged" || pr.state === "closed");
+	const since = snapshot.since(start, path);
+	const landings: Array<{ body: string | null | undefined; share: number; pullRequest: number | null; onDefault: boolean }> = [];
+	for (const { commit, pullRequest, onDefault } of [
+		...ended.filter((pr) => pr.merge && (pr.files?.includes(path) ?? true)).map((pr) => ({ commit: pr.merge, pullRequest: pr.number, onDefault: pr.onDefault })),
+		...(since ?? []).map((commit) => ({ commit, pullRequest: null, onDefault: true })),
+	]) {
+		const body = text(commit, path), share = arrived(own, body ?? null);
+		landings.push({ body, share, pullRequest, onDefault });
+		if (onDefault && share >= HALF) break; // proven, so the other versions need no reading
+	}
+	let unreadable = !since || landings.some(({ body }) => body === undefined) || couldHold.some((pr) => pr.state !== "open" && (pr.files === null || (pr.state === "merged" && !pr.merge)));
+	const best = landings.filter((landing) => landing.onDefault).reduce((a, b) => (b.share > a.share ? b : a), { share: 0, pullRequest: null as number | null });
+
+	let moved: number | null = null;
+	if (best.share === 0 && own.brought.length) for (const pr of ended) for (const file of pr.files ?? []) {
+		if (moved !== null || file === path) continue;
+		const there = text(start, file), body = text(pr.merge ?? today, file);
+		if (there === undefined || body === undefined) { unreadable = true; continue; }
+		const elsewhere = ownLines({ ...edit, added: own.brought }, there ?? "");
+		if (elsewhere.brought.length && arrived(elsewhere, body) > 0) moved = pr.number;
+	}
+	const touching = (state: PullRequest["state"]) => ended.find((pr) => pr.state === state && pr.files?.includes(path))?.number ?? null;
+	const now = text(today, path);
+	return {
+		best, unreadable, moved,
+		stillThere: now === undefined || (now === null && !own.brought.length) ? null : arrived(own, now) >= HALF,
+		mergedElsewhere: landings.find((landing) => !landing.onDefault && landing.share > 0)?.pullRequest ?? null,
+		deletionUnclear: !own.brought.length && (landings.some(({ body }) => body === null) ||
+			placed.some((other) => other.edit.number < edit.number && other.path === path && own.took.some((line) => other.edit.added.includes(line)))),
+		guessed: item.doubt === "project-guessed",
+		replacedBy: replacedBy(item, own.brought, placed),
+		open: couldHold.find((pr) => pr.state === "open")?.number ?? null,
+		merged: touching("merged"), closed: touching("closed"),
+	};
+}
+
+/** The decision table. The first line that fits decides. README.md has it in words. */
+function decide(e: Evidence): [Mark, Reason, number | null] {
+	if (e.best.share >= HALF) return ["kept", "landed", e.best.pullRequest];
+	if (e.best.share > 0) return ["unknown", "landed-in-part", e.best.pullRequest];
+	if (e.mergedElsewhere !== null) return ["unknown", "merged-elsewhere", e.mergedElsewhere];
+	if (e.moved !== null) return ["unknown", "moved", e.moved];
+	if (e.unreadable) return ["unknown", "not-readable", null];
+	if (e.deletionUnclear) return ["unknown", "deletion-unclear", null];
+	if (e.guessed) return ["unknown", "project-guessed", null];
+	if (e.replacedBy !== null) return ["dropped", "replaced-later", null];
+	if (e.open !== null) return ["unknown", "pull-request-open", e.open];
+	if (e.merged !== null) return ["dropped", "not-in-merge", e.merged];
+	if (e.closed !== null) return ["dropped", "pull-request-closed", e.closed];
+	return ["unknown", "no-landing-found", null];
 }
 
 /** Mark every edit by looking for its own lines in the commits that reached its project. */
 export function judgeEdits(placed: readonly PlacedEdit[], projects: ReadonlyMap<string, Project>): EditVerdict[] {
+	const texts = new Map<Project, Map<string, string | null | undefined>>();
+	const reader = (project: Project): Text => {
+		const known = texts.get(project) ?? new Map<string, string | null | undefined>();
+		texts.set(project, known);
+		return (ref, path) => {
+			if (ref === null) return null;
+			const key = `${ref}:${path}`;
+			if (!known.has(key)) {
+				const body = project.snapshot.read(ref, path);
+				known.set(key, typeof body === "string" ? squash(body) : body);
+			}
+			return known.get(key);
+		};
+	};
 	return placed.map((item): EditVerdict => {
 		const project = item.project === null ? undefined : projects.get(item.project);
-		if (!project) return { ...item, mark: "outside", reason: "outside-every-project", pullRequest: null, share: 0, stillThere: null, replacedBy: null };
-		const { at: _at, ...finding } = judge(item, project);
-		const verdict: EditVerdict = { ...item, ...finding, stillThere: null, replacedBy: null };
-		if (verdict.mark === "kept") {
-			const body = squash(project.snapshot.read(project.today, item.path) ?? "");
-			const before = project.before === null ? "" : squash(project.snapshot.read(project.before, item.path) ?? "");
-			verdict.stillThere = arrived(evidence(item.edit, before), body, before) >= 0.5;
-		} else {
-			const later = placed.find((next) => next.edit.number > item.edit.number && next.project === item.project && next.path === item.path &&
-				(next.edit.whole === null ? next.edit.removed.some((line) => item.edit.added.includes(line)) : !item.edit.added.some((line) => next.edit.whole!.includes(line))));
-			// Whatever became of the file, this edit was undone before anything could land.
-			if (later && item.edit.added.length && verdict.reason !== "already-there") Object.assign(verdict, { mark: "dropped", reason: "replaced-later", replacedBy: later.edit.number });
-		}
-		return verdict;
+		const plain = { ...item, pullRequest: null, share: 0, stillThere: null, replacedBy: null };
+		if (!project) return item.doubt || item.project !== null ? { ...plain, mark: "unknown", reason: "place-unknown" } : { ...plain, mark: "outside", reason: "outside-every-project" };
+		const evidence = collect(item, project, placed, reader(project));
+		if (typeof evidence === "string") return { ...plain, mark: "unknown", reason: evidence };
+		const [mark, reason, pullRequest] = decide(evidence);
+		return {
+			...plain, mark, reason, pullRequest, share: evidence.best.share,
+			stillThere: mark === "kept" ? evidence.stillThere : null,
+			replacedBy: reason === "replaced-later" ? evidence.replacedBy : null,
+		};
 	});
 }
 
