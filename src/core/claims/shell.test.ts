@@ -39,8 +39,8 @@ test("a run is whole only with options that are known to leave nothing out", () 
 
 test("how the stages hang together", () => {
 	assert.deepEqual(["a && b", "a; b", "a || b", "a\nb", "(a)", "! a", "if a; then b; fi"].map((c) => read(c).plain), [true, false, false, false, false, false, false]);
-	assert.deepEqual(["a &", "a & b", "a 2>&1", "a && b"].map((c) => read(c).background), [true, true, false, false]);
-	assert.deepEqual(["cd sub && ls", "cd ../b && ls", "cd $X && ls", "cd /x && cd y && ls"].map((c) => read(c).stages.at(-1)?.folder), [`${APP}/sub`, "/work/b", null, "/x/y"]);
+	assert.deepEqual(["a &", "a&", "a & b", "a 2>&1", "a && b"].map((c) => read(c).background), [true, true, true, false, false]);
+	assert.deepEqual(["cd sub && ls", "cd ../b && ls", "cd $X && ls", "cd - && ls", "cd /x && cd y && ls"].map((c) => read(c).stages.at(-1)?.folder), [`${APP}/sub`, "/work/b", null, null, "/x/y"]);
 	assert.equal(read("pnpm test | tail").stages[0]?.piped, true);
 	assert.equal(read("pnpm test>out.log").stages[0]?.tool?.whole, true);
 	assert.deepEqual(read("a;".repeat(300)).stages.map((s) => s.effect), ["other"]);
