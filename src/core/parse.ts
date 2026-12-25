@@ -71,6 +71,5 @@ export function mainFirst<T extends { text: string }>(files: readonly T[]): T[] 
 		const rows = parseJsonl(file.text.slice(0, 100_000)).filter((row): row is Record<string, unknown> => typeof row === "object" && row !== null && ("payload" in row || "type" in row));
 		return rows.length > 0 && rows.every((row) => row["isSidechain"] === true);
 	};
-	const helper = new Map(files.map((file) => [file, isHelper(file)]));
-	return [...files.filter((file) => !helper.get(file)), ...files.filter((file) => helper.get(file))];
+	return files.map((file) => ({ file, late: Number(isHelper(file)) })).sort((a, b) => a.late - b.late).map(({ file }) => file);
 }

@@ -19,7 +19,7 @@ if (args.length !== 3 || args[1] !== "--out" || !args[0] || !args[2]) {
 	console.error("Usage: node --experimental-strip-types scripts/wait-anatomy.ts <session.jsonl> --out <dir>");
 	process.exit(1);
 }
-// The same file order as the app: the main thread first, then the helper files.
+// The main thread first, then the helper files.
 const [main, ...helpers] = mainFirst([readFileSync(args[0], "utf8"), ...readSidechains(args[0])].map((text) => ({ text })));
 const { trace } = parseTranscript(main!.text, helpers.map((file) => file.text));
 const { strip, analysis, path } = measureSession(trace);
@@ -29,10 +29,9 @@ for (const block of strip.blocks) console.log(`${block.label.padEnd(20)} ${block
 for (const note of [...strip.caveats, ...strip.notes]) console.log(`Note: ${note}`);
 const out = resolve(args[2]);
 mkdirSync(out, { recursive: true });
-const plain = (value: unknown) => JSON.stringify(value, (_key, v) => (typeof v === "bigint" ? v.toString() : v), 2) + "\n";
 const results: Array<[string, string]> = [
 	["wait-trace.json", JSON.stringify(toWaitTrace(trace).waitTrace, null, 2) + "\n"],
-	["time-strip.json", plain({ strip, window_ns: analysis.window_ns, critical_path: path, totals_ns: analysis.totals_ns })],
+	["time-strip.json", JSON.stringify({ strip, window_ns: analysis.window_ns, critical_path: path, totals_ns: analysis.totals_ns }, (_key, v) => (typeof v === "bigint" ? v.toString() : v), 2) + "\n"],
 ];
 // Both names are taken before anything is written. "wx" fails on a file that exists, so an
 // earlier result stays as it was, and a failed run leaves neither file of its own.

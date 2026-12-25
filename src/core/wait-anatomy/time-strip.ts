@@ -69,6 +69,7 @@ interface Stretch { from: number; to: number; helper: boolean }
  * Working runs from an input to the outputs of the response that follows it, and nothing else
  * starts it. A wait runs from a turn end to a prompt with no other input or output in between;
  * one "start" in between is the prompt's own turn opening, unless something else follows it first.
+ * After a "machine" line an open wait or an unanswered input counts from there; the time before it is nobody's.
  */
 export function readThreads(events: readonly TurnEvent[]): { working: Stretch[]; waits: Stretch[]; modes: Map<string, string | null> } {
 	const threads = new Map<string | null, Array<{ event: TurnEvent; at: number }>>();
@@ -102,6 +103,9 @@ export function readThreads(events: readonly TurnEvent[]): { working: Stretch[];
 				ended = at;
 				if (event.response !== response) from = undefined;
 				answered = true;
+			} else if (event.kind === "machine") {
+				if (ended !== undefined) ended = at;
+				if (from !== undefined) from = answered ? undefined : at;
 			} else {
 				if (event.kind === "prompt" && ended !== undefined && at > ended) waits.push({ from: ended, to: at, helper: false });
 				if (event.kind === "prompt" || event.kind === "input" || (event.kind === "start" && opened)) ended = undefined;
@@ -187,6 +191,4 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 	};
 }
 
-export function buildTimeStrip(trace: Trace): TimeStrip {
-	return measureSession(trace).strip;
-}
+export const buildTimeStrip = (trace: Trace): TimeStrip => measureSession(trace).strip;

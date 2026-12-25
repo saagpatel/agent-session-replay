@@ -26,6 +26,7 @@ import {
 	type Step,
 	type StepStatus,
 	type Trace,
+	type TurnEvent,
 } from "../types.ts";
 
 const PLUMBLINE_VERSION = "0.1.0";
@@ -451,11 +452,13 @@ function buildRun(events: Json[]): Run {
 
 /** Text that Claude Code injects as a user event but a person did not type. */
 const INJECTED_TEXT =
-	/^(?:<(?:system-reminder|local-command-\w+|bash-input|bash-stdout|bash-stderr|task-notification|user-prompt-submit-hook|command-stdout)\b|\[Request interrupted)/;
+	/^(?:<(?:system-reminder|local-command-\w+|bash-input|bash-stdout|bash-stderr|task-notification|teammate-message|ci-monitor-event|user-prompt-submit-hook|command-stdout)\b|\[Request interrupted)/;
 /** Output of commands that ran on this machine and never reached the model. */
 const LOCAL_TEXT = /^<(?:local-command-\w+|bash-input|bash-stdout|bash-stderr)\b/;
 /** Final stop reasons: the model stopped and nothing more happens until a person acts. */
 const END_REASONS = new Set(["end_turn", "stop_sequence", "max_tokens", "refusal"]);
+/** System lines that close a stretch of the machine's own time: hooks, compaction, a failed request, the turn's bookkeeping. */
+const MACHINE_LINES = new Set(["stop_hook_summary", "compact_boundary", "api_error", "turn_duration"]);
 
 /** A main-thread user event that carries what a person typed or pasted, or a slash command they ran. Not: tool results, meta or
  * compact events, those of another producer (`origin.kind`), reminder, hook and command-output text, sidechain messages. */
@@ -478,20 +481,25 @@ function localCommands(events: Json[]): Set<Json> {
 		if (ev["type"] !== "user" || ev["isSidechain"]) continue;
 		const text = contentText(ev)?.trimStart() ?? "";
 		if (text.startsWith("<command-name>")) pending = ev;
-		else if (text.startsWith("<local-command-stdout>") && pending) { local.add(pending); pending = undefined; }
+		else if (/^<local-command-std(?:out|err)>/.test(text) && pending) { local.add(pending); pending = undefined; }
 		else if (!text.startsWith("<local-command-caveat>")) pending = undefined;
 	}
 	return local;
 }
 
-/** What a user event is to the conversation: a typed prompt, another input, added context, the end of an interrupted turn, or nothing. */
-function userTurnKind(ev: Json, local: boolean): "prompt" | "input" | "context" | "end" | undefined {
+/** What a line is to the conversation, or undefined when it is nothing to it. */
+function turnKind(ev: Json, local: boolean): TurnEvent["kind"] | undefined {
+	if (ev["type"] === "system") return MACHINE_LINES.has(str(ev["subtype"]) ?? "") ? "machine" : undefined;
+	// Claude Code writes placeholders in the model's name, for a failed request or a resumed session.
+	if (ev["type"] === "assistant") return ev["isApiErrorMessage"] || asObj(ev["message"])["model"] === "<synthetic>" ? "machine" : "output";
+	if (ev["type"] !== "user") return undefined;
 	const text = contentText(ev)?.trimStart() ?? "";
 	if (local || LOCAL_TEXT.test(text)) return undefined;
 	if (text.startsWith("[Request interrupted")) return "end";
 	if (isHumanPrompt(ev)) return "prompt";
-	if (ev["isCompactSummary"] || (ev["isMeta"] && asObj(ev["origin"])["kind"] === undefined)) return undefined;
-	return /^<(?:system-reminder|user-prompt-submit-hook)\b/.test(text) ? "context" : "input";
+	if (ev["isCompactSummary"]) return "machine";
+	if (!/^<(?:system-reminder|user-prompt-submit-hook)\b/.test(text)) return "input";
+	return ev["isMeta"] && asObj(ev["origin"])["kind"] === undefined ? undefined : "context";
 }
 
 /** A helper's line that does not say which helper. It never belongs to the main thread. */
@@ -506,7 +514,8 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	let lastTs = run.started_at;
 	let lastMode: string | null = null;
 	let modeSeq = 0;
-	const turns: NonNullable<Trace["turn_events"]> = [];
+	const turns: TurnEvent[] = [];
+	const seen = new Set<string>();
 	let untimedLines = 0;
 	const local = localCommands(events);
 
@@ -520,28 +529,28 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 		const thread = subId ? { agent: subId } : {};
 		// A mode line often has no time: it applies from its place in the file.
 		const mode = etype === "permission-mode" || etype === "user" ? str(ev["permissionMode"]) : undefined;
-		if (!subId && mode) turns.push({ at: ts, kind: "mode", mode });
-		const kind = etype === "user" ? userTurnKind(ev, local.has(ev)) : undefined;
-		if (kind && own) turns.push({ at: ts, kind, ...thread });
+		const uuid = str(ev["uuid"]), repeated = uuid !== undefined && seen.has(uuid);
+		if (uuid && own) seen.add(uuid);
+		if (!subId && mode && !repeated) turns.push({ at: ts, kind: "mode", mode });
+		// A message arrives as several lines with one id: one response.
+		const msg = asObj(ev["message"]), response = str(msg["id"]) ?? uuid ?? `ev${idx}`;
+		const kind = repeated ? undefined : turnKind(ev, local.has(ev));
+		if (kind && own) turns.push({ at: ts, kind, ...thread, ...(kind === "output" ? { response } : {}) });
 		else if (kind) untimedLines++;
+		const speaks = own && kind === "output";
 
 		if (etype === "assistant") {
 			steps.push(llmStep(ev, subId, ts, idx));
-			// A message arrives as several lines with one id: one response.
-			const msg = asObj(ev["message"]);
-			const response = str(msg["id"]) ?? str(ev["uuid"]) ?? `ev${idx}`;
-			if (own) turns.push({ at: ts, kind: "output", ...thread, response });
-			else untimedLines++;
 			contentBlocks(ev).forEach((block, j) => {
 				if (block["type"] === "tool_use") {
 					const blockId = str(block["id"]) ?? `ev${idx}_tu${j}`;
 					const step = toolStep(ev, block, subId, ts, blockId);
 					steps.push(step);
 					if (str(block["id"])) toolSteps.set(block["id"] as string, step);
-					if (own) turns.push({ at: ts, kind: "output", ...thread, response, step: blockId });
+					if (speaks) turns.push({ at: ts, kind: "output", ...thread, response, step: blockId });
 				}
 			});
-			if (own && END_REASONS.has(str(msg["stop_reason"]) ?? "")) turns.push({ at: ts, kind: "end", ...thread, response });
+			if (speaks && END_REASONS.has(str(msg["stop_reason"]) ?? "")) turns.push({ at: ts, kind: "end", ...thread, response });
 		} else if (etype === "system") {
 			const step = systemStep(ev, subId, ts, idx);
 			if (step) steps.push(step);

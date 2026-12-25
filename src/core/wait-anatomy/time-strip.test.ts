@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { parseTranscript } from "../parse.ts";
+import { mainFirst, parseTranscript } from "../parse.ts";
 import { isHumanPrompt } from "../parsers/claude-code.ts";
 import { ATTR, type Step, type Trace, type TurnEvent } from "../types.ts";
 import { BLOCKS, buildTimeStrip, fmtShare, fmtSpan, measureSession } from "./time-strip.ts";
@@ -30,13 +30,18 @@ const END = "end_turn";
 const side = { isSidechain: true, agentId: "a1" };
 
 test("the synthetic session splits into the hand-counted blocks", () => {
-	const s = buildTimeStrip(parseTranscript(sessionText).trace);
+	const { trace } = parseTranscript(sessionText);
+	const { strip: s, analysis, path } = measureSession(trace);
 	// 60 s Bash under the default mode, 60 s helper, 20 s Bash under bypass, 265 s idle
 	// plus a 60 s question, six model turns of 5 s each, and 5 s after the last turn.
 	expectBlocks(s, { working: 30_000, tools: 20_000, helpers: 60_000, waiting_you: 325_000, tool_or_permission: 60_000, unexplained: 5_000 }, "fixture");
 	assert.equal(s.wallMs, 500_000);
 	assert.equal(s.sentence, "Longest block: waiting on you, 5 min");
+	assert.deepEqual(mainFirst([say(0, "x", side), say(0), say(1, "x", side), say(1)].map((e, name) => ({ name, text: JSON.stringify(e) }))).map((file) => file.name), [1, 3, 0, 2]);
 	assert.match(s.textAlternative, /Where the time went, 8 min in all\..*waiting on you 5 min, 65\.0%/);
+	assert.deepEqual([path[0]!.start_ns, path[path.length - 1]!.end_ns], analysis!.window_ns, "the path tiles the window");
+	assert.deepEqual(trace.turn_events?.filter((e) => e.kind === "prompt").map((e) => e.at), ["2026-01-01T10:00:00.000Z", "2026-01-01T10:06:40.000Z"]);
+	assert.deepEqual(trace.turn_events?.flatMap((e) => (e.kind === "mode" ? [e.mode] : [])), ["default", "bypassPermissions"]);
 });
 
 test("blocks sum exactly to wall clock for every jsonl fixture", () => {
@@ -54,12 +59,16 @@ test("blocks sum exactly to wall clock for every jsonl fixture", () => {
 	assert.ok(files.length >= 10 && measured >= 3);
 });
 
-test("a session with no measurable time says so", () => {
-	const s = strip(say(0));
-	assert.deepEqual([s.measurable, s.sentence, s.blocks], [false, "No measurable time in this session.", []]);
-});
-
-const SESSIONS: Array<[string, object[], Partial<typeof ZERO>]> = [
+const chunk = (at: number | null, id: string, stop: string | null, type = "text") => line(at, "assistant", { message: { role: "assistant", id, stop_reason: stop, content: [type === "text" ? { type, text: "x" } : { type: "tool_use", id: `${id}-call`, name: "Bash", input: {} }] } });
+const bad = (event: Record<string, unknown>) => ({ ...event, timestamp: "not a time" });
+const placeholder = (at: number) => line(at, "assistant", { message: { role: "assistant", id: `p${at}`, model: "<synthetic>", stop_reason: "stop_sequence", content: [{ type: "text", text: "x" }] } });
+const MACHINE: Array<[string, (at: number) => object]> = [
+	["a placeholder", placeholder], ["an API error message", (at) => reply(at, "stop_sequence", undefined, { isApiErrorMessage: true })], ["a compact summary", (at) => say(at, "x", { isCompactSummary: true })],
+	...["stop_hook_summary", "compact_boundary", "api_error", "turn_duration"].map((subtype): [string, (at: number) => object] => [subtype, (at) => line(at, "system", { subtype, durationMs: 300_000 })]),
+];
+const once = reply(10, END), typedOnce = say(0, "go", { permissionMode: "default" });
+type Session = [string, object[], Partial<typeof ZERO>];
+const SESSIONS: Session[] = [
 	["a wait starts at the end of a turn and ends at the next prompt", [say(0), reply(10, END), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
 	["two prompts in a row are no wait", [say(0), say(60), reply(65, END)], { working: 5_000, unexplained: 60_000 }],
 	["a second prompt after a turn end is no second wait", [say(0), reply(10, END), say(70), say(130), reply(135, END)], { working: 15_000, waiting_you: 60_000, unexplained: 60_000 }],
@@ -80,10 +89,6 @@ const SESSIONS: Array<[string, object[], Partial<typeof ZERO>]> = [
 	["a standalone permission-mode event sets the mode", [say(0), line(1, "permission-mode", { permissionMode: "bypassPermissions" }), call(2, "b"), back(12, "b"), reply(13, END)], { working: 3_000, tools: 10_000 }],
 	["a helper's mode does not leak into the main thread", [say(0, "go", { permissionMode: "default" }), say(1, "x", { ...side, permissionMode: "bypassPermissions" }), call(2, "b"), back(12, "b"), reply(13, END)], { working: 3_000, tool_or_permission: 10_000 }],
 	["a helper continued later is not running in between", [say(0, "go", { permissionMode: "bypassPermissions" }), call(2, "ag", "Agent"), say(3, "do it", side), reply(8, END, undefined, side), back(10, "ag", { toolUseResult: { agentId: "a1", status: "completed" } }), reply(11, END), say(510, "more", side), reply(520, END, undefined, side)], { working: 3_000, helpers: 18_000, unexplained: 499_000 }],
-];
-const chunk = (at: number | null, id: string, stop: string | null, type = "text") => line(at, "assistant", { message: { role: "assistant", id, stop_reason: stop, content: [type === "text" ? { type, text: "x" } : { type: "tool_use", id: `${id}-call`, name: "Bash", input: {} }] } });
-const bad = (event: Record<string, unknown>) => ({ ...event, timestamp: "not a time" });
-SESSIONS.push(
 	["an unanswered call and a later message: nothing in between is work", [say(0), call(1, "b"), reply(3601, END)], { working: 1_000, unexplained: 3_600_000 }],
 	["two outputs with no input at all are no work", [reply(0, null), reply(3600, END)], { unexplained: 3_600_000 }],
 	["the lines of one message are one response, also around a call and a result", [say(0, "go", { permissionMode: "dontAsk" }), chunk(2, "M", null), chunk(5, "M", "tool_use", "call"), back(8, "M-call"), chunk(9, "M", null), chunk(10, "M", null), say(60)], { working: 7_000, tools: 3_000, unexplained: 50_000 }],
@@ -100,11 +105,23 @@ SESSIONS.push(
 	["a reminder between the end and the prompt is context, not an input", [say(0), reply(10, END), say(11, "<system-reminder>x</system-reminder>"), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
 	["a notice between the end and the prompt is another input", [say(0), reply(10, END), say(20, "<task-notification>x</task-notification>"), say(70), reply(75, END)], { working: 15_000, unexplained: 60_000 }],
 	["a late line of the last message moves the end, a late line after an interrupt is no work", [say(0), chunk(1, "M", END), chunk(3, "M", null), say(10), chunk(11, "N", null), say(12, "[Request interrupted by user]"), chunk(20, "N", null), say(30)], { working: 4_000, waiting_you: 17_000, unexplained: 9_000 }],
-);
-for (const reason of ["end_turn", "stop_sequence", "max_tokens", "refusal", "tool_use", "pause_turn", null]) {
-	const ends = ["end_turn", "stop_sequence", "max_tokens", "refusal"].includes(reason ?? "");
-	SESSIONS.push([`stop reason ${reason} ${ends ? "ends" : "does not end"} the turn`, [say(0), reply(10, reason), say(70), reply(75, END)], ends ? { working: 15_000, waiting_you: 60_000 } : { working: 15_000, unexplained: 60_000 }]);
-}
+	...MACHINE.flatMap(([name, made]): Session[] => [
+		[`${name} after the turn end: the wait starts there`, [say(0), reply(10, END), made(310), say(320), reply(325, END)], { working: 15_000, waiting_you: 10_000, unexplained: 300_000 }],
+		[`${name} after an input: the time before it is no work`, [say(0), made(3600), reply(3605, END)], { working: 5_000, unexplained: 3_600_000 }],
+	]),
+	["a killed session, a placeholder on resume and a new prompt", [say(0), placeholder(3600), say(3610), reply(3615, END)], { working: 5_000, unexplained: 3_610_000 }],
+	["a failed request that opens a file is no input", [line(0, "system", { subtype: "api_error" }), reply(60, END)], { unexplained: 60_000 }],
+	["machine time in the middle of a response is no work", [say(0), chunk(10, "M", null), line(20, "system", { subtype: "api_error" }), chunk(3600, "M", null)], { working: 10_000, unexplained: 3_590_000 }],
+	["any other system line leaves the wait alone", [say(0), reply(10, END), line(310, "system", { subtype: "away_summary" }), say(320), reply(325, END)], { working: 15_000, waiting_you: 310_000 }],
+	["stop hook feedback is an input that the model answers", [say(0), reply(10, END), say(20, "Stop hook feedback: x", { isMeta: true }), reply(30, END)], { working: 20_000, unexplained: 10_000 }],
+	...["<teammate-message teammate_id=\"x\">", "<ci-monitor-event>"].map((text): Session => [`${text} ends the wait and is no prompt`, [say(0), reply(10, END), say(60, text), say(70), reply(75, END)], { working: 15_000, unexplained: 60_000 }]),
+	["a line repeated after the next prompt is not a second output", [say(0), once, say(10), once, reply(20, END)], { working: 20_000 }],
+	["a repeated line does not bring its mode back", [typedOnce, line(null, "permission-mode", { permissionMode: "bypassPermissions" }), typedOnce, call(1, "b"), back(11, "b")], { working: 1_000, tools: 10_000 }],
+	["of two copies of a line the one with a time counts", [say(0), bad(once), once, say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
+	["a local command that fails is no prompt", [say(0), reply(10, END), say(70, "<command-name>/model</command-name>"), say(71, "<local-command-stderr>x</local-command-stderr>"), say(130), reply(135, END)], { working: 15_000, waiting_you: 120_000 }],
+	...["end_turn", "stop_sequence", "max_tokens", "refusal"].map((reason): Session => [`stop reason ${reason} ends the turn`, [say(0), reply(10, reason), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }]),
+	...["tool_use", "pause_turn", null].map((reason): Session => [`stop reason ${reason} does not end the turn`, [say(0), reply(10, reason), say(70), reply(75, END)], { working: 15_000, unexplained: 60_000 }]),
+];
 for (const [name, events, want] of SESSIONS) test(name, () => expectBlocks(strip(...events), want, name));
 
 test("a reply without a time is named in the note, and a tie names both blocks", () => {
@@ -161,7 +178,8 @@ test("Codex: a prompt that is only a user message ends a wait, and added context
 	expectBlocks(codex(typed(0, "go"), said(10), typed(100, "<environment_context>\n"), said(105)), { working: 15_000, unexplained: 90_000 }, "added context starts new work");
 });
 
-test("Codex: a last line before the final prompt, or with no readable time, keeps the strip", () => {
+test("Codex: a last line before the final prompt, or with no readable time, keeps the strip; a line without a time is counted", () => {
+	assert.match(codex(typed(0, "go"), said(2), untimed(msg(2, "task_complete"))).caveats.join(" "), /1 line without a time of its own is left out/);
 	for (const last of [2, "not a time"]) {
 		expectBlocks(codex(msg(1, "user_message"), said(5), msg(6, "task_complete"), msg(66, "user_message"), msg(last, "token_count")), { working: 4_000, waiting_you: 60_000, unexplained: 2_000 }, `last line ${last}`);
 	}
@@ -194,11 +212,10 @@ const CODEX: Row[] = [
 	["an unreadable time does not erase a change of policy", [policy(0, "never"), typed(0, "go"), cx("not a time", "turn_context", { approval_policy: "on-request" }), policy(1, "on-request"), shell(2, "k"), output(12, "k")], { working: 2_000, tool_or_permission: 10_000 }],
 ];
 for (const [name, lines, want] of CODEX) test(`Codex: ${name}`, () => expectBlocks(codex(...lines), want, name));
-test("Codex: a line without a time is counted in the note", () => {
-	assert.match(codex(typed(0, "go"), said(2), untimed(msg(2, "task_complete"))).caveats.join(" "), /1 line without a time of its own is left out/);
-});
 
-test("a session resumed after more than 104 days says what the limit is", () => {
+test("a session with no measurable time, or of more than 104 days, says so", () => {
+	const none = strip(say(0));
+	assert.deepEqual([none.measurable, none.sentence, none.blocks], [false, "No measurable time in this session.", []]);
 	const day = 86_400;
 	const s = strip(say(0), reply(10, END), say(105 * day), reply(105 * day + 5, END));
 	assert.equal(s.measurable, false);
@@ -221,11 +238,12 @@ test("a mode mark with an impossible time is ignored and the rest still count", 
 	for (const [second, tools] of [[5, 0], [15, 10_000], [25, 0], [35, 10_000]] as const) assert.equal(ms(buildTimeStrip(call10(outOfOrder, second))).tools, tools, `second ${second}`);
 });
 
-test("moments with an impossible time are ignored; shares round the same way everywhere", () => {
+test("moments with an impossible time are ignored; shares and durations read the same everywhere", () => {
 	const trace: Trace = { plumbline_version: "1", run: { run_id: "r", harness: { name: "h" }, started_at: T(0), ended_at: T(30) }, steps: [], turn_events: [
 		{ at: T(0), kind: "prompt" }, { at: T(5), kind: "end" }, { at: "garbage", kind: "end" }, { at: T(20), kind: "end" }, { at: "garbage", kind: "prompt" }, { at: T(30), kind: "prompt" }] };
 	expectBlocks(buildTimeStrip(trace), { waiting_you: 10_000, unexplained: 20_000 }, "garbage times");
 	assert.deepEqual([0, 0.0004, 0.5].map(fmtShare), ["0%", "<0.1%", "50.0%"]);
+	assert.deepEqual([0, 850, 2_300, 12_400, 59_700, 41 * 60_000, 72 * 60_000].map(fmtSpan), ["0 s", "850 ms", "2.3 s", "12 s", "1 min", "41 min", "1 h 12 min"]);
 });
 
 const user = (extra: Record<string, unknown>, content: unknown = "Do the thing.") => ({ type: "user", message: { role: "user", content }, ...extra });
@@ -233,16 +251,10 @@ test("only a person's own main-thread messages are human prompts", () => {
 	for (const yes of [user({}), user({ origin: { kind: "human" } }), user({}, "<command-name>/review</command-name>"), user({}, "Caveat: my own words"),
 		user({}, [{ type: "text", text: "see this" }, { type: "image", source: {} }]), user({}, [{ type: "image", source: {} }])]) assert.equal(isHumanPrompt(yes), true, JSON.stringify(yes));
 	const texts = ["<system-reminder>be brief</system-reminder>", "<local-command-stdout>ok</local-command-stdout>", "<local-command-caveat>x</local-command-caveat>", "<bash-stdout>x</bash-stdout>",
-		"<bash-input>ls</bash-input>", "<task-notification>done</task-notification>", "<user-prompt-submit-hook>x</user-prompt-submit-hook>", "[Request interrupted by user]"];
+		"<bash-input>ls</bash-input>", "<teammate-message id=\"1\">x", "<ci-monitor-event>x", "<task-notification>done</task-notification>", "<user-prompt-submit-hook>x</user-prompt-submit-hook>", "[Request interrupted by user]"];
 	for (const text of texts) assert.equal(isHumanPrompt(user({}, text)), false, text);
 	for (const no of [user({}, [{ type: "tool_result", tool_use_id: "x", content: "ok" }]), user({ isSidechain: true, agentId: "a" }), user({ isMeta: true }), user({ isMeta: true }, "Caveat: x"),
 		user({ isCompactSummary: true }), user({ origin: { kind: "task-notification" } }), user({ origin: { kind: "plugin", name: "x" } }), { type: "assistant", message: { content: "hello" } }]) assert.equal(isHumanPrompt(no), false, JSON.stringify(no));
-});
-
-test("the synthetic session keeps exactly its two prompt times and mode changes", () => {
-	const { trace } = parseTranscript(sessionText);
-	assert.deepEqual(trace.turn_events?.filter((e) => e.kind === "prompt").map((e) => e.at), ["2026-01-01T10:00:00.000Z", "2026-01-01T10:06:40.000Z"]);
-	assert.deepEqual(trace.turn_events?.flatMap((e) => (e.kind === "mode" ? [e.mode] : [])), ["default", "bypassPermissions"]);
 });
 
 test("a long session adds up and stays fast: 150,000 events, no run id", () => {
@@ -256,15 +268,4 @@ test("a long session adds up and stays fast: 150,000 events, no run id", () => {
 	const used = process.cpuUsage(began);
 	assert.ok((used.user + used.system) / 1000 < 2000, "under two seconds");
 	expectBlocks(s, { working: turns * 1000, waiting_you: (turns - 1) * 2000, unexplained: 2000 }, "long");
-});
-
-test("plain duration words", () => {
-	assert.deepEqual([0, 850, 2_300, 12_400, 59_700, 41 * 60_000, 72 * 60_000].map(fmtSpan), ["0 s", "850 ms", "2.3 s", "12 s", "1 min", "41 min", "1 h 12 min"]);
-});
-
-test("measureSession exposes a path that tiles the window", () => {
-	const { analysis, path } = measureSession(parseTranscript(sessionText).trace);
-	assert.ok(analysis);
-	assert.equal(path[0]!.start_ns, analysis.window_ns[0]);
-	assert.equal(path[path.length - 1]!.end_ns, analysis.window_ns[1]);
 });
