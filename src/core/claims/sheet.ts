@@ -1,6 +1,6 @@
 import type { ClaimResult } from "./types.ts";
 
-/** Unclear results fall in two groups: a good run or push of that kind is shown but does not settle the claim, or none is. The reason plays no part. */
+/** Unclear results fall in two groups: a good result of that kind is shown but does not settle the claim, or none is. The reason plays no part. */
 export const GROUPS = ["true", "untrue", "unclear, good result shown", "unclear"] as const;
 export const groupOf = (r: ClaimResult): (typeof GROUPS)[number] => (r.mark === "unclear" && r.shown ? "unclear, good result shown" : r.mark);
 
