@@ -10,6 +10,7 @@ const inNotice = (text) => text.replaceAll("%", "%25").replaceAll("\r", "%0D").r
  */
 export default async function* testsRan(events) {
 	const ran = new Map();
+	const started = new Set();
 	const ended = new Set();
 	const skipped = [];
 	let summaries = 0;
@@ -19,6 +20,8 @@ export default async function* testsRan(events) {
 			summaries += 1;
 			if (data.file) ended.add(data.file);
 		}
+		// Tests in a file that a test file imports carry the imported file's name, so only this event says which files Node started.
+		if (type === "test:enqueue" && data.file && resolve(data.name) === data.file) started.add(data.file);
 		if ((type !== "test:pass" && type !== "test:fail") || !data.file) continue;
 		// For a file without tests Node reports one passing test that is named after the file. A suite is no test.
 		const own = resolve(data.name) !== data.file && data.details?.type !== "suite" && data.skip === undefined && data.todo === undefined;
@@ -28,7 +31,7 @@ export default async function* testsRan(events) {
 	const name = (file) => relative(process.cwd(), file);
 	const idle = [...ran].filter(([, count]) => count === 0).map(([file]) => file);
 	// Early Node 22 sends no summaries at all. There this one case stays unseen.
-	const cut = summaries === 0 ? [] : [...ran.keys()].filter((file) => !ended.has(file) && !idle.includes(file));
+	const cut = summaries === 0 ? [] : [...started].filter((file) => !ended.has(file) && !idle.includes(file));
 	if (skipped.length > 0) {
 		yield `\nNot run, ${skipped.length} skipped:\n${skipped.map((line) => `- ${line}\n`).join("")}`;
 		if (process.env.GITHUB_ACTIONS) yield `::notice title=Tests not run::${inNotice(skipped.join("; "))}\n`;

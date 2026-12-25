@@ -60,6 +60,10 @@ test("a test run that looked at nothing fails, and a skipped test is named", (t)
 		"suites.test.ts": 'import { describe, it, test } from "node:test";\ntest("outer", async (t) => { await t.test("inner", () => {}); await t.test("left out", { skip: "a\\nb 5%" }, () => {}); });\ndescribe("some", () => { it("works", () => {}); it.skip("off"); it.todo("idea"); });\ndescribe("none", () => {});',
 		"bare.test.ts": 'import { describe, it } from "node:test";\ndescribe("none", () => {}); describe("off", () => { it.skip("later"); });',
 		"early.test.ts": `${head}import { setTimeout } from "node:timers/promises";\ntest("works", () => {}); await setTimeout(500); process.exit(0); test("never", () => {});`,
+		"shared.ts": `${head}test("shared", () => {});`,
+		"uses.test.ts": 'import "./shared.ts";',
+		"both.test.ts": `import "./shared.ts";\n${head}test("own", () => {});`,
+		"usesearly.test.ts": 'import "./shared.ts";\nimport { setTimeout } from "node:timers/promises";\nawait setTimeout(500); process.exit(0);',
 		"skipped.test.ts": `${head}test("later", { skip: true }, () => {}); test("idea", { todo: true }, () => {});`,
 	});
 	const good = nodeTest(dir, "good.test.ts");
@@ -81,6 +85,11 @@ test("a test run that looked at nothing fails, and a skipped test is named", (t)
 	assert.equal(early.status, 1);
 	assert.match(early.stdout, /early\.test\.ts ended before all its tests had run/);
 	assert.doesNotMatch(early.stdout, /good/);
+	const shared = nodeTest(dir, "{uses,both}.test.ts");
+	assert.deepEqual([shared.status, shared.stdout], [0, ""], "tests may sit in an imported file");
+	const sharedEarly = nodeTest(dir, "{uses,usesearly}.test.ts");
+	assert.equal(sharedEarly.status, 1);
+	assert.match(sharedEarly.stdout, /^usesearly\.test\.ts ended before all its tests had run/m);
 	for (const name of ["empty", "skipped", "bare"]) {
 		const idle = nodeTest(dir, `{good,${name}}.test.ts`);
 		assert.equal(idle.status, 1, name);

@@ -807,6 +807,12 @@ test("an alert first offered by an older version gets no retries", async (t) => 
 	}
 });
 
+/** A loop whose last call was at `endMs`. */
+function grindUntil(calls: number, endMs: number): string {
+	let left = calls;
+	return ccGrindTranscript(calls).replace(/"timestamp":"[^"]*"/g, () => `"timestamp":"${new Date(endMs - --left * 1000).toISOString()}"`);
+}
+
 /** One alert whose first offer was answered with `answer`, for a session that ends 30 minutes after `start`. */
 async function undeliveredAlert(t: TestContext, answer = "failed", over: Partial<WatchdogConfig> = {}) {
 	const { config, claudeRoot } = fixture(over);
@@ -969,6 +975,133 @@ test("an answer that the adapter only repeats uses up no offer, for a day", asyn
 	assert.deepEqual([long.plan()!.attempts, long.plan()!.untried], [1, 48]);
 	await tick(long.config, long.start + (15 + 48 * 30) * MINUTE);
 	assert.equal(long.plan()!.attempts, 2, "then it counts");
+});
+
+test("a finding that got worse outside the scan gets its critical alert", async (t) => {
+	const { config, path, start, write, plan, said } = await undeliveredAlert(t);
+	write(path, grindUntil(5000, start + MINUTE), 1);
+	const severities = () => attemptedPayloads(config).map(text => (JSON.parse(text) as NotificationEvent).context.severity);
+	await tick(config, start + 60 * MINUTE);
+	assert.deepEqual(severities(), ["warning", "critical"]);
+	assert.equal(plan()!.gone, true);
+	assert.match(said(), /grind_loop@warning was not delivered and is not offered again: it got worse/);
+	assert.deepEqual(await offersAt(config, start, [74]), [2]);
+	outcomeAdapter(config, "accepted_by_os");
+	assert.equal((await tick(config, start + 75 * MINUTE)).alertsPosted, 1);
+	assert.ok(hasAlerted(loadState(config.statePath), path, "grind_loop@critical"));
+	assert.deepEqual(await offersAt(config, start, [1000]), [3]);
+	assert.deepEqual(severities(), ["warning", "critical", "critical"]);
+});
+
+test("a worse finding that was told already ends the old alert, and one without room leaves it due", async (t) => {
+	const told = await undeliveredAlert(t);
+	told.write(told.path, grindUntil(5000, told.start + MINUTE), 1);
+	const state = loadState(told.config.statePath);
+	state.sessions[told.path]!.findings.push("grind_loop@critical");
+	saveState(told.config.statePath, state);
+	assert.deepEqual(await offersAt(told.config, told.start, [60]), [1]);
+	assert.equal(told.plan()!.gone, true);
+
+	const full = await undeliveredAlert(t);
+	full.write(full.path, grindUntil(5000, full.start + MINUTE), 1);
+	const crowded = loadState(full.config.statePath);
+	for (let i = 0; retainedPayloadStats(crowded).retainedPayloadBytes < MAX_RETAINED_PAYLOAD_BYTES - 1000; i++) {
+		const other = `/elsewhere/${i}.jsonl`;
+		const room = MAX_RETAINED_PAYLOAD_BYTES - retainedPayloadStats(crowded).retainedPayloadBytes;
+		retainPendingPayload(crowded, other, "grind_loop@warning", retainedEvent(other, "grind_loop@warning", "x".repeat(Math.max(0, Math.min(15_000, room - 700)))), full.start);
+		crowded.sessions[other]!.retries!["grind_loop@warning"]!.gone = true;
+	}
+	saveState(full.config.statePath, crowded);
+	// Listed after the one without room, and due as well. Its session cannot be checked, so it is offered.
+	crowded.sessions["/elsewhere/0.jsonl"]!.retries!["grind_loop@warning"] = { attempts: 1, nextMs: 0, unknown: false };
+	saveState(full.config.statePath, crowded);
+	outcomeAdapter(full.config, "failed", {}, "lookup_failed");
+	const report = await tick(full.config, full.start + 60 * MINUTE);
+	assert.deepEqual([report.postFailures, offers(full.config)], [2, 2], "the other alert still had its turn");
+	assert.equal(full.plan()!.gone, undefined);
+});
+
+test("an older critical loop does not take the place of a due alert, told or not", async (t) => {
+	for (const toldBefore of [false, true]) {
+		const { config, path, start, write, plan } = await undeliveredAlert(t);
+		const helpers = join(path.slice(0, -6), "subagents");
+		mkdirSync(helpers, { recursive: true });
+		// The loop ended before the alert was first offered. Its file was touched later.
+		write(join(helpers, "agent-a.jsonl"), grindUntil(5000, start - 60 * MINUTE).replaceAll('"type":"assistant"', '"type":"assistant","isSidechain":true,"agentId":"a"'), 1);
+		if (toldBefore) {
+			const state = loadState(config.statePath);
+			state.sessions[path]!.findings.push("grind_loop@critical");
+			saveState(config.statePath, state);
+		}
+		assert.deepEqual(await offersAt(config, start, [60]), [2]);
+		assert.deepEqual(attemptedPayloads(config).map(text => (JSON.parse(text) as NotificationEvent).context.severity), ["warning", "warning"]);
+		assert.equal(plan()!.gone, undefined);
+	}
+});
+
+test("a critical alert that was set aside starts again when its loop is back", async (t) => {
+	const { config, path, start, write, plan } = await undeliveredAlert(t);
+	const state = loadState(config.statePath);
+	retainPendingPayload(state, path, "grind_loop@critical", retainedEvent(path, "grind_loop@critical"), start);
+	state.sessions[path]!.retries!["grind_loop@critical"]!.gone = true;
+	saveState(config.statePath, state);
+	write(path, grindUntil(5000, start + MINUTE), 1);
+	assert.deepEqual(await offersAt(config, start, [60, 61]), [2, 2]);
+	assert.equal(plan()!.gone, true);
+	assert.equal((JSON.parse(attemptedPayloads(config)[1]!) as NotificationEvent).context.detector, "grind_loop");
+	assert.equal(JSON.parse(attemptedPayloads(config)[1]!).event_id, eventIdFor(path, "grind_loop@critical"));
+});
+
+test("a missing session folder does not end the offers", async (t) => {
+	const { config, claudeRoot } = fixture();
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	const path = writeCcSession(claudeRoot, ccGrindTranscript(320));
+	const start = Date.now();
+	outcomeAdapter(config, "failed");
+	await tick(config, start);
+	fs.renameSync(claudeRoot, `${claudeRoot}-away`);
+	assert.deepEqual(await offersAt(config, start, [60]), [2]);
+	assert.equal(loadState(config.statePath).sessions[path]!.retries!["grind_loop@warning"]!.gone, undefined);
+});
+
+test("a due alert from an older sidechain is offered while the main session goes on, and ends when it is gone", async (t) => {
+	const { config, claudeRoot } = fixture();
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	const path = writeCcSession(claudeRoot, ccGrindTranscript(2));
+	const helpers = join(path.slice(0, -6), "subagents");
+	mkdirSync(helpers, { recursive: true });
+	const helper = join(helpers, "agent-a.jsonl");
+	writeFileSync(helper, ccGrindTranscript(320));
+	const start = Date.now();
+	const touch = (file: string, minute: number) => fs.utimesSync(file, start / 1000 + minute * 60, start / 1000 + minute * 60);
+	outcomeAdapter(config, "failed");
+	touch(helper, 0);
+	assert.deepEqual(await offersAt(config, start, [0]), [1]);
+	touch(path, 60);
+	assert.deepEqual(await offersAt(config, start, [60, 61]), [2, 2]);
+	writeFileSync(helper, ccGrindTranscript(2));
+	touch(helper, 61);
+	touch(path, 120);
+	assert.deepEqual(await offersAt(config, start, [120]), [2]);
+	assert.ok(Object.values(loadState(config.statePath).sessions[path]!.retries!).every(retry => retry.gone));
+});
+
+test("a budget alert does not end because the unreadable sidechain got old", async (t) => {
+	const { config, claudeRoot } = fixture({ maxSessionBytes: 1000 });
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	const path = writeCcSession(claudeRoot, ccGrindTranscript(1));
+	const helpers = join(path.slice(0, -6), "subagents");
+	mkdirSync(helpers, { recursive: true });
+	writeFileSync(join(helpers, "agent-a.jsonl"), JSON.stringify({ body: "x".repeat(5000) }));
+	const start = Date.now();
+	outcomeAdapter(config, "failed");
+	assert.deepEqual(await offersAt(config, start, [0]), [1]);
+	fs.utimesSync(path, start / 1000 + 3600, start / 1000 + 3600);
+	assert.deepEqual(await offersAt(config, start, [60]), [2]);
+	assert.equal(loadState(config.statePath).sessions[path]!.retries!["transcript_budget_exceeded@critical"]!.gone, undefined);
 });
 
 test("a budget alert ends once the transcript can be read again", async (t) => {
