@@ -457,12 +457,8 @@ const LOCAL_TEXT = /^<(?:local-command-\w+|bash-input|bash-stdout|bash-stderr)\b
 /** Final stop reasons: the model stopped and nothing more happens until a person acts. */
 const END_REASONS = new Set(["end_turn", "stop_sequence", "max_tokens", "refusal"]);
 
-/**
- * A human prompt is a main-thread user event that carries what a person typed
- * (or pasted, or a slash command they ran). Not: tool results, meta or compact
- * summaries, events another producer injected (`origin.kind` other than
- * `human`), reminder, hook and command-output text, or sidechain messages.
- */
+/** A main-thread user event that carries what a person typed or pasted, or a slash command they ran. Not: tool results, meta or
+ * compact events, those of another producer (`origin.kind`), reminder, hook and command-output text, sidechain messages. */
 export function isHumanPrompt(ev: Json): boolean {
 	if (ev["type"] !== "user" || ev["isSidechain"] || ev["isMeta"] || ev["isCompactSummary"]) return false;
 	const origin = asObj(ev["origin"])["kind"];

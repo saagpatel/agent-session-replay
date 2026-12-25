@@ -130,6 +130,7 @@ test("the tool-or-permission rule, by mode and tool", () => {
 const cx = (at: number | string, type: string, payload: Record<string, unknown>) => JSON.stringify({ timestamp: typeof at === "number" ? T(at) : at, type, payload });
 const shell = (at: number, id: string, name = "shell") => cx(at, "response_item", { type: "function_call", name, call_id: id, arguments: "{}" });
 const output = (at: number, id: string) => cx(at, "response_item", { type: "function_call_output", call_id: id, output: "ok" });
+const typed = (at: number, text: string) => cx(at, "response_item", { type: "message", role: "user", content: [{ type: "input_text", text }] });
 const said = (at: number) => cx(at, "response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] });
 const msg = (at: number | string, type: string) => cx(at, "event_msg", { type, message: "go" });
 const policy = (at: number, approval_policy: unknown) => cx(at, "turn_context", { model: "m", approval_policy });
@@ -147,19 +148,14 @@ test("Codex: every block, model time before a call, and a policy change between 
 });
 
 test("Codex: a prompt that is only a user message ends a wait, and added context does not", () => {
-	const user = (at: number, text: string) => cx(at, "response_item", { type: "message", role: "user", content: [{ type: "input_text", text }] });
 	const next = (...lines: string[]) => codex(msg(1, "task_started"), said(5), msg(6, "task_complete"), ...lines, said(70), msg(70, "task_complete"));
 	const waited = { working: 8_000, waiting_you: 60_000, unexplained: 2_000 };
-	for (const text of ["go on", "<b>bold</b> is wrong here?", "<send_user_message_question_reply>yes"]) expectBlocks(next(msg(66, "task_started"), user(66, text)), waited, text);
+	for (const text of ["go on", "<b>bold</b> is wrong here?", "<send_user_message_question_reply>yes"]) expectBlocks(next(msg(66, "task_started"), typed(66, text)), waited, text);
 	for (const text of ["<environment_context>\n", "# AGENTS.md instructions", "<turn_aborted>"]) {
-		expectBlocks(next(msg(66, "task_started"), user(66, text)), { working: 8_000, unexplained: 62_000 }, text);
+		expectBlocks(next(msg(66, "task_started"), typed(66, text)), { working: 8_000, unexplained: 62_000 }, text);
 	}
-	expectBlocks(next(user(66, "go on"), msg(66, "user_message")), waited, "both records of one prompt");
-	expectBlocks(codex(user(0, "go"), said(10), user(100, "<environment_context>\n"), said(105)), { working: 15_000, unexplained: 90_000 }, "added context starts new work");
-});
-
-test("Codex: an aborted turn ends a wait's start, like a completed one", () => {
-	expectBlocks(codex(msg(1, "user_message"), said(5), msg(6, "turn_aborted"), msg(66, "user_message"), said(70)), { working: 8_000, waiting_you: 60_000, unexplained: 2_000 }, "aborted");
+	expectBlocks(next(typed(66, "go on"), msg(66, "user_message")), waited, "both records of one prompt");
+	expectBlocks(codex(typed(0, "go"), said(10), typed(100, "<environment_context>\n"), said(105)), { working: 15_000, unexplained: 90_000 }, "added context starts new work");
 });
 
 test("Codex: a last line before the final prompt, or with no readable time, keeps the strip", () => {
@@ -169,10 +165,10 @@ test("Codex: a last line before the final prompt, or with no readable time, keep
 });
 
 const untimed = (text: string) => JSON.stringify({ ...JSON.parse(text), timestamp: undefined });
-const typed = (at: number, text: string) => cx(at, "response_item", { type: "message", role: "user", content: [{ type: "input_text", text }] });
 const begin = (at: number, turn_attribution?: object) => cx(at, "event_msg", { type: "task_started", turn_attribution });
 const first = [typed(0, "go"), said(1), msg(1, "task_complete")];
 const CODEX: Array<[string, string[], Partial<typeof ZERO>]> = [
+	["an aborted turn starts a wait, like a completed one", [msg(1, "user_message"), said(5), msg(6, "turn_aborted"), msg(66, "user_message"), said(70)], { working: 8_000, waiting_you: 60_000, unexplained: 2_000 }],
 	["a background turn ends the wait before the person types", [...first, begin(3600), typed(3600, "<subagent_notification>x"), typed(3620, "stop"), said(3621)], { working: 2_000, unexplained: 3_619_000 }],
 	["a message from another agent is an input", [...first, begin(3600), cx(3600, "response_item", { type: "agent_message" }), typed(3620, "stop"), said(3621)], { working: 2_000, unexplained: 3_619_000 }],
 	["a turn that names its parent was not started by a person", [...first, begin(3600, { parent_turn_id: "p" }), typed(3620, "stop"), said(3621)], { working: 2_000, unexplained: 3_619_000 }],
@@ -212,6 +208,8 @@ test("a mode mark with an impossible time is ignored and the rest still count", 
 	assert.equal(ms(buildTimeStrip(call10(marks))).tools, 10_000);
 	assert.equal(ms(buildTimeStrip(call10([marks[2]!, marks[0]!]))).tools, 10_000, "marks given out of order");
 	assert.equal(ms(buildTimeStrip(call10([...marks.slice(0, 2), { at: T(1), mode: null }]))).tool_or_permission, 10_000, "mode unknown");
+	const outOfOrder = [10, 0, 30, 20].map((s) => ({ at: T(s), mode: s % 20 ? "bypassPermissions" : "default" }));
+	for (const [second, tools] of [[5, 0], [15, 10_000], [25, 0], [35, 10_000]] as const) assert.equal(ms(buildTimeStrip(call10(outOfOrder, second))).tools, tools, `second ${second}`);
 });
 
 test("moments with an impossible time are ignored; shares round the same way everywhere", () => {
@@ -219,13 +217,6 @@ test("moments with an impossible time are ignored; shares round the same way eve
 		{ at: T(0), kind: "prompt" }, { at: T(5), kind: "end" }, { at: "garbage", kind: "end" }, { at: T(20), kind: "end" }, { at: T(30), kind: "prompt" }] };
 	expectBlocks(buildTimeStrip(trace), { waiting_you: 10_000, unexplained: 20_000 }, "garbage times");
 	assert.deepEqual([0, 0.0004, 0.5].map(fmtShare), ["0%", "<0.1%", "50.0%"]);
-});
-
-test("mode changes count by their time, also when the file is out of order", () => {
-	const marks = [10, 0, 30, 20].map((s) => ({ at: T(s), mode: s % 20 ? "bypassPermissions" : "default" }));
-	for (const [second, tools] of [[5, 0], [15, 10_000], [25, 0], [35, 10_000]] as const) {
-		assert.equal(ms(buildTimeStrip(call10(marks, second))).tools, tools, `second ${second}`);
-	}
 });
 
 const user = (extra: Record<string, unknown>, content: unknown = "Do the thing.") => ({ type: "user", message: { role: "user", content }, ...extra });

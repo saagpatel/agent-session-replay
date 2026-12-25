@@ -242,11 +242,8 @@ const CONTEXT = /^\s*(?:# AGENTS\.md instructions|<(?:environment_context|user_i
 /** News that reaches the model as a user message but that nobody typed. */
 const NOTICE = /^\s*<(?:subagent_notification|user_shell_command|external_codex_apps_\w+)[\s>]/;
 
-/**
- * What a line is to the conversation. A `task_started` that names a parent turn or an automation
- * was not started by a person, so it is an input. Any other is a "start": it belongs to a prompt
- * when that prompt is the first input recorded after it.
- */
+/** What a line is to the conversation. A `task_started` that names a parent turn, an automation or an app tool was not
+ * started by a person, so it is an input. Any other is a "start" (see `readThreads` for the prompt it belongs to). */
 function turnKind(etype: string | undefined, p: Json, typedEvents: boolean): Exclude<TurnEvent["kind"], "mode"> | undefined {
 	const ptype = str(p["type"]) ?? "";
 	if (etype === "event_msg") {
@@ -326,7 +323,6 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	// The file gives a response no id. One is over after a call, a second message or a usage record.
 	let response = 0, spoke = false;
 	const nextResponse = () => { response++; spoke = false; };
-	let first = Infinity, last = -Infinity;
 
 	const mergeOutput = (
 		callId: string,
@@ -406,9 +402,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		const ts = when ?? lastTs;
 		lastTs = ts;
 		// The run runs from the earliest to the latest time the file can be read at, wherever those lines sit.
-		const own = Date.parse(when ?? "");
-		if (own < first) { first = own; started = ts; }
-		if (own > last) { last = own; ended = ts; }
+		if (when && !(Date.parse(when) >= Date.parse(started ?? ""))) started = when;
+		if (when && !(Date.parse(when) <= Date.parse(ended ?? ""))) ended = when;
 
 		const etype = str(ev["type"]);
 		const p = asObj(ev["payload"]);
@@ -603,12 +598,12 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		const firstStep = steps.length;
 		readEvent(ev, idx);
 		const at = ownTime(ev), p = asObj(ev["payload"]), ptype = str(p["type"]);
+		const kind = turnKind(str(ev["type"]), p, typedEvents), speaks = kind === "output" && ptype === "message";
 		if (!at) for (const step of steps.slice(firstStep)) step.attributes[ATTR.CLAUDE_TIMESTAMP_INFERRED] = true;
-		const kind = turnKind(str(ev["type"]), p, typedEvents);
-		if (ptype === "message" && spoke) nextResponse();
+		if (speaks && spoke) nextResponse();
 		if (kind && !at) untimedLines++;
 		else if (kind && at) turns.push({ at, kind, ...(kind === "output" ? { response: `r${response}`, step: steps[firstStep]?.step_id } : {}) });
-		if (kind === "output" && ptype === "message") spoke = true;
+		if (speaks) spoke = true;
 		else if ((kind === "output" && ptype !== "web_search_call") || ev["type"] === "token_usage_record" || ptype === "token_count") nextResponse();
 	});
 

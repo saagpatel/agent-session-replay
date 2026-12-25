@@ -30,12 +30,9 @@ export interface TimeStrip {
 	blocks: StripBlock[];
 	longest: StripBlock | null;
 	sentence: string;
-	/** One plain sentence for screen readers: every block with its time. */
-	textAlternative: string;
-	/** What a reader of the strip should know, in plain words. */
-	caveats: string[];
-	/** Technical remarks with step ids, for the command line. */
-	notes: string[];
+	textAlternative: string; // one plain sentence for screen readers: every block with its time
+	caveats: string[]; // what a reader of the strip should know, in plain words
+	notes: string[]; // technical remarks with step ids, for the command line
 }
 
 /** Tools that ask the person by design, so their time is waiting on you. */
@@ -64,10 +61,6 @@ function mayHavePrompted(mode: string | null | undefined, tool: string): boolean
 	return !(mode === "acceptEdits" && FILE_EDITS.has(tool));
 }
 
-function unmeasurable(reason: string, notes: string[] = []): TimeStrip {
-	return { measurable: false, wallMs: 0, blocks: [], longest: null, sentence: reason, textAlternative: reason, caveats: [], notes };
-}
-
 const NS_PER_MS = 1_000_000n;
 interface Stretch { agent: string | null; from: number; to: number }
 
@@ -82,8 +75,8 @@ export function readThreads(events: readonly TurnEvent[]): { working: Stretch[];
 	for (const event of events) {
 		const at = Date.parse(event.at), agent = event.agent ?? null;
 		if (!Number.isFinite(at)) continue;
-		const list = threads.get(agent);
-		if (list) list.push({ event, at }); else threads.set(agent, [{ event, at }]);
+		threads.set(agent, threads.get(agent) ?? []);
+		threads.get(agent)!.push({ event, at });
 	}
 	const working: Stretch[] = [], waits: Stretch[] = [];
 	const modes = new Map<string, string | null>();
@@ -106,20 +99,18 @@ export function readThreads(events: readonly TurnEvent[]): { working: Stretch[];
 				// A late line of the message that ended the turn moves the end; any other output undoes it.
 				ended = continues && ended !== undefined ? at : undefined;
 				answered = true;
-				opened = false;
 				response = event.response;
 			} else if (event.kind === "end") {
 				ended = at;
-				opened = false;
 				if (!answered || event.response === undefined || event.response !== response) from = undefined;
 				answered = true;
 			} else {
 				if (event.kind === "prompt" && agent === null && ended !== undefined && at > ended) waits.push({ agent, from: ended, to: at });
 				if (event.kind === "prompt" || event.kind === "input" || (event.kind === "start" && opened)) ended = undefined;
-				if (event.kind !== "context") opened = event.kind === "start";
 				from = at;
 				answered = false;
 			}
+			if (event.kind !== "context" && event.kind !== "mode") opened = event.kind === "start";
 		}
 	}
 	return { working, waits, modes };
@@ -127,7 +118,8 @@ export function readThreads(events: readonly TurnEvent[]): { working: Stretch[];
 
 /** Run the critical path over a session and return both the strip and the full analysis. */
 export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Analysis | null; path: Array<PathPart & { block: BlockKind }> } {
-	const none = (reason: string, notes?: string[]) => ({ strip: unmeasurable(reason, notes), analysis: null, path: [] });
+	const none = (reason: string, notes: string[] = []) => ({ analysis: null, path: [],
+		strip: { measurable: false, wallMs: 0, blocks: [], longest: null, sentence: reason, textAlternative: reason, caveats: [], notes } });
 	const cannot = (error: unknown, notes?: string[]) => none(`This session's time cannot be measured. ${error instanceof Error ? error.message : String(error)}`, notes);
 	let exported: ReturnType<typeof toWaitTrace>;
 	try { exported = toWaitTrace(trace); } catch (error) { return cannot(error); }
@@ -140,16 +132,12 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 
 	// Tool and helper spans come from the existing export. Model turns are instants there,
 	// so working spans come from the threads below.
-	const kept = new Map<string, Span>();
-	for (const span of waitTrace.spans) {
-		if (stepById.get(span.id)?.kind === "llm") continue;
-		kept.set(span.id, { ...span, start_ns: BigInt(span.start_ns), end_ns: BigInt(span.end_ns) });
-	}
+	const kept = new Map(waitTrace.spans.filter((span) => stepById.get(span.id)?.kind !== "llm")
+		.map((span): [string, Span] => [span.id, { ...span, start_ns: BigInt(span.start_ns), end_ns: BigInt(span.end_ns) }]));
 	for (const span of kept.values()) if (span.parent_id !== null && !kept.has(span.parent_id)) span.parent_id = null;
 	const spawnedBy = new Map<string, Span>();
 	for (const step of steps) {
-		const spawned = step.attributes[ATTR.AGENT_SPAWNS];
-		const span = kept.get(step.step_id);
+		const spawned = step.attributes[ATTR.AGENT_SPAWNS], span = kept.get(step.step_id);
 		if (step.kind === "agent" && typeof spawned === "string" && span) spawnedBy.set(spawned, span);
 	}
 
@@ -157,8 +145,7 @@ export function measureSession(trace: Trace): { strip: TimeStrip; analysis: Anal
 	const spans: Span[] = [...kept.values()];
 	working.forEach(({ agent, from, to }, index) => {
 		const start_ns = offset(from), end_ns = offset(to);
-		// Inside its helper's span when it fits there. A background helper outlives its own
-		// span; then the work stays at top level, as in the export.
+		// Inside its helper's span when it fits. A background helper outlives that span; its work stays at top level.
 		const helper = agent === null ? undefined : spawnedBy.get(agent);
 		const parent_id = helper && start_ns >= helper.start_ns && end_ns <= helper.end_ns ? helper.id : null;
 		spans.push({ id: `work:${index}`, parent_id, name: "working", category: "execution", start_ns, end_ns });

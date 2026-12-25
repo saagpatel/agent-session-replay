@@ -90,12 +90,9 @@ export interface Run {
 export interface TurnEvent {
 	at: string;
 	kind: "prompt" | "input" | "start" | "context" | "output" | "end" | "mode";
-	/** The helper whose thread it is; none means the main thread. */
-	agent?: string;
-	/** Outputs and ends with the same value belong to one model response. */
-	response?: string;
-	/** The step a call became. */
-	step?: string;
+	agent?: string; // the helper whose thread it is; none means the main thread
+	response?: string; // outputs and ends with the same value belong to one model response
+	step?: string; // the step an output became
 	mode?: string | null;
 }
 
