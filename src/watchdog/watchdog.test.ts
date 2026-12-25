@@ -807,6 +807,17 @@ test("an alert first offered by an older version gets no retries", async (t) => 
 	}
 });
 
+/** Runs `during` while nobody can list `folder`. The clean-up after the test needs it readable again. */
+async function whileUnlistable<T>(folder: string, during: () => Promise<T>): Promise<T> {
+	mkdirSync(folder, { recursive: true });
+	chmodSync(folder, 0o000);
+	try {
+		return await during();
+	} finally {
+		chmodSync(folder, 0o755);
+	}
+}
+
 /** A loop whose last call was at `endMs`. */
 function grindUntil(calls: number, endMs: number): string {
 	let left = calls;
@@ -843,6 +854,7 @@ for (const answer of ["failed", "unknown"]) {
 		assert.match(said(), /not offered again: the session no longer shows it/);
 		assert.notEqual(pendingPayloadFor(loadState(config.statePath), path, "grind_loop@warning"), undefined, "a late receipt can still be matched");
 		assert.deepEqual(await offersAt(config, start, [20, 60, 500]), [1, 1, 1]);
+		assert.equal(said().match(/not offered again/g)?.length, 1, "said once, not in every round");
 	});
 }
 
@@ -869,11 +881,11 @@ test("a reading that failed, saw only a part or left out sidechains ends no offe
 	const first = await undeliveredAlert(t);
 	first.write(first.path, ccGrindTranscript(2), 1);
 	await tick({ ...first.config, maxSessionBytes: 1 }, first.start + 2 * MINUTE);
-	assert.equal(first.plan()!.attempts, 1, "failed");
+	assert.equal(first.plan()!.gone, undefined, "failed");
 	const lines = ccGrindTranscript(320).split("\n").slice(0, 320);
 	first.write(first.path, `${lines.join("\n")}\n`, 3);
 	await tick({ ...first.config, maxSessionBytes: 2000 }, first.start + 4 * MINUTE);
-	assert.equal(first.plan()!.attempts, 1, "only the end was read");
+	assert.equal(first.plan()!.gone, undefined, "only the end was read");
 
 	const second = await undeliveredAlert(t);
 	const helpers = join(second.path.slice(0, -6), "subagents");
@@ -881,9 +893,37 @@ test("a reading that failed, saw only a part or left out sidechains ends no offe
 	second.write(join(helpers, "agent-a.jsonl"), ccGrindTranscript(2), -60);
 	second.write(second.path, ccGrindTranscript(2), 1);
 	await tick(second.config, second.start + 2 * MINUTE);
-	assert.equal(second.plan()!.attempts, 1, "an older sidechain was left out");
+	assert.equal(second.plan()!.gone, undefined, "an older sidechain was left out");
 	assert.deepEqual(await offersAt(second.config, second.start, [60]), [1], "the check outside the scan reads it too");
 	assert.equal(second.plan()!.gone, true);
+
+	const third = await undeliveredAlert(t);
+	third.write(third.path, ccGrindTranscript(2), 1);
+	await whileUnlistable(join(third.path.slice(0, -6), "subagents"), () => tick(third.config, third.start + 2 * MINUTE));
+	assert.equal(third.plan()!.gone, undefined, "the sidechains could not be listed");
+	await tick(third.config, third.start + 3 * MINUTE);
+	assert.equal(third.plan()!.gone, true);
+});
+
+test("a session folder that cannot be listed ends no offers", async (t) => {
+	const { config, path, start, plan } = await undeliveredAlert(t);
+	const report = await whileUnlistable(join(path, ".."), () => tick(config, start + 60 * MINUTE));
+	assert.ok(report.discoveryDiagnostics.length > 0);
+	assert.equal(offers(config), 2);
+	assert.equal(plan()!.gone, undefined);
+});
+
+test("a due stall alert waits until its session has been quiet long enough", async (t) => {
+	const { config, codexRoot } = fixture();
+	cleanupFixture(t, config);
+	t.mock.method(console, "error", () => {});
+	const path = writeCodexSession(codexRoot, codexStallTranscript());
+	const start = Date.now();
+	fs.utimesSync(path, start / 1000 - 660, start / 1000 - 660);
+	outcomeAdapter(config, "failed");
+	assert.deepEqual(await offersAt(config, start, [0]), [1]);
+	assert.deepEqual(await offersAt({ ...config, stallQuietSeconds: 7200 }, start, [60]), [1]);
+	assert.deepEqual(await offersAt(config, start, [61]), [2]);
 });
 
 test("a failed reading outside the scan keeps the offer, a deleted or changed session ends it", async (t) => {
@@ -1005,6 +1045,13 @@ test("a worse finding that was told already ends the old alert, and one without 
 	const full = await undeliveredAlert(t);
 	full.write(full.path, grindUntil(5000, full.start + MINUTE), 1);
 	const crowded = loadState(full.config.statePath);
+	// Six alerts without room come first. They must not use up the five offers of the round.
+	for (let i = 0; i < 5; i++) {
+		const same = join(full.path, "..", `same${i}.jsonl`);
+		full.write(same, grindUntil(5000, full.start + MINUTE), 1);
+		retainPendingPayload(crowded, same, "grind_loop@warning", retainedEvent(same), full.start);
+		crowded.sessions[same]!.retries!["grind_loop@warning"]!.attempts = 1;
+	}
 	for (let i = 0; retainedPayloadStats(crowded).retainedPayloadBytes < MAX_RETAINED_PAYLOAD_BYTES - 1000; i++) {
 		const other = `/elsewhere/${i}.jsonl`;
 		const room = MAX_RETAINED_PAYLOAD_BYTES - retainedPayloadStats(crowded).retainedPayloadBytes;
@@ -1017,7 +1064,7 @@ test("a worse finding that was told already ends the old alert, and one without 
 	saveState(full.config.statePath, crowded);
 	outcomeAdapter(full.config, "failed", {}, "lookup_failed");
 	const report = await tick(full.config, full.start + 60 * MINUTE);
-	assert.deepEqual([report.postFailures, offers(full.config)], [2, 2], "the other alert still had its turn");
+	assert.deepEqual([report.postFailures, offers(full.config)], [7, 2], "the other alert still had its turn");
 	assert.equal(full.plan()!.gone, undefined);
 });
 
@@ -1115,6 +1162,29 @@ test("a budget alert ends once the transcript can be read again", async (t) => {
 	await tick({ ...config, maxSessionBytes: 1e6 }, start + MINUTE);
 	assert.equal(loadState(config.statePath).sessions[path]!.retries!["transcript_budget_exceeded@critical"]!.gone, true);
 	assert.deepEqual(await offersAt({ ...config, maxSessionBytes: 1e6 }, start, [60]), [1]);
+});
+
+test("a budget alert ends when the end of the transcript can be read, not when sidechains are hidden, and starts again", async (t) => {
+	const key = "transcript_budget_exceeded@critical";
+	for (const hidden of [false, true]) {
+		const { config, claudeRoot } = fixture({ maxSessionBytes: 32 });
+		cleanupFixture(t, config);
+		t.mock.method(console, "error", () => {});
+		const path = writeCcSession(claudeRoot, JSON.stringify({ body: "x".repeat(128) }));
+		const gone = () => loadState(config.statePath).sessions[path]!.retries![key]!.gone;
+		const start = Date.now();
+		outcomeAdapter(config, "failed");
+		await tick(config, start);
+		appendFileSync(path, "\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n");
+		const read = () => tick(config, start + MINUTE);
+		const report = hidden ? await whileUnlistable(join(path.slice(0, -6), "subagents"), read) : await read();
+		assert.equal(report.windowedSessions, 1);
+		assert.equal(gone(), hidden ? undefined : true);
+		if (hidden) continue;
+		appendFileSync(path, JSON.stringify({ body: "x".repeat(128) }));
+		await tick(config, start + 2 * MINUTE);
+		assert.equal(gone(), undefined, "it cannot be read again");
+	}
 });
 
 for (const oversize of [false, true]) {
