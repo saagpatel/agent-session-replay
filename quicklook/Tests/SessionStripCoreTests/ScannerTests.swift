@@ -97,6 +97,37 @@ final class ScannerTests: XCTestCase {
         }
     }
 
+    func testALineOverTheLimitIsSkippedAndCountedWhereverItIsCut() throws {
+        let long = Synth.assistantCalls(["long"], at: 1, text: String(repeating: "x", count: 500))
+        let text = Data([Synth.assistantCalls(["a"], at: 0), long, Synth.assistantCalls(["b"], at: 2)].joined(separator: "\n").utf8)
+        for chunk in [1, 100, long.utf8.count, text.count] {
+            let scanner = SessionScanner(maxLine: long.utf8.count - 1)
+            for start in stride(from: 0, to: text.count, by: chunk) {
+                text[start..<min(start + chunk, text.count)].withUnsafeBytes { scanner.consume($0) }
+            }
+            let s = scanner.finish()
+            XCTAssertEqual([s.callCount, s.skippedOversizedLines, s.missedLineCount, s.lineCount], [2, 1, 1, 3], "chunk \(chunk)")
+        }
+    }
+
+    func testCutsNeverSplitACharacter() throws {
+        for shift in 0..<4 {
+            let words = String(repeating: "a", count: shift) + String(repeating: "\u{65E5}\u{1F600}", count: 600)
+            let raw = Synth.assistantCalls([], at: 1).replacingOccurrences(of: "\"content\":[]", with: "\"content\":[{\"type\":\"text\",\"text\":\"\(words)\"}]")
+            let s = try SessionStrip.scan(fileAt: try Synth.write([raw, words]))
+            let message = try XCTUnwrap(s.lastMessage)
+            XCTAssertTrue(message.hasSuffix("\u{2026}") && words.hasPrefix(message.dropLast()), "shift \(shift)")
+            XCTAssertTrue(s.headLines.count == 2 && !s.headLines.joined().contains("\u{FFFD}"), "shift \(shift)")
+        }
+    }
+
+    func testAnAPIErrorIsMarkedAsOne() throws {
+        let error = Synth.assistantCalls([], at: 2, text: "API Error: 529").replacingOccurrences(of: "\"sessionId\"", with: "\"isApiErrorMessage\":true,\"sessionId\"")
+        let first = Synth.assistantCalls([], at: 1, text: "Hello")
+        XCTAssertTrue(try SessionStrip.scan(fileAt: Synth.write([first, error])).lastMessageIsAPIError)
+        XCTAssertFalse(try SessionStrip.scan(fileAt: Synth.write([error, first])).lastMessageIsAPIError)
+    }
+
     func testTruncatedLastLineIsNotAnError() throws {
         let url = try Synth.write([Synth.assistantCalls(["t1"], at: 1), String(Synth.assistantCalls(["t2"], at: 2).prefix(60))])
         let s = try SessionStrip.scan(fileAt: url)

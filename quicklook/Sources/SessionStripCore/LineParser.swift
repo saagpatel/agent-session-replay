@@ -21,6 +21,7 @@ struct LineParser {
     var hasPayload = false
     var hasSessionID = false
     var isSidechain = false
+    var isAPIError = false
     var callIDs: [Range<Int>] = []
     var results: [Result] = []
     var lastText: Range<Int>?
@@ -126,6 +127,7 @@ struct LineParser {
                 guard literal("true") else { return false }
                 if equals(key, "is_error") { f.isError = true }
                 else if depth == 0 && equals(key, "isSidechain") { isSidechain = true }
+                else if depth == 0 && equals(key, "isApiErrorMessage") { isAPIError = true }
             case 0x66:
                 guard literal("false") else { return false }
             case 0x6E:
