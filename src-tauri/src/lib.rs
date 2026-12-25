@@ -10,3 +10,7 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running Agent Session Replay");
 }
+
+pub fn planted() -> u8 {
+    "text"
+}
