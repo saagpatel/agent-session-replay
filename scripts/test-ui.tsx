@@ -57,7 +57,7 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	assert.doesNotMatch(html, /file-1|<b>/, "kept edits are counted, not listed, and names are only text");
 	assert.match(html, /src\/&lt;b&gt;\\u202e\.ts/);
 	assert.match(html, /Edit 3 took its lines out again\./);
-	assert.match(html, /more than 21% of the edit&#x27;s own lines\./);
+	assert.match(html, /At most 21% of what the edit changed came to the default branch\./);
 	assert.match(html, /<code>\/work\/app\/src\/file-5\.ts<\/code>/, "a path left out comes from the session");
 	assert.match(html, /says nothing about other branches/);
 	assert.match(html, /<span class="landed__number">Edit 6<\/span>/, "an edit without a step here has no button");

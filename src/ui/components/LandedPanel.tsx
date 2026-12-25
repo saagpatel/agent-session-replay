@@ -24,7 +24,7 @@ const WHY: Record<Exclude<Reason, "taken-out-later" | "landed-in-part">, string>
 
 function why({ reason, replacedBy, share }: Edit): string {
 	if (reason === "taken-out-later") return `Edit ${replacedBy} took its lines out again.`;
-	if (reason === "landed-in-part") return `No version of the file has more than ${Math.ceil(share * 100)}% of the edit's own lines.`;
+	if (reason === "landed-in-part") return `At most ${Math.ceil(share * 100)}% of what the edit changed came to the default branch.`;
 	return WHY[reason];
 }
 
