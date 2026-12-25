@@ -145,6 +145,12 @@ test("a state file that leads to the heartbeat keeps its place, there or not", (
 			direct: () => symlinkSync(path, state),
 			relative: () => symlinkSync("state.json.heartbeat", state),
 			"two steps": () => { symlinkSync(path, middle); symlinkSync("middle", state); },
+			"other spelling": () => symlinkSync("STATE.json.heartbeat", state),
+			"through a linked folder": () => {
+				mkdirSync(join(root, "deep"));
+				symlinkSync(join(root, "deep"), middle);
+				symlinkSync("middle/../state.json.heartbeat", state);
+			},
 			loop: () => { symlinkSync(state, middle); symlinkSync(middle, state); },
 		};
 		for (const [name, make] of Object.entries(routes)) {
@@ -153,7 +159,8 @@ test("a state file that leads to the heartbeat keeps its place, there or not", (
 				if (target !== undefined) writeFileSync(path, target);
 				assert.equal(beatOnce(state).length, 1, name);
 				assert.equal(existsSync(path) ? readFileSync(path, "utf8") : undefined, target, name);
-				for (const file of [state, middle, path]) rmSync(file, { force: true });
+				for (const file of [state, middle, path, join(root, "deep")]) rmSync(file, { force: true, recursive: true });
+				assert.deepEqual(readdirSync(root), [], `${name}: nothing stays behind`);
 			}
 		}
 		writeFileSync(path, "");
@@ -173,13 +180,28 @@ test("a file put at the path between two rounds is never touched", () => {
 		const warnings: string[] = [];
 		const beat = heartbeatWriter(state, (line) => warnings.push(line), () => BOOT, 7);
 		beat(new Date(1000));
-		writeFileSync(join(root, "foreign"), "not ours");
-		renameSync(join(root, "foreign"), path);
-		beat(new Date(2000));
-		beat(new Date(3000));
-		assert.equal(readFileSync(path, "utf8"), "not ours");
-		assert.equal(warnings.length, 1);
-		rmSync(path);
+		const foreign = "not ours\n".repeat(200);
+		const other = join(root, "other");
+		const ways: Record<string, () => void> = {
+			"moved there": () => { writeFileSync(other, foreign); renameSync(other, path); },
+			"written into the same file": () => writeFileSync(path, foreign),
+		};
+		for (const [way, put] of Object.entries(ways)) {
+			put();
+			beat(new Date(2000));
+			beat(new Date(3000));
+			assert.equal(readFileSync(path, "utf8"), foreign, way);
+			assert.equal(warnings.splice(0).length, 1, way);
+			rmSync(path);
+			beat(new Date(3500));
+			assert.equal(JSON.parse(readFileSync(path, "utf8")).pid, 7);
+		}
+		// A second name given to the file is not written through either.
+		linkSync(path, other);
+		const copy = readFileSync(other, "utf8");
+		beat(new Date(3800));
+		assert.equal(readFileSync(other, "utf8"), copy);
+		rmSync(other);
 		beat(new Date(4000));
 		assert.equal(JSON.parse(readFileSync(path, "utf8")).observed_at, new Date(4000).toISOString());
 		assert.deepEqual(readdirSync(root), ["state.json.heartbeat"]);

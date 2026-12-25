@@ -10,7 +10,7 @@ import {
 	closeSync, constants, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync,
 	realpathSync, statSync, writeSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 export type Heartbeat = {
 	observed_at: string;
@@ -66,14 +66,18 @@ function ifThere<T>(read: () => T): T | undefined {
 
 /** Whether the state file is a link that ends at the heartbeat, also when nothing is there yet. */
 function leadsTo(statePath: string, path: string): boolean {
-	const place = (name: string) => join(realpathSync(dirname(name)), basename(name));
+	// Two spellings of one name count as the same, as on a Mac's disk. Elsewhere that errs on the safe side.
+	const place = (name: string) =>
+		join(realpathSync.native(dirname(name)), basename(name)).normalize("NFC").toLowerCase();
 	let next = resolve(statePath);
 	for (let step = 0; step < 40; step += 1) {
 		const found = ifThere(() => place(next));
 		if (found === undefined) return false;
 		if (found === place(path)) return true;
-		if (!ifThere(() => lstatSync(found))?.isSymbolicLink()) return false;
-		next = resolve(dirname(found), readlinkSync(found));
+		if (!ifThere(() => lstatSync(next))?.isSymbolicLink()) return false;
+		// Not joined with resolve(): it would drop "link/.." before the link is followed.
+		const target = readlinkSync(next);
+		next = isAbsolute(target) ? target : `${dirname(next)}/${target}`;
 	}
 	return true; // a loop of links leads nowhere good
 }
@@ -89,20 +93,23 @@ function openOwn(path: string): number {
 	const safe = constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 	const file = ifThere(() => openSync(path, safe))
 		?? openSync(path, safe | constants.O_CREAT | constants.O_EXCL, 0o600);
-	const found = fstatSync(file);
-	const ours = found.isFile() && found.nlink === 1
-		&& (found.size === 0 || (found.size < 1024 && isHeartbeat(readFileSync(file, "utf8"))));
-	if (ours) return file;
-	closeSync(file);
-	throw new Error(`${path} holds something else and was left alone`);
+	try {
+		const found = fstatSync(file);
+		if (found.isFile() && found.nlink === 1
+			&& (found.size === 0 || (found.size < 1024 && isHeartbeat(readFileSync(file, "utf8"))))) return file;
+		throw new Error(`${path} holds something else and was left alone`);
+	} catch (error) {
+		closeSync(file);
+		throw error;
+	}
 }
 
 /**
- * Writes one beat per finished round, through one handle on the watchdog's own
- * file. Nothing is renamed, replaced or removed, so whatever another process
- * puts at this path is safe: the next round sees that the handle and the path
- * no longer agree and starts over. A failure is reported once, then retried
- * quietly every round: the watchdog keeps watching, and the old beat ages.
+ * Writes one beat per finished round into the watchdog's own file. The file is
+ * opened, checked and closed again each round, so what another process has put
+ * at this path since the last round is seen and left alone. Nothing is renamed,
+ * replaced or removed. A failure is reported once, then retried quietly every
+ * round: the watchdog keeps watching, and the old beat ages.
  */
 export function heartbeatWriter(
 	statePath: string,
@@ -112,23 +119,22 @@ export function heartbeatWriter(
 ): (now: Date) => void {
 	const path = heartbeatPath(statePath);
 	let boot: string | undefined;
-	let file: number | undefined;
 	let warned = false;
 	return (now) => {
 		try {
 			boot ??= bootId();
 			mkdirSync(dirname(path), { recursive: true });
 			if (leadsTo(statePath, path)) throw new Error(`${statePath} is a link to the heartbeat`);
-			if (file !== undefined && !same(fstatSync(file), ifThere(() => lstatSync(path)))) {
+			const file = openOwn(path);
+			try {
+				const own = fstatSync(file);
+				if (same(own, ifThere(() => statSync(statePath)))) throw new Error(`${statePath} is the heartbeat`);
+				const beat: Heartbeat = { observed_at: now.toISOString(), pid, boot_id: boot };
+				writeSync(file, `${JSON.stringify(beat).padEnd(SIZE - 1)}\n`, 0);
+				if (own.size > SIZE) ftruncateSync(file, SIZE);
+			} finally {
 				closeSync(file);
-				file = undefined;
 			}
-			file ??= openOwn(path);
-			const own = fstatSync(file);
-			if (same(own, ifThere(() => statSync(statePath)))) throw new Error(`${statePath} is the heartbeat`);
-			const beat: Heartbeat = { observed_at: now.toISOString(), pid, boot_id: boot };
-			writeSync(file, `${JSON.stringify(beat).padEnd(SIZE - 1)}\n`, 0);
-			if (own.size > SIZE) ftruncateSync(file, SIZE);
 			warned = false;
 		} catch (error) {
 			if (!warned) warn(`watchdog: cannot write heartbeat: ${String(error)}`);
