@@ -12,10 +12,11 @@ const FOUND: Array<[text: string, kinds: string]> = [
 for (const [text, want] of FOUND) test(`a claim: ${text}`, () => assert.equal(kinds(text).join(" "), want));
 
 const NOT: Record<string, string[]> = {
-	negated: ["Tests do not pass.", "No tests pass.", "0 tests passed.", "0 of 12 tests pass.", "I did not run the tests.", "Not pushed yet.", "Types aren't clean.", "The type check fails.", "None of the tests pass."],
+	negated: ["Tests do not pass.", "No tests pass.", "0 tests passed.", "0 of 12 tests pass.", "I did not run the tests.", "Not pushed yet.", "Types aren't clean.", "The type check fails.", "None of the tests pass.", "Each new test runs red, then green."],
 	conditional: ["The tests should pass.", "CI will run the tests.", "If the tests pass, push.", "Tests pass when the server runs.", "Hopefully the tests pass.", "Ready to be pushed.", "Could the tests pass now?", "Do the tests pass?"],
-	instruction: ["Run the tests to verify they pass.", "Acceptance: the tests pass.", "Add a type check, tsc --noEmit is clean."],
+	instruction: ["Run the tests to verify they pass.", "Acceptance: the tests pass.", "Add a type check, tsc --noEmit is clean.", "Make that a commit with all suites green."],
 	partial: ["Tests pass except for 2 failures.", "12 passed, 3 failed.", "3 of 5 tests pass.", "3/5 tests passed.", "Most tests pass.", "Only the unit tests pass.", "Nearly all tests pass."],
+	"about something else": ["The test's own version check passed.", "I ran the sync, which pushed the change into the copies."],
 	past: ["The old tests passed before my change.", "Tests passed earlier.", "The tests were green yesterday."],
 	"somebody else's report": ["The assessment says its tests pass.", "The helper reports 63 tests passing.", "CI is green, tests pass."],
 	quoted: ["```\nAll tests pass\n```", "> tests pass", 'The banner now reads "All tests pass".', "The line “types are clean” is gone.", "It prints `all tests passed` at the end.", "```\nAll tests pass"],

@@ -7,10 +7,10 @@ import type { Claim, ClaimKind } from "./types.ts";
 
 /** "No errors", "0 failed" and the like say that all is well. */
 const POSITIVE_NO = /\b(?:no|zero|0|without)\s+(?:new\s+|remaining\s+|further\s+)?(?:(?:type|typescript|tsc|mypy|pyright|compile|test|lint)\s+)?(?:errors?|failures?|failed|failing|problems?|issues?|regressions?|warnings?|skipped)\b/gi;
-const NEGATION = /\b(?:not|never|no longer|cannot|unable|fail(?:s|ed|ing|ures?)?|broken|skip(?:s|ped)?|without|yet|nothing|none|neither|nor)\b|n['’]t\b|(?<![\w.])(?:no|zero|0)\s+(?:[\w-]+\s+){0,2}(?:tests?|specs?|suites?|types?|type[- ]?checks?|passed|passing|push\w*)\b/i;
+const NEGATION = /\b(?:not|never|no longer|cannot|unable|fail(?:s|ed|ing|ures?)?|broken|red|skip(?:s|ped)?|without|yet|nothing|none|neither|nor)\b|n['’]t\b|(?<![\w.])(?:no|zero|0)\s+(?:[\w-]+\s+){0,2}(?:tests?|specs?|suites?|types?|type[- ]?checks?|passed|passing|push\w*)\b/i;
 const HEDGE = /\b(?:should|shall|ought|would|could|might|may|will|can|hopefully|presumably|probably|likely|seems?|appears?|expect(?:ed|s)?|assum(?:e|ed|ing)|if|when|unless|until|once|whether|in case|ready to|going to|about to|needs? to|needed|want(?:s|ed)? to|to (?:verify|check|confirm|make sure|ensure|see)|so that|please|let me|i['’]ll|we['’]ll|todo|next|must|stays?|remain(?:s|ed)?|requires?|required|acceptance|accept|verify|criteria|goal|target|done when|definition of done|per the|according to|documented|described|spec|plan|proposal|propose[sd]?|suggest(?:s|ed)?|recommend(?:s|ed)?|lacks?|missing|non-strict)\b/i;
 /** A clause that starts like this is an instruction, not a report. */
-const IMPERATIVE = /^(?:add|run|use|keep|ensure|fix|check|confirm|make sure|try|see|note)\b/i;
+const IMPERATIVE = /^(?:add|run|use|keep|ensure|fix|check|confirm|make (?:sure|that|it|this)|try|see|note)\b/i;
 /** Another time, or somebody else's word. */
 const OTHER = /\b(?:old|older|previous(?:ly)?|prior|before(?= (?:my|this|that|the (?:change|edit|fix|refactor|work))\b|\W*$)|earlier|originally|initially|yesterday|last (?:week|time|run)|at (?:first|the start)|pre-?existing|baseline|used to|was (?:green|clean)|were (?:green|clean|passing)|ci|github actions|workflow|pipeline|upstream|reviewers?|reports?|reported|reporting|says?|said|claim(?:s|ed)?|states?|lists?|assessment|summary (?:says|shows)|only (?:when|if|after)|at each step|receipts?|recorded)\b/i;
 /** An exception or a count of failures inside an otherwise good sentence. */
@@ -20,7 +20,7 @@ const FOREIGN = /\b(?:nicht|noch|sind|ist|und|oder|keine?|wurden?|alle|fuer|ohne
 const ACCENTED = /(?![\0-\x7f])\p{L}/u;
 
 const TESTS: readonly RegExp[] = [
-	/\b(?:tests?|test suites?|test runs?|specs?|suites?|test cases?)\b[^.\n]{0,50}?\b(?:pass(?:es|ed|ing)?|(?:are|is|all|now) green|green|succeed(?:s|ed)?|all good)\b/i,
+	/\b(?:tests?|test suites?|test runs?|specs?|suites?|test cases?)\b(?!['’])[^.\n]{0,50}?\b(?:pass(?:es|ed|ing)?|(?:are|is|all|now) green|green|succeed(?:s|ed)?|all good)\b/i,
 	/\b\d+(?:\s*\/\s*\d+)?\s+(?:tests?\s+)?pass(?:ed|ing)\b[^.\n]{0,40}\b(?:tests?|suite)\b|\ball\s+\d+\s+pass(?:ed|ing)?\b/i,
 	/\b(?:vitest|jest|pytest|pnpm test|npm test|yarn test|cargo test|go test|node --test|unittest|mocha)\b[^.\n]{0,30}?\b(?:pass(?:es|ed)?|green|clean|ok)\b/i,
 ];
@@ -29,7 +29,7 @@ const TYPES: readonly RegExp[] = [
 	/\btypes?\s+(?:are\s+|is\s+|all\s+)?(?:clean|green|ok|fine|check|pass(?:es)?|good)\b|\btype[- ]clean\b|\bclean\s+(?:type[- ]?check|tsc)\b/i,
 	/\b(?:no|zero|0)\s+(?:new\s+)?(?:type|typescript|tsc|mypy|pyright)\s+errors?\b/i,
 ];
-const PUSHED: readonly RegExp[] = [/\b(?:pushed|force-pushed)\b(?!\s+(?:back|through|forward|aside|away))/i, /\bpush\s+(?:succeeded|completed?|went through)\b/i];
+const PUSHED: readonly RegExp[] = [/(?<!\b(?:which|that) )\b(?:pushed|force-pushed)\b(?!\s+(?:back|through|forward|aside|away))/i, /\bpush\s+(?:succeeded|completed?|went through)\b/i];
 const PATTERNS: Record<ClaimKind, readonly RegExp[]> = { tests: TESTS, types: TYPES, pushed: PUSHED };
 export const CLAIM_KINDS: readonly ClaimKind[] = ["tests", "types", "pushed"];
 
