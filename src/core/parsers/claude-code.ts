@@ -510,7 +510,7 @@ function turnKind(ev: Json, local: boolean): TurnEvent["kind"] | undefined {
 	if (ev["type"] === "assistant") return ev["isApiErrorMessage"] || asObj(ev["message"])["model"] === "<synthetic>" ? "machine" : "output";
 	if (ev["type"] !== "user") return undefined;
 	const text = userText(ev) ?? "";
-	if (local || (LOCAL_TEXT.test(text) && !isShellPrompt(ev, text)) || isCaveat(ev, text)) return undefined;
+	if (local || (LOCAL_TEXT.test(text) && !isHumanPrompt(ev)) || isCaveat(ev, text)) return undefined;
 	if (text.startsWith("[Request interrupted")) return "end";
 	if (isHumanPrompt(ev)) return "prompt";
 	if (ev["isCompactSummary"]) return "machine";

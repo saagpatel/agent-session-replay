@@ -129,6 +129,7 @@ const SESSIONS: Session[] = [
 	["a shell line behind a reminder starts no work", [say(0), reply(10, END), say(1000, `${REMINDER}<bash-input>ls</bash-input>`, human), reply(3600, END)], { working: 10_000, unexplained: 3_590_000 }],
 	["a shell line with its output, sent by a person, ends the wait and starts work", [say(0), reply(10, END), say(610, SHELL, human), reply(640, END)], { working: 40_000, waiting_you: 600_000 }],
 	["so does one that failed, behind a reminder", [say(0), reply(10, END), say(610, `${REMINDER}<bash-input>ls\nx</bash-input>\n<bash-stderr>no</bash-stderr>`, human), reply(640, END)], { working: 40_000, waiting_you: 600_000 }],
+	["the same line as a meta line stays a local command", [say(0), reply(10, END), say(610, SHELL, { ...human, isMeta: true }), say(700), reply(705, END)], { working: 15_000, waiting_you: 690_000 }],
 	["the same line without a sender stays a local command", [say(0), reply(10, END), say(610, SHELL), reply(640, END)], { working: 10_000, unexplained: 630_000 }],
 	["a meta line behind a reminder is context", [say(0), reply(10, END), say(30, `${REMINDER}go`, { ...human, isMeta: true }), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
 	["a local command behind a reminder does not end the wait", [say(0), reply(10, END), say(30, `${REMINDER}<command-name>/model</command-name>`, human), say(30, "<local-command-stdout>ok</local-command-stdout>"), say(70), reply(75, END)], { working: 15_000, waiting_you: 60_000 }],
