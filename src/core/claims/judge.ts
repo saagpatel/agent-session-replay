@@ -94,8 +94,8 @@ function judgePush(claim: Claim, acts: readonly Act[], began: string | null): Ve
 	const committed = (e: Act) => commits.filter((c) => isAfter(c, e) && holds(c, e.edit!.path));
 	// "Everything" also covers an edit that no commit surely took up: `git add` must name it, a folder above it, or all.
 	const taken = (e: Act) => committed(e).some((c) => acts.some((a) => a.adds?.some((p) => isUnder(e.edit!.path, p === "/" ? a.folder : p)) && isAfter(a, e) && isBefore(a, c)));
-	// An edit in another repository needs a push there. For "the fix", an edit that was never committed is left over as well.
-	const left = edits.filter((e) => (claim.whole ? !taken(e) : e.edit!.path !== "?" && (!good.some((p) => holds(p, e.edit!.path)) || (!claim.bare && !committed(e).length))));
+	// An edit in another repository needs a push there. For "the fix" and "committed", an edit with no commit after it is left over as well.
+	const left = edits.filter((e) => (claim.whole ? !taken(e) : e.edit!.path !== "?" && (!good.some((p) => holds(p, e.edit!.path)) || ((!claim.bare || /\bcommitted\b/i.test(claim.sentence)) && !committed(e).length))));
 	const fits = (p: Act) => p.push!.result === "ok" && p.push!.refs.some((r) => (claim.branch ? r.to === claim.branch : !r.tag || /\btag/i.test(claim.sentence) || claim.sentence.includes(r.to)));
 	const match = claim.branch ? pushes.filter(fits).at(-1) : fits(last) ? last : undefined;
 	// Every branch that the item names must be one that this push updated.
