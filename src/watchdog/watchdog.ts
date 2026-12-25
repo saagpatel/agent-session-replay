@@ -302,7 +302,15 @@ async function tickWithProgress(
 	const observedKeys = new Map<string, Map<string, Finding> | undefined>();
 	/** Sessions read from their first line to their last, with every sidechain. */
 	const readWhole = new Set<string>();
-	const observe = (session: SessionFile, findings: Finding[], windowed: boolean): void => {
+	/** The time of a finding's last step, for critical ones only. */
+	const lastStepMs = new Map<Finding, number>();
+	const observe = (session: SessionFile, trace: Trace, findings: Finding[], windowed: boolean): void => {
+		for (const finding of findings) {
+			if (finding.severity !== "critical") continue;
+			const own = new Set(finding.step_ids);
+			lastStepMs.set(finding, trace.steps.reduce((last, step) =>
+				own.has(step.step_id) ? Math.max(last, Date.parse(step.ended_at ?? step.started_at) || 0) : last, 0));
+		}
 		observedKeys.set(session.path, new Map(findings.map(finding => [findingKey(finding), finding])));
 		if (!windowed && !session.incomplete && !session.olderSidechains) readWhole.add(session.path);
 	};
@@ -354,7 +362,7 @@ async function tickWithProgress(
 		if (!observedKeys.has(session.path)) {
 			try {
 				const { trace, windowed } = parseSession(session, config.maxSessionBytes);
-				observe(session, detect(trace), windowed);
+				observe(session, trace, detect(trace), windowed);
 			} catch {
 				// A coverage/budget failure cannot prove an older finding disappeared.
 				observedKeys.set(session.path, undefined);
@@ -452,14 +460,17 @@ async function tickWithProgress(
 				if (reread) observedKeys.delete(path);
 				reread = false;
 				const findings = session && keysFor(session);
-				const worse = [...findings?.values() ?? []].find(({ id, severity }) => severity === "critical" && key !== `${id}@critical` && key.startsWith(`${id}@`));
+				const raised = [...findings?.values() ?? []].find(({ id, severity }) => severity === "critical" && key !== `${id}@critical` && key.startsWith(`${id}@`));
+				// An older loop, such as a helper's, may stand there at a higher severity. Only one that went on after the first offer is this alert's.
+				const worse = raised && (lastStepMs.get(raised) ?? 0) > (retry.sinceMs ?? Infinity) ? raised : undefined;
 				const offerKey = worse ? findingKey(worse) : key;
 				if (worse && (hasAlerted(state, path, offerKey) || entry.retries?.[offerKey])) {
+					resumeRetry(state, path, offerKey);
 					cancelPlan(path, key, "it got worse and has an alert of its own");
 					continue;
 				}
 				const finding = findings?.get(offerKey);
-				if (session && !worse && isGone(session, key)) {
+				if (session && !raised && isGone(session, key)) {
 					cancelPlan(path, key, "the session no longer shows it");
 					continue;
 				}
@@ -471,7 +482,7 @@ async function tickWithProgress(
 				if (worse && pendingPayloadFor(state, path, offerKey) !== undefined) cancelPlan(path, key, "it got worse and has an alert of its own");
 				else if (worse) {
 					report.postFailures += 1;
-					return;
+					continue;
 				}
 				if (!applyOutcome(path, offerKey, result)) {
 					report.postFailures += 1;
@@ -567,7 +578,7 @@ async function tickWithProgress(
 		}
 
 		const findings = detect(trace);
-		observe(session, findings, windowed);
+		observe(session, trace, findings, windowed);
 		for (const [key, retry] of Object.entries(config.dryRun ? {} : state.sessions[session.path]?.retries ?? {})) {
 			if (!retry.gone && isGone(session, key)) cancelPlan(session.path, key, "the session no longer shows it");
 			if (observedKeys.get(session.path)?.has(key) && resumeRetry(state, session.path, key)) dirty = true;

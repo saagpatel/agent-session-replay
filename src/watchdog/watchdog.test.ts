@@ -807,6 +807,12 @@ test("an alert first offered by an older version gets no retries", async (t) => 
 	}
 });
 
+/** A loop whose last call was at `endMs`. */
+function grindUntil(calls: number, endMs: number): string {
+	let left = calls;
+	return ccGrindTranscript(calls).replace(/"timestamp":"[^"]*"/g, () => `"timestamp":"${new Date(endMs - --left * 1000).toISOString()}"`);
+}
+
 /** One alert whose first offer was answered with `answer`, for a session that ends 30 minutes after `start`. */
 async function undeliveredAlert(t: TestContext, answer = "failed", over: Partial<WatchdogConfig> = {}) {
 	const { config, claudeRoot } = fixture(over);
@@ -973,7 +979,7 @@ test("an answer that the adapter only repeats uses up no offer, for a day", asyn
 
 test("a finding that got worse outside the scan gets its critical alert", async (t) => {
 	const { config, path, start, write, plan, said } = await undeliveredAlert(t);
-	write(path, ccGrindTranscript(5000), 1);
+	write(path, grindUntil(5000, start + MINUTE), 1);
 	const severities = () => attemptedPayloads(config).map(text => (JSON.parse(text) as NotificationEvent).context.severity);
 	await tick(config, start + 60 * MINUTE);
 	assert.deepEqual(severities(), ["warning", "critical"]);
@@ -989,7 +995,7 @@ test("a finding that got worse outside the scan gets its critical alert", async 
 
 test("a worse finding that was told already ends the old alert, and one without room leaves it due", async (t) => {
 	const told = await undeliveredAlert(t);
-	told.write(told.path, ccGrindTranscript(5000), 1);
+	told.write(told.path, grindUntil(5000, told.start + MINUTE), 1);
 	const state = loadState(told.config.statePath);
 	state.sessions[told.path]!.findings.push("grind_loop@critical");
 	saveState(told.config.statePath, state);
@@ -997,7 +1003,7 @@ test("a worse finding that was told already ends the old alert, and one without 
 	assert.equal(told.plan()!.gone, true);
 
 	const full = await undeliveredAlert(t);
-	full.write(full.path, ccGrindTranscript(5000), 1);
+	full.write(full.path, grindUntil(5000, full.start + MINUTE), 1);
 	const crowded = loadState(full.config.statePath);
 	for (let i = 0; retainedPayloadStats(crowded).retainedPayloadBytes < MAX_RETAINED_PAYLOAD_BYTES - 1000; i++) {
 		const other = `/elsewhere/${i}.jsonl`;
@@ -1006,10 +1012,44 @@ test("a worse finding that was told already ends the old alert, and one without 
 		crowded.sessions[other]!.retries!["grind_loop@warning"]!.gone = true;
 	}
 	saveState(full.config.statePath, crowded);
+	// Listed after the one without room, and due as well. Its session cannot be checked, so it is offered.
+	crowded.sessions["/elsewhere/0.jsonl"]!.retries!["grind_loop@warning"] = { attempts: 1, nextMs: 0, unknown: false };
+	saveState(full.config.statePath, crowded);
 	outcomeAdapter(full.config, "failed", {}, "lookup_failed");
 	const report = await tick(full.config, full.start + 60 * MINUTE);
-	assert.deepEqual([report.postFailures, offers(full.config)], [1, 1]);
+	assert.deepEqual([report.postFailures, offers(full.config)], [2, 2], "the other alert still had its turn");
 	assert.equal(full.plan()!.gone, undefined);
+});
+
+test("an older critical loop does not take the place of a due alert, told or not", async (t) => {
+	for (const toldBefore of [false, true]) {
+		const { config, path, start, write, plan } = await undeliveredAlert(t);
+		const helpers = join(path.slice(0, -6), "subagents");
+		mkdirSync(helpers, { recursive: true });
+		// The loop ended before the alert was first offered. Its file was touched later.
+		write(join(helpers, "agent-a.jsonl"), grindUntil(5000, start - 60 * MINUTE).replaceAll('"type":"assistant"', '"type":"assistant","isSidechain":true,"agentId":"a"'), 1);
+		if (toldBefore) {
+			const state = loadState(config.statePath);
+			state.sessions[path]!.findings.push("grind_loop@critical");
+			saveState(config.statePath, state);
+		}
+		assert.deepEqual(await offersAt(config, start, [60]), [2]);
+		assert.deepEqual(attemptedPayloads(config).map(text => (JSON.parse(text) as NotificationEvent).context.severity), ["warning", "warning"]);
+		assert.equal(plan()!.gone, undefined);
+	}
+});
+
+test("a critical alert that was set aside starts again when its loop is back", async (t) => {
+	const { config, path, start, write, plan } = await undeliveredAlert(t);
+	const state = loadState(config.statePath);
+	retainPendingPayload(state, path, "grind_loop@critical", retainedEvent(path, "grind_loop@critical"), start);
+	state.sessions[path]!.retries!["grind_loop@critical"]!.gone = true;
+	saveState(config.statePath, state);
+	write(path, grindUntil(5000, start + MINUTE), 1);
+	assert.deepEqual(await offersAt(config, start, [60, 61]), [2, 2]);
+	assert.equal(plan()!.gone, true);
+	assert.equal((JSON.parse(attemptedPayloads(config)[1]!) as NotificationEvent).context.detector, "grind_loop");
+	assert.equal(JSON.parse(attemptedPayloads(config)[1]!).event_id, eventIdFor(path, "grind_loop@critical"));
 });
 
 test("a missing session folder does not end the offers", async (t) => {
