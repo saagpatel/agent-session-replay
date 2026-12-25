@@ -214,13 +214,6 @@ test("malformed retained payload state is rejected like other malformed session 
 	assert.equal(loadState(path).sessions[session]?.pendingPayloads?.[key], payload);
 });
 
-test("payloads whose findings are no longer pending are removed", () => {
-	const state = loadState(join(dir(), "none.json"));
-	const session = "/s/pending.jsonl";
-	const key = "grind_loop@warning";
-	retainPendingPayload(state, session, key, payloadFor(session), 1000);
-});
-
 test("retention caps refuse new payloads without evicting an unknown attempt", () => {
 	const path = join(dir(), "state.json");
 	const state = loadState(path);
