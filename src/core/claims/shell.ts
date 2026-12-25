@@ -1,5 +1,5 @@
 import { CONTROL_RE, joinPath, pipeline, RUNNER_PREFIX, splitWithSeps, tokens } from "../diff/normalize.ts";
-import { BIN, CHECKS, GH_QUIET, GIT_BEFORE, GIT_QUIET, KNOWN_ENV, type Lang, LOOK, LOOK_WITH, LINTS, NO_COMMIT, NO_RUN, PLAIN_AWK, PLAIN_SED, RUNNERS, SILENT, UV_OPTIONS, UV_VALUES } from "./commands.ts";
+import { BIN, CHECKS, GH_OPTIONS, GH_QUIET, GIT_BEFORE, GIT_QUIET, GIT_READS, KNOWN_ENV, type Lang, LOOK, LOOK_WITH, LINTS, NO_COMMIT, NO_RUN, PLAIN_AWK, PLAIN_SED, RUNNERS, SILENT, UV_OPTIONS, UV_VALUES } from "./commands.ts";
 
 /**
  * What one shell command can have done to a claim. "quiet" only looks, moves around or talks to git.
@@ -9,6 +9,8 @@ import { BIN, CHECKS, GH_QUIET, GIT_BEFORE, GIT_QUIET, KNOWN_ENV, type Lang, LOO
 export type Effect = "quiet" | "check" | "other";
 export interface Tool { kind: "tests" | "types"; name: string; lang: Lang; whole: boolean }
 export interface Stage {
+	/** The stage as written. */
+	text: string;
 	words: string[];
 	/** Where it ran; null when the command does not say it plainly. */
 	folder: string | null;
@@ -20,6 +22,8 @@ export interface Stage {
 	git?: string;
 	/** Files it surely writes when it runs. */
 	writes: string[];
+	/** Files or folders that it may change: what `rm`, `mv` and the like name. */
+	touches: string[];
 	/** It prints nothing that can look like a test result. */
 	silent: boolean;
 	lint: boolean;
@@ -32,47 +36,84 @@ type Token = ReturnType<typeof tokens>[number];
 /** Every option is on the list: single letters first, then whole words. A cluster ends where its value starts. */
 function known(words: readonly string[], list: string): boolean {
 	const [letters = "", ...whole] = list.split(" ");
-	const end = words.indexOf("--");
-	return (end < 0 ? words : words.slice(0, end)).every((w) => !/^[-$]/.test(w) || /^-\d*$/.test(w) || whole.includes(w.split("=")[0]!) || (/^-[A-Za-z]/.test(w) && [.../^-([A-Za-z]*)/.exec(w)![1]!].every((c) => letters.includes(c))));
+	return words.every((w) => !/^[-$]/.test(w) || /^-(?:-|\d*)$/.test(w) || whole.includes(w.split("=")[0]!) || (/^-[A-Za-z]/.test(w) && [.../^-([A-Za-z]*)/.exec(w)![1]!].every((c) => letters.includes(c))));
 }
 
-const READY = RUNNERS.map((r) => ({ ...r, start: new RegExp(`^${r.name}(?= |$)`), rest: r.harmless === undefined ? null : new RegExp(`^(?:(?:${r.harmless})(?: |$))*$`) }));
+/** Whether every word fits the list, read once from left to right. */
+function fitting(list: string): (words: readonly string[]) => boolean {
+	const items = list.split(" ").filter(Boolean).map((item) => { const [name = "", value] = item.split("="); return { name: new RegExp(`^(?:${name})$`), value: value === undefined ? null : new RegExp(`^(?:${value || "[^-][^]*"})$`) }; });
+	return (words) => {
+		for (let i = 0; i < words.length; i++) {
+			const word = words[i]!, at = word.startsWith("-") ? word.indexOf("=") : -1;
+			if (items.some((x) => x.value === null && x.name.test(word))) continue;
+			const valued = items.find((x) => x.value !== null && x.name.test(at < 0 ? word : word.slice(0, at)));
+			if (!valued?.value!.test(at < 0 ? words[++i] ?? "-" : word.slice(at + 1))) return false;
+		}
+		return true;
+	};
+}
+const starting = (name: string) => new RegExp(`^(?:${name})(?= |$)`);
+const READY = RUNNERS.map((r) => ({ ...r, start: starting(r.name), fits: r.harmless === undefined ? () => false : fitting(r.harmless) }));
+const READY_CHECKS = CHECKS.map(([name, words]) => ({ start: starting(name), fits: fitting(words) }));
+/** The words after a name that is made of several. */
+const restOf = (words: readonly string[], hit: string) => words.slice(hit.split(" ").length);
 
-function toolOf(words: readonly string[], env: readonly string[]): Tool | "listing" | undefined {
-	const line = words.map((w) => w.replace(/\s/g, "_")).join(" ");
-	if (line.length > 4_000) return undefined;
-	for (const { kind, lang, start, rest: harmless, needs } of READY) {
+function toolOf(words: readonly string[], envKnown: boolean): Tool | "listing" | undefined {
+	const line = words.slice(0, 5).join(" ");
+	for (const { kind, lang, start, fits, needs } of READY) {
 		const hit = start.exec(line)?.[0];
 		if (!hit) continue;
-		const rest = line.slice(hit.length + 1);
-		if (lang === "swift" && needs && !needs.test(rest)) return undefined;
-		if (rest.split(" ").some((w) => NO_RUN.test(w))) return "listing";
-		const whole = harmless !== null && harmless.test(rest) && (!needs || needs.test(rest)) && env.every((e) => KNOWN_ENV.test(e));
-		return { kind, name: hit.replace(" run ", " "), lang, whole };
+		const rest = restOf(words, hit);
+		if (lang === "swift" && needs && !rest.includes(needs)) return undefined;
+		if (rest.some((w) => NO_RUN.test(w))) return "listing";
+		return { kind, name: hit.replace(" run ", " "), lang, whole: envKnown && fits(rest) && (!needs || rest.includes(needs)) };
 	}
 	return undefined;
 }
 
+/** Programs that change just the paths they name. */
 const MOVES = /^(?:cp|ln|mv|rm|rmdir|touch|chmod)$/;
-/** Files outside any project. A run inside such a folder still owns the files next to it. */
-export const isScratch = (path: string): boolean => /^(?:\/private)?\/(?:tmp|var\/folders|dev)\/|\/\.claude\/(?!worktrees\/)|\/scratch(?:pad)?\//.test(path);
+/** Folders for throwaway files, outside any project. Whoever asks must first rule out that the path lies in the project. */
+export function isScratch(path: string): boolean {
+	if (/^\/(?:private\/)?tmp\//.test(path)) return true;
+	if (/^\/(?:private\/)?var\/folders\//.test(path)) return true;
+	if (path.startsWith("/dev/")) return true;
+	return /^\/(?:Users|home)\/[^/]+\/\.claude\//.test(path) && !path.includes("/.claude/worktrees/");
+}
+
+/** Something runs inside the words. Only a text from a heredoc and a few questions to git are known. */
+function runsInside(text: string): boolean {
+	let quote = "";
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i]!;
+		if (quote === "'") { if (c === "'") quote = ""; continue; }
+		if (c === "\\") { i++; continue; }
+		if (c === '"') quote = quote ? "" : c;
+		else if (c === "'" && !quote) quote = c;
+		else if (c === "`" || (text[i + 1] === "(" && (c === "<" || c === ">"))) return true;
+		else if (c === "$" && text[i + 1] === "(" && !/^\$\((?:cat <<|git (?:rev-parse|branch --show-current|log|merge-base)\b[^()`$]*\)|date\b[^()`$]*\)|pwd\))/.test(text.slice(i, i + 300))) return true;
+	}
+	return false;
+}
+
+/** A command that only looks cannot be turned into another one by a variable that is on no list. */
+const looks = (words: readonly string[]): boolean => LOOK.has(words[0] ?? "") || LOOK_WITH[words[0] ?? ""] !== undefined || (words[0] === "git" && GIT_READS.includes(words[1] ?? ""));
 
 function effectOf(words: readonly string[], text: string): Effect {
 	const [head = "", verb = "", third = ""] = words, line = words.join(" ");
-	// Something runs inside the words. Only a text from a heredoc and a few questions to git are known.
-	if (/\$\((?!cat <<|git (?:rev-parse|branch --show-current|log|merge-base)\b[^()]*\)|date\b[^()]*\)|pwd\))|`|<\(/.test(text.replace(/'[^']*'/g, ""))) return "other";
-	if (head === "" || LOOK.has(head) || head === "tee") return "quiet";
-	if (MOVES.test(head)) {
-		const paths = words.slice(1).filter((w) => !w.startsWith("-"));
-		return (/^(?:cp|ln)$/.test(head) ? paths.slice(-1) : paths).every(isScratch) ? "quiet" : "other";
-	}
+	if (runsInside(text)) return "other";
+	if (head === "" || LOOK.has(head) || head === "tee" || MOVES.test(head)) return "quiet";
 	if (head === "git") {
-		const list = GIT_QUIET[`${verb} ${third}`] ?? GIT_QUIET[verb];
+		const list = GIT_QUIET[`${verb} ${third}`] ?? GIT_QUIET[verb], end = words.indexOf("--");
 		if (/^git (?:checkout -b|switch -c) \S+$/.test(line)) return "quiet";
-		return list === undefined || !known(words.slice(2), list) ? "other" : verb === "push" ? "check" : "quiet";
+		return list === undefined || !known(words.slice(2, end < 0 ? undefined : end), list) ? "other" : verb === "push" ? "check" : "quiet";
 	}
-	if (head === "gh") return !GH_QUIET.test(line) ? "other" : /^gh pr create/.test(line) ? "check" : "quiet";
-	if (head === "curl" && / -\w*o \/dev\/null(?= |$)/.test(line)) return effectOf(line.replace(/( -\w*)o \/dev\/null(?= |$)/, "$1").split(" "), "");
+	if (head === "gh") return !GH_QUIET.test(line) || !known(words.slice(1), GH_OPTIONS) ? "other" : /^gh pr create/.test(line) ? "check" : "quiet";
+	if (head === "curl") {
+		// A format may write a file by itself, except for plain %{names}.
+		if (words.some((w) => !/^(?:[^%]|%\{[\w.]+\})*$/.test(w))) return "other";
+		if (/ -\w*o \/dev\/null(?= |$)/.test(line)) return effectOf(line.replace(/( -\w*)o \/dev\/null(?= |$)/, "$1").split(" "), "");
+	}
 	const list = LOOK_WITH[head];
 	if (list !== undefined) {
 		if (!known(words, list)) return "other";
@@ -82,7 +123,8 @@ function effectOf(words: readonly string[], text: string): Effect {
 		if (head === "awk") return scripts.every((s) => PLAIN_AWK.test(s)) ? "quiet" : "other";
 		return head === "uniq" && free.length > 1 ? "other" : "quiet";
 	}
-	return line.length < 4_000 && CHECKS.some((re) => re.test(line)) ? "check" : "other";
+	const start = words.slice(0, 5).join(" ");
+	return READY_CHECKS.some((c) => { const hit = c.start.exec(start)?.[0]; return hit !== undefined && c.fits(restOf(words, hit)); }) ? "check" : "other";
 }
 
 /** `>`, `>>`, `2>`, `&>` and `>&` wherever they stand, with the file they write. Copies of a stream (`2>&1`) write none. */
@@ -130,6 +172,8 @@ export function readCommand(command: string, cwd: string | null): Command {
 	let folder = cwd && resolvePath(cwd, null);
 	let background = false;
 	let control = false;
+	// A variable set or exported in one stage reaches the later ones.
+	let envKnown = true;
 	const stages = texts.map((raw): Stage => {
 		const text = raw.replace(CONTROL_RE, "");
 		control ||= text !== raw || /^\(|\)$/.test(raw.replace(/\$\([^()]*\)/g, ""));
@@ -141,12 +185,19 @@ export function readCommand(command: string, cwd: string | null): Command {
 		const { words, env } = parts[0]!, head = words[0] ?? "";
 		if (head === "cd") folder = words[1] ? resolvePath(words[1], folder) : null;
 		const at = head === "git" && words[1] === "-C" ? resolvePath(words.splice(1, 2)[1] ?? "", folder) : folder;
-		const tool = toolOf(words, env), line = words.join(" ");
-		const effects = parts.map((p, i) => (i === 0 && tool ? "check" : effectOf(p.words, p.part)));
+		if (head === "" || head === "export") envKnown &&= [...env, ...words.slice(1).filter((w) => !w.startsWith("-"))].every((e) => KNOWN_ENV.test(e));
+		const allKnown = envKnown && env.every((e) => KNOWN_ENV.test(e));
+		const tool = toolOf(words, allKnown), line = words.join(" ");
+		const effects = parts.map((p, i): Effect => {
+			if (head !== "" && head !== "export" && !(envKnown && p.env.every((e) => KNOWN_ENV.test(e))) && !looks(p.words)) return "other";
+			return i === 0 && tool && !runsInside(p.part) ? "check" : effectOf(p.words, p.part);
+		});
+		// The last path of a copy, every path of the others. One that the shell must work out may be any file.
+		const touches = parts.flatMap((p) => { const paths = p.words.slice(1).filter((w) => !w.startsWith("-")); return !MOVES.test(p.words[0] ?? "") ? [] : /^(?:cp|ln)$/.test(p.words[0]!) ? paths.slice(-1) : paths; }).map((w) => resolvePath(w, at) ?? "?");
 		const writes = parts.flatMap((p) => [...p.files, ...(p.words[0] === "tee" ? p.words.slice(1).filter((w) => !w.startsWith("-") && !w.startsWith("/dev/")) : [])]).map((w) => resolvePath(w, at) ?? "?");
 		return {
-			words, folder: at, piped: parts.length > 1, writes, lint: LINTS.test(line), noCommit: NO_COMMIT.test(line),
-			silent: SILENT.has(head) || head === "" || (head === "echo" && !/\d/.test(line)) || (head === "git" && /^(?:add|commit|push|branch|checkout|switch|status|rev-parse)$/.test(words[1] ?? "")),
+			text, words, folder: at, piped: parts.length > 1, writes, touches, lint: LINTS.test(line), noCommit: NO_COMMIT.test(line),
+			silent: SILENT.has(head) || head === "" || (/^(?:echo|printf)$/.test(head) && !/\d|\$|pass|fail|\bok\b|succe|clean|error/i.test(line)) || (head === "git" && /^(?:add|commit|push|branch|checkout|switch|status|rev-parse)$/.test(words[1] ?? "")),
 			effect: effects.includes("other") ? "other" : effects.includes("check") ? "check" : "quiet",
 			...(tool && tool !== "listing" ? { tool } : {}),
 			...(head === "git" ? { git: words[1] ?? "" } : /^gh repo create /.test(line) && words.includes("--push") ? { git: "push" } : {}),

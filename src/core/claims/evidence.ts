@@ -38,10 +38,19 @@ export interface Act {
 	push?: { result: "ok" | "rejected" | "unknown"; why: ReasonCode; refs: Array<{ from: string; to: string; tag: boolean }> };
 	/** `branch` is null when git did not print it. */
 	commit?: { branch: string | null };
+	/** What `git add` took up: files, folders, or "/" for everything. */
+	adds?: string[];
+	/** An unknown command that failed or that names tests or types: it may have been a run that failed. */
+	doubt?: { tests: boolean; types: boolean };
 	/** A good result somewhere in the output, whoever printed it. */
 	shows: { tests: boolean; types: boolean };
 }
-export interface Evidence { report: string | null; acts: Act[] }
+export interface Evidence {
+	report: string | null;
+	acts: Act[];
+	/** Where the session began. */
+	folder: string | null;
+}
 
 interface Raw { cwd: string; text: string; answered: boolean; failed: boolean; background: boolean; files: string[]; over: number }
 
@@ -151,18 +160,27 @@ export function pushResult(stage: Stage, exit: Exit, fetches: boolean, output: s
 	return exit === "ok" && branch && /^Everything up-to-date[ \t]*$/m.test(own || output) ? { result: "ok", why: "pushed", refs: [{ from: branch[0]!, to: branch.at(-1)!, tag: false }] } : { result: "unknown", why: "no-proof", refs };
 }
 
-/** Tools that change nothing here. Of other servers' tools, those whose own name says that they only read, list or tell. */
+/** Tools that change nothing here. Of other servers' tools only whole names count: the first word of a name proves nothing. */
 const QUIET_TOOL = /^(?:Read|Grep|Glob|LS|Web\w+|Todo\w+|Task\w+|ToolSearch|AskUserQuestion|\w+PlanMode|\w+Worktree|BashOutput|KillShell|Skill|ListAgents|ReadNotifications|ScheduleWakeup|MarkChapter|StructuredOutput|update_plan|web_search|view_image)$/;
-const READS = /^(?:read|get|list|search|find|fetch|query|view|show|describe|status|brief|recent|session|note|attention|remember|ask|withdraw|update_plan|wrap_up|screenshot|navigate|resize_window|tabs|leave_heir_letter|archive_session|preview_(?:list|logs|stop))(?:_|$)/;
-const isQuiet = (tool: string): boolean => (tool.startsWith("mcp__") ? READS.test(tool.split("__").slice(2).join("__")) : QUIET_TOOL.test(tool));
+const QUIET_SERVER_TOOL = /^(?:read_file|read_multiple_files|get_file_info|list_files|list_directory|search_files|search|find|query_docs|query-docs|resolve-library-id|read_page|get_page_text|navigate|screenshot|resize_window|tabs_context|tabs_close|read_console_messages|read_network_requests|preview_list|preview_logs|preview_stop|update_plan|wrap_up|brief|recent|session|note|attention|remember|note_for_later|leave_heir_letter|ask_later|ask_hands|withdraw|archive_session|list_sessions|get_session)$/;
+const isQuiet = (tool: string): boolean => (tool.startsWith("mcp__") ? QUIET_SERVER_TOOL.test(tool.split("__").slice(2).join("__")) : QUIET_TOOL.test(tool));
 const EDIT_TOOL = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/;
 const COMMIT_LINE = /^(?:\[[^\]\n]+ [0-9a-f]{4,40}\] .*| \d+ files? changed.*| (?:create|delete|rename|mode|rewrite) .*| Author: .*| Date: .*|\s*)$/;
+/** What git prints around a push. */
+const PUSH_LINE = /^(?:To \S+|From \S+|remote:.*|Everything up-to-date|branch '.*' set up to track .*|(?:Enumerating|Counting|Compressing|Writing) objects: .*|Delta compression .*|Total \d+ .*)$/;
+/** More output than the stages explain means that hooks ran, and hooks can test and change files. */
+function hooksRan(stages: readonly Stage[], output: string): boolean {
+	const said = new Set(stages.filter((s) => s.words[0] === "echo").map((s) => s.words.slice(1).join(" "))), log = stages.some((s) => s.git === "log" && s.words.includes("--oneline")), pushes = stages.some((s) => s.git === "push");
+	return output.split(/\r?\n/).some((line) => !COMMIT_LINE.test(line) && !said.has(line) && !(log && /^[0-9a-f]{7,40} /.test(line)) && !(pushes && (PUSH_LINE.test(line) || REF.test(line.slice(0, 1_000)))));
+}
+
+const doubtOf = (text: string, failed: boolean) => ({ tests: failed || /test|spec|e2e|suite/i.test(text), types: failed || /type|tsc|mypy|pyright/i.test(text) });
 
 /** Everything the session shows up to its final report, in order. */
 export function collectEvidence(trace: Trace, transcript: string): Evidence {
 	const { raw, report, seen } = readRaw(transcript);
-	const acts: Act[] = [];
-	if (!report) return { report: null, acts };
+	const acts: Act[] = [], folder = resolvePath(trace.run.workspace?.cwd ?? "", null);
+	if (!report) return { report: null, acts, folder };
 	const loaded = new Set(trace.steps.map((s) => s.subagent_id).filter(Boolean));
 	// A resumed session can hold a call twice; the copy with a result counts.
 	const calls = new Map<string, Step>();
@@ -190,7 +208,7 @@ export function collectEvidence(trace: Trace, transcript: string): Evidence {
 			const path = resolvePath(str(args["file_path"]) || str(args["notebook_path"]), cwd);
 			if (step.status !== "error") edit(0, path ?? "?", path !== null && r?.answered === true && !r.failed);
 		} else if (command === undefined) {
-			add(0, { effect: isQuiet(name) ? "quiet" : "other" });
+			add(0, isQuiet(name) ? {} : { effect: "other", doubt: doubtOf(name, step.status === "error") });
 			if (/^(?:apply_patch|exec)$/.test(name)) for (const m of str(args["input"]).matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.{1,1000})$/gm)) edit(1, resolvePath(m[1]!.trim(), cwd) ?? "?", a[ATTR.PATCH_CONFIRMED] === true);
 		}
 		else {
@@ -203,12 +221,16 @@ export function collectEvidence(trace: Trace, transcript: string): Evidence {
 				const muddled = beside.some((s) => s.effect === "quiet" || (s.effect === "other" && (exit !== "ok" || stages.indexOf(s) < i)) || (exit !== "ok" && !s.lint && (stage.tool?.kind === "types" || s.tool?.kind === "tests")));
 				const header = commitHeader(clean(output)), commits = stage.git === "commit" && !stage.words.includes("--dry-run") && (header || exit === "ok");
 				const push = stage.git === "push" && stage.effect !== "other" && !stage.words.some((w) => /^(?:-n|--dry-run|-d|--delete|--help)$|^:/.test(w));
-				// More output than git's own means that hooks ran, and hooks can test and change files.
-				const hooks = stage.git === "commit" && stages.every((s) => s.words[0] === "cd" || /^(?:add|commit)$/.test(s.git ?? "")) && clean(output).split("\n").some((l) => !COMMIT_LINE.test(l));
-				add(i * 10, { effect: hooks ? "other" : stage.effect, folder: stage.folder, noCommit: stage.noCommit,
+				const hooks = stage.git === "commit" && hooksRan(stages, clean(output)), effect = hooks ? "other" : stage.effect;
+				const adds = stage.git === "add" ? stage.words.slice(2).flatMap((w) => (/^(?:-A|--all)$/.test(w) ? ["/"] : w.startsWith("-") ? [] : resolvePath(w, stage.folder) ?? [])) : [];
+				add(i * 10, { effect, folder: stage.folder, noCommit: stage.noCommit,
 					...(stage.tool ? { run: { ...stage.tool, ...runResult(stage.tool, exit, plain && !stage.piped, muddled, beside.length > 0, out) } } : {}),
+					...(effect === "other" && !stage.noCommit && !stage.tool ? {
+						// The words of a git command are messages and branches, not runs.
+						doubt: doubtOf(stage.git === undefined ? stage.text : "", exit === "error") } : {}), ...(adds.length ? { adds } : {}),
 					...(commits ? { commit: { branch: header?.branch ?? null } } : {}),
 					...(push ? { push: pushResult(stage, exit, stages.some((s) => /^(?:fetch|pull|remote)$/.test(s.git ?? "")), clean(output)) } : {}) });
+				for (const path of stage.touches) edit(i * 10 + 1, path, false);
 				for (const path of stage.writes) edit(i * 10 + 1, path, sure && path !== "?");
 			});
 			// Files the harness saw this command change. In a command with a run they come first: a stage after the run that may write counts by itself.
@@ -216,7 +238,7 @@ export function collectEvidence(trace: Trace, transcript: string): Evidence {
 		}
 	});
 	for (const { path, at } of seen) if (at <= report.at) acts.push({ ref: { stepId: "", index: -1, command: path ?? "a person's command", outputTail: "" }, sub: 0, from: 0, to: at, effect: "quiet", ...(path === null ? { from: at, effect: "other" as const } : { edit: { path: resolvePath(path, null) ?? "?", sure: false } }), shows: { tests: false, types: false } });
-	return { report: report.text, acts };
+	return { report: report.text, acts, folder };
 }
 
 /** Certainly after: it began when the other had ended. */
@@ -231,6 +253,8 @@ const LANG: ReadonlyArray<[Lang, RegExp]> = [["js", /\.(?:[cm]?[jt]sx?|vue|svelt
 /** How an edited file relates to a run: "code" in its language, a file that "may" matter to it, one "outside" its reach, or "none". */
 export function reach(path: string, run: Act): "code" | "may" | "outside" | "none" {
 	if (DOCS.test(path)) return "none";
+	// The folder of the run itself, or one above it, was moved or removed.
+	if (run.folder && `${run.folder}/`.startsWith(`${path}/`)) return "may";
 	const inside = isInside(path, run.folder);
 	const lang = LANG.find(([, re]) => re.test(path))?.[0];
 	// Next to a run that is itself in a scratch folder, only code can be a second project.

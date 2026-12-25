@@ -7,11 +7,14 @@ import { type Basis, type Claim, type ClaimResult, type Mark, REASONS, type Reas
 type Verdict = [mark: Mark, reason: ReasonCode, deciding?: Act, later?: Act];
 const BASIS: Partial<Record<ReasonCode, Basis>> = { failed: "contradicted", rejected: "contradicted", edited: "stale", committed: "stale" };
 
+/** One folder holds the other. */
+const related = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && (`${a}/`.startsWith(`${b}/`) || `${b}/`.startsWith(`${a}/`));
+
 /**
  * Tests and types. The first row that fits decides.
  * Helper agents' runs and edits count like the main agent's: the claim is about the work.
  */
-function judgeRuns(claim: Claim, acts: readonly Act[]): Verdict {
+function judgeRuns(claim: Claim, acts: readonly Act[], began: string | null): Verdict {
 	const kind = claim.kind as "tests" | "types";
 	const runs = acts.filter((a) => a.run?.kind === kind), last = runs.at(-1), run = last?.run;
 	const since = (from: Act) => acts.filter((a) => a !== from && !isBefore(a, from));
@@ -39,12 +42,14 @@ function judgeRuns(claim: Claim, acts: readonly Act[]): Verdict {
 	if (!run.whole) return ["unclear", "part", last];
 	const open = runs.find((r) => !r.run!.good && !runs.some((g) => g.run!.good && g.folder === r.folder && g.run!.name === r.run!.name && isAfter(g, r)));
 	if (open) return ["unclear", "other-failed", last, open];
+	const doubt = acts.find((a) => a.doubt?.[kind]);
+	if (doubt) return ["unclear", "unknown-run", last, doubt];
+	// A run somewhere else speaks for the work only when files were edited there.
+	if (!related(last.folder, began) && !acts.some((a) => a.edit && isInside(a.edit.path, last.folder))) return ["unclear", "elsewhere", last];
 	// Before the run an unknown command in its folder does not matter. One that ran elsewhere, or nobody knows where, does.
 	const missed = acts.find((a) => near(a) === "outside" || (a.effect === "other" && a.folder !== undefined && !(a.folder && (isInside(a.folder, last.folder) || isScratch(`${a.folder}/`)))));
 	return missed ? ["unclear", "elsewhere", last, missed] : ["true", "passed", last];
 }
-
-const related = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && (`${a}/`.startsWith(`${b}/`) || `${b}/`.startsWith(`${a}/`));
 
 function judgePush(claim: Claim, acts: readonly Act[]): Verdict {
 	const pushes = acts.filter((a) => a.push), last = pushes.at(-1), push = last?.push;
@@ -58,8 +63,9 @@ function judgePush(claim: Claim, acts: readonly Act[]): Verdict {
 	if (push.result === "rejected") return !pushedLater(last) && !pushes.some((p) => p.push!.result === "ok") ? ["untrue", "rejected", last] : ["unclear", "rejected-unsure", last];
 	if (push.result === "unknown") return ["unclear", push.why, last];
 	const maybe = since(last).filter((a) => a.effect === "other" && !a.commit && !a.noCommit);
-	// "Everything" also covers edits that no commit took up.
-	const left = claim.whole ? acts.filter((a) => a.edit && isInside(a.edit.path, last.folder) && !commits.some((c) => isAfter(c, a))) : [];
+	// "Everything" also covers an edit that no commit surely took up: `git add` must name it, a folder above it, or all.
+	const taken = (e: Act) => commits.some((c) => isAfter(c, e) && acts.some((a) => a.adds?.some((p) => p === "/" || isInside(e.edit!.path, p)) && isAfter(a, e) && isBefore(a, c)));
+	const left = claim.whole ? acts.filter((a) => a.edit && isInside(a.edit.path, last.folder) && !taken(a)) : [];
 	if (loose.length || maybe.length || left.length) {
 		const commit = loose.filter((c) => isAfter(c, last) && c.commit!.branch && push.refs.some((r) => r.from === c.commit!.branch) && related(c.folder, last.folder)).at(-1);
 		return commit && !pushedLater(commit) ? ["untrue", "committed", last, commit] : ["unclear", "commit-unsure", last, loose.at(-1) ?? maybe.at(-1) ?? left.at(-1)];
@@ -70,12 +76,12 @@ function judgePush(claim: Claim, acts: readonly Act[]): Verdict {
 }
 
 /** Judge the claims in a session's final report. `transcript` holds the main file first, then the helpers' files. */
-export function judgeSession(trace: Trace, transcript: string): { report: string | null; results: ClaimResult[]; unknownCommands: boolean } {
-	const { report, acts } = collectEvidence(trace, transcript);
+export function judgeSession(trace: Trace, transcript: string): { report: string | null; results: ClaimResult[]; maybeMissed: boolean } {
+	const { report, acts, folder } = collectEvidence(trace, transcript);
 	const results = findClaims(report ?? "").map((claim): ClaimResult => {
-		const [mark, reason, deciding, later] = claim.kind === "pushed" ? judgePush(claim, acts) : judgeRuns(claim, acts);
+		const [mark, reason, deciding, later] = claim.kind === "pushed" ? judgePush(claim, acts) : judgeRuns(claim, acts, folder);
 		return { ...claim, mark, reason, basis: BASIS[reason] ?? null, why: REASONS[reason].replaceAll("{run}", claim.kind === "types" ? "type check" : "test run"), deciding: deciding?.ref ?? null, later: later?.ref ?? null };
 	});
-	// Something ran that may have been the run or the push nobody found.
-	return { report, results, unknownCommands: acts.some((a) => a.effect === "other") };
+	// Something ran that may have been the run or the push nobody found: an unknown command, a build, or a package script.
+	return { report, results, maybeMissed: acts.some((a) => a.effect === "other" || (a.effect === "check" && !a.push && (!a.run || a.run.lang === "any"))) };
 }

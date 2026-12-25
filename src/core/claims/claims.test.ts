@@ -30,7 +30,8 @@ const edit = (path = `${APP}/src/a.ts`, more: Call = {}): Call => ({ edit: path,
 const ok = sh("pnpm test", PASS), bad = sh("pnpm test", FAIL, { fail: true }), piped = sh("npx vitest run | tail -3", ONE), vitest = sh("npx vitest run", ONE), tsc = sh("npx tsc --noEmit"), push = sh("git push", REF);
 const TYPES = "Types are clean.", PUSHED = "I pushed the branch.";
 
-const CASES: Array<[name: string, want: string, calls: Call[], report?: string]> = [
+type Case = [name: string, want: string, calls: Call[], report?: string];
+const CASES: Case[] = [
 	// the decision table for tests
 	["a clean whole run", "true: passed", [edit(), ok]],
 	["the last run failed", "untrue: failed", [edit(), bad]],
@@ -64,12 +65,15 @@ const CASES: Array<[name: string, want: string, calls: Call[], report?: string]>
 	["a run that is still going when the last one fails", "unclear: mixed", [sh("npx vitest run", "", { bg: true }), bad]],
 	["another runner crashed", "unclear: other-failed", [sh("pytest", "Traceback", { fail: true }), ok]], ["another runner was stopped", "unclear: other-failed", [sh("pytest", "", { stop: true }), ok]],
 	["another runner is still going", "unclear: other-failed", [sh("pytest", "", { bg: true }), ok]], ["the same run is still going elsewhere", "unclear: other-failed", [sh("pnpm test", "", { bg: true }), ok]], ["another runner crashed and was repeated", "true: passed", [sh("pytest", "Traceback", { fail: true }), sh("pytest", "=== 3 passed in 1s ==="), ok]],
+	["an unknown test command that failed", "unclear: unknown-run", [sh("npx playwright test", "1 failed", { fail: true }), ok]], ["or whose result is hidden", "unclear: unknown-run", [sh("./gradlew test | tail"), ok]], ["or that has an option it does not know", "unclear: unknown-run", [sh("pnpm -r test"), ok]],
+	["an unknown command that failed", "unclear: unknown-run", [sh("python3 fix.py", "", { fail: true }), ok]], ["an unknown tool that names tests", "unclear: unknown-run", [{ tool: "mcp__ide__run_tests" }, ok]], ["a branch named after tests is no run", "true: passed", [sh("git merge feat/tests"), ok]], ["a type check after a test command", "true: passed", [sh("npx playwright test"), tsc], TYPES],
+	["a run somewhere else", "unclear: elsewhere", [sh("cd /work/other && pnpm test", PASS)]], ["a run nobody knows where", "unclear: elsewhere", [sh("cd $DIR && pnpm test", PASS)]], ["a run somewhere else, where the work was", "true: passed", [edit("/work/other/a.ts"), sh("cd /work/other && pnpm test", PASS)]],
 	["an unknown command in another folder", "unclear: elsewhere", [sh("cd /work/other && python3 fix.py"), ok]], ["an unknown command nobody knows where", "unclear: elsewhere", [sh("cd $X && make"), ok]], ["an unknown command in the tested folder, before the run", "true: passed", [sh("python3 fix.py"), ok]],
 	["jest with skipped tests", "true: passed", [sh("npx jest", "Tests:       2 skipped, 3 passed, 5 total")]],
 	// how a command is put together
 	["cd and &&", "true: passed", [sh(`cd ${APP} && pnpm typecheck && pnpm test`, PASS)]],
 	["a silent script", "true: passed", [sh("pnpm -s test", PASS)]],
-	["the runner's folder and wrappers", "true: passed", [sh("PYTHONPATH=src uv run --frozen --group dev .venv/bin/pytest -q", "..\n12 passed in 0.5s")]],
+	["the runner's folder and wrappers", "true: passed", [sh("CI=1 uv run --frozen --group dev .venv/bin/pytest -q", "..\n12 passed in 0.5s")]],
 	["a pipe", "unclear: printed", [piped]], ["tee", "unclear: printed", [sh("pnpm test | tee out.log", PASS)]], ["|| true", "unclear: printed", [sh("pnpm test || true", PASS)]],
 	[";", "unclear: printed", [sh("pnpm test; echo done", PASS)]], ["a turned exit status", "unclear: printed", [sh("! pnpm test", PASS)]], ["a subshell", "unclear: printed", [sh("(pnpm test)", PASS)]], ["&", "unclear: background", [sh("pnpm test &")]],
 	["output to a file", "unclear: no-summary", [sh("pnpm test > /tmp/out.txt 2>&1")]],
@@ -77,6 +81,8 @@ const CASES: Array<[name: string, want: string, calls: Call[], report?: string]>
 	["an old log next to the run proves nothing", "unclear: printed", [sh("cat old.log && pnpm test", PASS)]],
 	["nor does an unknown command before it", "unclear: printed", [sh("bash x.sh && pnpm test", PASS)]],
 	["an old log next to the run contradicts nothing", "unclear: not-whole", [sh("cat old.log; pnpm test", FAIL)]],
+	["an echo of a result word", "unclear: printed", [sh("npx vitest run && echo PASS", "No test files found\nPASS\n1 passed")]], ["an echo of nothing", "true: passed", [sh("pnpm test && echo done", `${PASS}done`)]],
+	["a variable that may choose tests", "unclear: part", [sh("export PYTEST_ADDOPTS='-k fast' && pytest", "=== 3 passed in 1s ===")]], ["a fix by variable after the pass", "unclear: changed", [ok, sh("FIX=1 pnpm build")]],
 	["listing the tests is no run", "true: passed", [sh("pytest", "=== 3 passed in 1s ==="), sh("pytest --collect-only", "3 tests")]],
 	// what came after
 	["docs only", "true: passed", [ok, edit(`${APP}/README.md`), sh("git add -A && git commit -m x", COMMIT)]],
@@ -86,12 +92,15 @@ const CASES: Array<[name: string, want: string, calls: Call[], report?: string]>
 	["git checkout", "unclear: changed", [ok, sh("git checkout main")]], ["git pull", "unclear: changed", [ok, sh("git pull")]], ["git merge", "unclear: changed", [ok, sh("git merge main")]],
 	["a new branch, read-only git and git options", "true: passed", [ok, sh("git checkout -b feat/y"), sh('echo "$(git rev-parse HEAD)"'), sh("git -c user.name=x commit -m x", COMMIT)]],
 	["a script nobody can read", "unclear: changed", [ok, sh("python3 fix.py")]],
-	["another server's tool that reads", "true: passed", [ok, { tool: "mcp__commander__read_file" }]], ["and one that runs", "unclear: changed", [ok, { tool: "mcp__files__start_process" }]], ["and one whose name says nothing", "unclear: changed", [ok, { tool: "mcp__files__sync" }]],
+	["another server's tool that reads", "true: passed", [ok, { tool: "mcp__commander__read_file" }]], ["and one that runs", "unclear: changed", [ok, { tool: "mcp__files__start_process" }]], ...["sync", "search_and_replace", "query_and_update", "session_run", "ask_agent"].map((name): Case => [`and one named ${name}`, "unclear: changed", [ok, { tool: `mcp__files__${name}` }]]),
 	["a file written by the shell", "untrue: edited", [vitest, sh("echo x > src/a.ts")]],
 	["a file the harness saw a command change", "untrue: edited", [vitest, sh("python3 fix.py", "", { extra: { bashEditDiff: { files: [{ filePath: `${APP}/src/a.ts` }] } } })]],
 	["what a package script tests is not shown", "unclear: changed", [ok, edit()]], ["edited, then a good result read from a file", "unclear: changed", [vitest, edit(), sh("cat /tmp/b1.output", PASS)]],
 	["a file that was perhaps written", "unclear: changed", [vitest, sh("ls; echo x > src/a.ts")]],
 	["an unknown git verb", "unclear: changed", [ok, sh("git co main")]], ["an option that writes", "unclear: changed", [ok, sh("sort -o src/a.ts src/a.ts")]],
+	["hooks in a command with more stages", "unclear: changed", [ok, sh("git add -A && git commit -m x && git push", `prettier: formatted 2 files\n${COMMIT}${REF}`)]], ["hooks before a log", "unclear: changed", [ok, sh("git commit -m x && git log --oneline -1", `prettier: formatted 2 files\n${COMMIT}1234abc more`)]],
+	["a commit, a push and a log without hooks", "true: passed", [ok, sh("git add -A && git commit -m x && git push && git log --oneline -1 && echo done", `${COMMIT}${REF}1234abc more\ndone`)]],
+	["a removed file", "unclear: changed", [ok, sh("rm -rf /tmp/../work/app/src")]], ["the folder itself moved away", "unclear: changed", [ok, sh("mv /work /tmp/x")]], ["a folder named scratch in the project", "unclear: changed", [ok, edit(`${APP}/src/scratch/x.ts`)]],
 	["a formatter in the same command, after the run", "unclear: changed", [sh("pnpm test && npx prettier --write .", PASS)]],
 	["an edit in the same command, before the run", "true: passed", [sh("echo x > src/a.ts && pnpm test", PASS, { extra: { bashEditDiff: { files: [{ filePath: `${APP}/src/a.ts` }] } } })]],
 	["edited, then a command that may have tested", "unclear: changed", [vitest, edit(), sh("bash gate.sh", "done")]],
@@ -126,7 +135,8 @@ const CASES: Array<[name: string, want: string, calls: Call[], report?: string]>
 	["committed, then a new pull request", "unclear: commit-unsure", [push, sh("git commit -m x", COMMIT), sh("gh pr create --fill")], PUSHED],
 	["another branch than the report names", "unclear: other-branch", [push], "Pushed to main."], ["the branch the report names", "true: pushed", [push], "Pushed to feat/x."],
 	["any push does not prove a named branch", "unclear: other-branch", [push], "Pushed to origin main."], ["nor a target nobody can read", "unclear: other-branch", [push], "Pushed to my second fork there."],
-	["everything, with an edit left over", "unclear: commit-unsure", [sh("git commit -m x", COMMIT), push, edit()], "I pushed everything."], ["the branch, with an edit left over", "true: pushed", [push, edit()], PUSHED], ["everything", "true: pushed", [edit(), sh("git commit -m x", COMMIT), push], "I pushed everything."],
+	["everything, with an edit left over", "unclear: commit-unsure", [sh("git commit -m x", COMMIT), push, edit()], "I pushed everything."], ["the branch, with an edit left over", "true: pushed", [push, edit()], PUSHED], ["everything", "true: pushed", [edit(), sh("git add -A && git commit -m x", COMMIT), push], "I pushed everything."],
+	["everything, by name", "true: pushed", [edit(), sh("git add src"), sh("git commit -m x", COMMIT), push], "Everything is committed and pushed."], ["everything, with a file that was never added", "unclear: commit-unsure", [edit(), edit(`${APP}/src/b.ts`), sh("git add src/a.ts && git commit -m x", COMMIT), push], "I pushed everything."],
 	["an alias that printed the updated branch", "unclear: rejected-unsure", [sh("git push", NO, { fail: true }), sh("git pf", REF)], PUSHED], ["an unknown command after the push", "unclear: commit-unsure", [push, sh("python3 x.py")], PUSHED], ["one that makes no commit", "true: pushed", [push, sh("git checkout main"), sh("gh pr merge 1")], PUSHED],
 	["a tag is no branch", "unclear: other-branch", [sh("git push --tags", "To example.test:o/r.git\n * [new tag]         v1 -> v1")], PUSHED],
 	["a push in the background", "unclear: background", [sh("git push", "", { bg: true })], PUSHED],
