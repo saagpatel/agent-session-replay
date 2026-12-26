@@ -67,44 +67,43 @@ test("fixture repository commit hashes match the Git CLI", (context) => {
 	mkdirSync(scratchRoot, { recursive: true });
 	const scratch = mkdtempSync(join(scratchRoot, "branch-git-sha-"));
 	try {
-		for (const repoFile of repoFiles) {
+		// Give each history its own orphan branch. Git builds every tree and
+		// commit, then reports all the resulting object IDs in one marks file.
+		const env = isolatedGitEnv({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
+		const init = spawnSync("git", ["init", "--quiet", "--bare", "--object-format=sha1"], {
+			cwd: scratch, env, encoding: "utf8",
+		});
+		assert.equal(init.status, 0, init.stderr);
+		const commands: string[] = [];
+		const expected: { sha: string; label: string }[] = [];
+		const data = (text: string) => commands.push(`data ${Buffer.byteLength(text)}\n${text}`);
+		for (const [branch, repoFile] of repoFiles.entries()) {
 			const repo = JSON.parse(readFileSync(join(reposDirectory, repoFile), "utf8")) as { commits: FixtureRepoCommit[] };
-			const expected = fixtureRepoCommitShas(repo.commits);
-			const root = join(scratch, repoFile.slice(0, -5));
-			mkdirSync(root);
-			const env = isolatedGitEnv({
-				GIT_AUTHOR_NAME: "Fixture",
-				GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-				GIT_COMMITTER_NAME: "Fixture",
-				GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-				GIT_AUTHOR_DATE: "1767225600 +0000",
-				GIT_COMMITTER_DATE: "1767225600 +0000",
-				GIT_CONFIG_NOSYSTEM: "1",
-				GIT_CONFIG_GLOBAL: "/dev/null",
-			});
-			const runGit = (...args: string[]) => {
-				const result = spawnSync("git", args, { cwd: root, env, encoding: "utf8" });
-				assert.equal(result.status, 0, `${repoFile}: git ${args.join(" ")} failed: ${result.stderr}`);
-				return result.stdout.trim();
-			};
-			runGit("init", "--quiet", "--initial-branch=main");
-			runGit("config", "commit.gpgsign", "false");
-			for (let index = 0; index < repo.commits.length; index++) {
-				const commit = repo.commits[index]!;
+			const shas = fixtureRepoCommitShas(repo.commits);
+			for (const [index, commit] of repo.commits.entries()) {
+				expected.push({ sha: shas[index]!, label: `${repoFile} commit ${index + 1}` });
+				commands.push(`commit refs/heads/fixture-${branch}`, `mark :${expected.length}`,
+					"committer Fixture <fixture@example.invalid> 1767225600 +0000");
+				data(commit.message.replace(/\n*$/, "") + "\n");
+				commands.push("deleteall"); // Each fixture declares the entire tree.
 				for (const [path, content] of Object.entries(commit.files)) {
-					const destination = join(root, path);
-					mkdirSync(dirname(destination), { recursive: true });
-					writeFileSync(destination, content);
+					commands.push(`M 100644 inline ${JSON.stringify(path)}`);
+					data(content);
 				}
-				// Remove tracked files omitted from the next declared full tree.
-				if (index > 0) {
-					const tracked = runGit("ls-files").split("\n").filter(Boolean);
-					for (const path of tracked) if (!(path in commit.files)) rmSync(join(root, path), { force: true });
-				}
-				runGit("add", "--all");
-				runGit("-c", "core.hooksPath=/dev/null", "commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", commit.message);
-				assert.equal(runGit("rev-parse", "HEAD"), expected[index], `${repoFile} commit ${index + 1}`);
+				commands.push("");
 			}
+		}
+		const imported = spawnSync("git", ["fast-import", "--quiet", "--export-marks=marks"], {
+			cwd: scratch, env, encoding: "utf8", input: commands.join("\n") + "\n",
+		});
+		assert.equal(imported.status, 0, imported.stderr);
+		const marks = new Map(readFileSync(join(scratch, "marks"), "utf8").trim().split("\n").map(line => {
+			const [mark, sha] = line.split(" ");
+			return [mark, sha] as const;
+		}));
+		assert.equal(marks.size, expected.length);
+		for (const [index, { sha, label }] of expected.entries()) {
+			assert.equal(marks.get(`:${index + 1}`), sha, label);
 		}
 	} finally {
 		rmSync(scratch, { recursive: true, force: true });

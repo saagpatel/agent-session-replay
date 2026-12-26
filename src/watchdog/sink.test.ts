@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 
 import { DEFAULT_SINK_TIMEOUT_MS, eventStatus, isTerminalFailure, postEvent, undelivered } from "./sink.ts";
 import type { NotificationEvent } from "./types.ts";
@@ -109,12 +109,6 @@ test("unstructured or oversized rejection stderr falls back to a bounded failure
 		{ ok: false, status: 2, error: "local notification adapter failed" });
 });
 
-test("adapter timeout preserves an unknown attempt result", async (t) => {
-	const { adapter, store } = fixture(t, "setInterval(() => {}, 1000);");
-	assert.deepEqual(await postEvent(adapter, event, store, 300),
-		{ ok: false, error: "local notification adapter result unknown" });
-});
-
 test("an adapter that exits before reading a large payload cannot crash the sink", async (t) => {
 	const { adapter, store } = fixture(t, "");
 	writeFileSync(adapter, "#!/usr/bin/env node\nprocess.exit(2);\n");
@@ -206,9 +200,12 @@ test("default sink deadline is 30 seconds", async (t) => {
 	assert.equal(DEFAULT_SINK_TIMEOUT_MS, 30_000);
 });
 
-test("timeout kills a SIGTERM-resistant adapter after the two-second grace", async (t) => {
-	const { adapter, store } = fixture(t, "");
-	writeFileSync(adapter, `#!/usr/bin/env node
+// Each timeout owns its adapter, store and child. Overlap the waits while
+// keeping the real deadlines, shutdown receipts and SIGKILL grace interval.
+describe("adapter deadlines", { concurrency: 2 }, () => {
+	test("timeout kills a SIGTERM-resistant adapter after the two-second grace", async (t) => {
+		const { adapter, store } = fixture(t, "");
+		writeFileSync(adapter, `#!/usr/bin/env node
 const fs = require("node:fs");
 const store = process.argv[3];
 fs.writeFileSync(store + ".pid", String(process.pid));
@@ -216,30 +213,37 @@ process.on("SIGTERM", () => fs.writeFileSync(store + ".term", String(Date.now())
 process.stdin.resume();
 setInterval(() => {}, 1000);
 `);
-	const started = Date.now();
-	assert.deepEqual(await postEvent(adapter, event, store, 500),
-		{ ok: false, error: "local notification adapter result unknown" });
-	assert.ok(existsSync(store + ".term"), "SIGTERM was observed");
-	assert.ok(Date.now() - Number(readFileSync(store + ".term", "utf8")) >= 1900);
-	assert.ok(Date.now() - started < 5000, "the resistant child cannot hold the tick open");
-	const pid = Number(readFileSync(store + ".pid", "utf8"));
-	// SIGKILL has been sent; allow the close/reap event to reach Node.
-	for (let i = 0; i < 20; i++) {
-		try { process.kill(pid, 0); } catch { return; }
-		await new Promise(resolve => setTimeout(resolve, 50));
-	}
-	assert.fail("adapter survived SIGKILL");
-});
+		const started = Date.now();
+		assert.deepEqual(await postEvent(adapter, event, store, 500),
+			{ ok: false, error: "local notification adapter result unknown" });
+		assert.ok(existsSync(store + ".term"), "SIGTERM was observed");
+		assert.ok(Date.now() - Number(readFileSync(store + ".term", "utf8")) >= 1900);
+		assert.ok(Date.now() - started < 5000, "the resistant child cannot hold the tick open");
+		const pid = Number(readFileSync(store + ".pid", "utf8"));
+		// SIGKILL has been sent; allow the close/reap event to reach Node.
+		for (let i = 0; i < 20; i++) {
+			try { process.kill(pid, 0); } catch { return; }
+			await new Promise(resolve => setTimeout(resolve, 50));
+		}
+		assert.fail("adapter survived SIGKILL");
+	});
 
-test("a receipt emitted during timeout shutdown stays transient", async (t) => {
-	const { adapter, store } = fixture(t, `
+	test("a receipt emitted during timeout shutdown stays transient", async (t) => {
+		const { adapter, store } = fixture(t, `
 		process.on("SIGTERM", () => {
 			console.log(JSON.stringify({state: "delivered", stable_event_id: payload.event_id}));
 			process.exit(0);
 		});
 		setInterval(() => {}, 1000);
 	`);
-	const result = await postEvent(adapter, event, store, 500);
-	assert.equal(result.ok, false);
-	assert.equal(isTerminalFailure(result), false);
+		const result = await postEvent(adapter, event, store, 500);
+		assert.equal(result.ok, false);
+		assert.equal(isTerminalFailure(result), false);
+	});
+
+	test("adapter timeout preserves an unknown attempt result", async (t) => {
+		const { adapter, store } = fixture(t, "setInterval(() => {}, 1000);");
+		assert.deepEqual(await postEvent(adapter, event, store, 300),
+			{ ok: false, error: "local notification adapter result unknown" });
+	});
 });

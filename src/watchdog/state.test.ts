@@ -214,6 +214,33 @@ test("malformed retained payload state is rejected like other malformed session 
 	assert.equal(loadState(path).sessions[session]?.pendingPayloads?.[key], payload);
 });
 
+test("a completed scan keeps both payloads until each attempt is acknowledged", () => {
+	const path = join(dir(), "state.json");
+	const state = loadState(path);
+	const session = "/s/pending.jsonl";
+	const warning = "grind_loop@warning";
+	const critical = "grind_loop@critical";
+	const first = payloadFor(session, warning);
+	const second = payloadFor(session, critical, "escalation");
+	assert.equal(retainPendingPayload(state, session, warning, first, 1000), true);
+	assert.equal(retainPendingPayload(state, session, critical, second, 1000), true);
+	markProcessed(state, session, 100, false, 2000);
+	saveState(path, state);
+	const back = loadState(path);
+	assert.equal(canSkip(back, session, 100), true);
+	assert.deepEqual(back.sessions[session]?.pendingPayloads, { [warning]: first, [critical]: second });
+	markAlerted(back, session, warning, 3000);
+	saveState(path, back);
+	const remaining = loadState(path).sessions[session]!;
+	assert.deepEqual(remaining.pendingPayloads, { [critical]: second });
+	assert.deepEqual(Object.keys(remaining.retries!), [critical]);
+	markAlerted(back, session, critical, 4000);
+	saveState(path, back);
+	const done = loadState(path).sessions[session]!;
+	assert.equal(done.pendingPayloads, undefined);
+	assert.equal(done.retries, undefined);
+});
+
 test("retention caps refuse new payloads without evicting an unknown attempt", () => {
 	const path = join(dir(), "state.json");
 	const state = loadState(path);
