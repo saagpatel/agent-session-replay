@@ -27,7 +27,7 @@ Use the versions pinned by `.node-version`, `package.json`, and `rust-toolchain.
 - `cargo check --locked --manifest-path src-tauri/Cargo.toml`: Rust shell compile check.
 - `python3 -m unittest scripts.test_build_watchdog_release`: atomic release-builder tests.
 
-CI runs `pnpm check` and the advisory gate on Linux, and the Rust compile check and the Swift tests on macOS. The real film renders and the release-builder tests run nowhere by themselves, so run them by hand after a change there.
+CI runs `pnpm check` and the advisory gate on Linux, and the Rust compile check and the Swift tests on macOS. A pull request to main runs the Rust compile check only when it changes `src-tauri/`, `rust-toolchain.toml` or the workflow; main always runs it. The real film renders and the release-builder tests run nowhere by themselves, so run them by hand after a change there.
 
 A check must not be green when it looked at nothing. `scripts/tests-ran.mjs` fails a run in which a test file ran no test or ended early, and names every skipped test. Put new tests in `src/` or `scripts/` as `*.test.ts`. A new Swift test file is named `*Tests.swift`, with a class of the same name.
 

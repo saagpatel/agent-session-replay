@@ -42,8 +42,37 @@ jobs:
       - name: Audit high advisories
         run: pnpm audit --audit-level high
 
+  # Few pull requests touch the Rust shell, and Macs are where the checks wait in line. So a pull
+  # request to main starts `cargo check` only when it changes something that job reads. Main always
+  # runs it, and so does every run for which this job gives no answer.
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.scope.outputs.rust }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # The checkout is the merge of the pull request into main, so its first parent is main.
+      - name: Compare with main
+        id: scope
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: |
+          if git diff --quiet --no-renames HEAD^1 HEAD -- src-tauri rust-toolchain.toml .cargo \
+            .github/workflows/ci.yml ':(glob)**/.gitattributes'; then
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
+
   cargo:
     name: cargo check
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: macos-latest
     timeout-minutes: 20
 
