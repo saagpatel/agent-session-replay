@@ -1,0 +1,109 @@
+#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { globSync, lstatSync, realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { run as runTests } from "node:test";
+import { spec } from "node:test/reporters";
+import { fileURLToPath } from "node:url";
+import testsRan from "./tests-ran.mjs";
+
+const usage = `Usage: scripts/test-affected PATH [PATH ...]
+Use existing repo-relative paths without a leading ./.
+  src/**/*.test.ts             run these Node test files
+  src/watchdog/*.ts            all watchdog tests, including real timed loops
+  src/core/diff/branch/*.ts    branch tests, parser commit evidence and UI
+  src/ui/styles.css or src/ui/App.tsx  UI tests and both SSR checks
+  src/ui/components/*.tsx      same for DropZone, FindingsPanel, LandedPanel,
+                               RestartLamps, TimeStrip, RunHeader, Waterfall,
+                               RunDiffLoader and RunDiffView
+Empty Node test files, skips and TODOs fail this selection. No type-checking runs.
+For shared core, deletions, config and other changes use pnpm check and
+pnpm test:ui. This local selection does not replace delivery checks.`;
+
+function refuse(reason) {
+	console.error(`${reason}\n${usage}`);
+	process.exit(2);
+}
+
+const paths = process.argv.slice(2);
+if (paths.length === 1 && paths[0] === "--help") {
+	console.log(usage);
+	process.exit(0);
+}
+if (!paths.length) refuse("Pass at least one changed path.");
+process.chdir(fileURLToPath(new URL("../", import.meta.url)));
+const files = new Set(globSync("src/**/*"));
+const tests = new Set();
+let ui = false;
+function requireSource(file) {
+	if (!/^[a-zA-Z0-9_./-]+$/.test(file) || !files.has(file) ||
+		!lstatSync(file).isFile() || realpathSync(file) !== resolve(file)) {
+		refuse(`Missing or invalid path: ${file}`);
+	}
+}
+
+function suite(prefix) {
+	const matches = [...files].filter(file => file.startsWith(prefix) && file.endsWith(".test.ts"));
+	if (!matches.length) refuse(`No tests under ${prefix}`);
+	for (const file of matches) tests.add(file);
+}
+
+for (const file of paths) {
+	requireSource(file);
+	if (file.endsWith(".d.ts") || file.endsWith("/types.ts")) refuse("Type declarations require pnpm check.");
+	if (file.endsWith(".test.ts")) {
+		if (file === "src/core/wait-anatomy/critical-path.test.ts" && !process.env.TRACEGLASS_ROOT) {
+			refuse("One comparison in critical-path.test.ts requires TRACEGLASS_ROOT.");
+		}
+		tests.add(file);
+	} else if (file.startsWith("src/watchdog/") && file.endsWith(".ts")) {
+		suite("src/watchdog/");
+	} else if (file.startsWith("src/core/diff/branch/") && file.endsWith(".ts")) {
+		suite("src/core/diff/branch/");
+		tests.add("src/core/parsers/commit-evidence.test.ts");
+		ui = true;
+	} else if (file === "src/ui/styles.css" || file === "src/ui/App.tsx" ||
+		/^src\/ui\/components\/(LandedPanel|RestartLamps|TimeStrip|DropZone|FindingsPanel|RunHeader|Waterfall|RunDiffLoader|RunDiffView)\.tsx$/.test(file)) {
+		ui = true;
+	} else {
+		refuse(`Unsupported change: ${file}`);
+	}
+}
+
+function run(...args) {
+	console.log("node", ...args);
+	const result = spawnSync(process.execPath, args, { stdio: "inherit" });
+	if (result.error) throw result.error;
+	if (result.status !== 0) process.exit(result.status ?? 1);
+}
+
+if (ui) {
+	suite("src/ui/");
+}
+if (tests.size) {
+	const selected = [...tests].sort();
+	for (const file of selected) requireSource(file);
+	console.log("Node tests:", ...selected);
+	// Node counts an empty file as one passing subprocess. Only the per-file
+	// summary establishes that the child actually ran tests.
+	const missing = new Set(selected.map(file => resolve(file)));
+	const stream = runTests({ files: selected, concurrency: 4, execArgv: ["--experimental-strip-types"] });
+	let complete = false;
+	stream.on("test:summary", ({ file, counts, success }) => {
+		if (file && counts.passed) missing.delete(file);
+		if (!file) complete = success && !counts.skipped && !counts.todo && !counts.cancelled;
+	});
+	// Use the same reporters as pnpm test. Focused checks also reject partial skips.
+	await Promise.all([spec, testsRan].map(async reporter => {
+		for await (const chunk of stream.compose(reporter)) process.stdout.write(chunk);
+	}));
+	if (!complete || missing.size) {
+		for (const file of missing) console.error("No passing tests reported by", file);
+		console.error("Affected tests must run without failures, skips or TODOs.");
+		process.exitCode = 1;
+	}
+}
+if (ui && !process.exitCode) {
+	run("scripts/ssr-ui-run.mjs");
+	run("scripts/ssr-run.mjs");
+}

@@ -157,6 +157,14 @@ Run Diff is experimental. It reads results from evidence only, and anything the 
 
 ## Setup and checks
 
+For a quick local check, pass every changed path to `scripts/test-affected` from the repository root.
+For example, `scripts/test-affected src/core/diff/branch/git-sha.ts` includes branch tests,
+parser evidence and server-render checks. Watchdog source edits run all watchdog tests,
+including the slower real heartbeat and adapter checks. A test file selects itself.
+Use `scripts/test-affected --help` for supported paths.
+The command reads the current source on every run. Use the full checks below for shared code,
+unsupported changes and delivery.
+
 Install the pinned toolchain and dependencies, then run the aggregate check:
 
 ```sh

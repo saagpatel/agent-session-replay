@@ -1067,7 +1067,7 @@ test("a worse finding that was told already ends the old alert, and one without 
 	// Listed after the one without room, and due as well. Its session cannot be checked, so it is offered.
 	crowded.sessions["/elsewhere/0.jsonl"]!.retries!["grind_loop@warning"] = { attempts: 1, nextMs: 0, unknown: false };
 	saveState(full.config.statePath, crowded);
-	outcomeAdapter(full.config, "failed", {}, "lookup_failed");
+	capAdapter(full.config, "lookup_failed", "failed");
 	const report = await tick(full.config, full.start + 60 * MINUTE);
 	assert.deepEqual([report.postFailures, offers(full.config)], [7, 2], "the other alert still had its turn");
 	assert.equal(full.plan()!.gone, undefined);
@@ -1327,6 +1327,26 @@ function fullRetention(config: WatchdogConfig, now: number): WatchdogState {
 	return state;
 }
 
+// These full-store cases issue dozens of identical lookups. Keep the real
+// process and pipe boundary without starting a JS runtime per status query.
+// Posts still use the full JSON adapter and record every attempt.
+function capAdapter(config: WatchdogConfig, status: "not_found" | "lookup_failed", post = "delivered"): void {
+	outcomeAdapter(config, post);
+	config.localAdapterPath += ".sh";
+	writeFileSync(config.localAdapterPath, `#!/bin/sh
+set -eu
+if [ "$#" -ne 4 ] || [ "$1" != "--store" ] || [ "$3" != "--status" ]; then
+  exec "\${0%.sh}" "$@"
+fi
+printf '%s\\n' "$4" >> "$2.queries"
+if [ "${status}" = lookup_failed ]; then
+  echo '{"state":"rejected","error":"stable event id was reused with a changed payload"}' >&2
+  exit 2
+fi
+printf '{"state":"not_found","stable_event_id":"%s"}\\n' "$4"
+`, { mode: 0o700 });
+}
+
 test("cap eviction checks vanished and out-of-window findings, keeping still-present payloads", async (t) => {
 	const { config, claudeRoot } = fixture();
 	cleanupFixture(t, config);
@@ -1340,7 +1360,7 @@ test("cap eviction checks vanished and out-of-window findings, keeping still-pre
 	state.sessions[active!]!.processedMtimeMs = statSync(active!).mtimeMs;
 	state.sessions[active!]!.pending = false;
 	saveState(config.statePath, state);
-	outcomeAdapter(config);
+	capAdapter(config, "not_found");
 	const report = await tick(config, now);
 	assert.equal(report.alertsPosted, 1);
 	assert.equal(report.postFailures, 0);
@@ -1353,6 +1373,7 @@ test("cap eviction checks vanished and out-of-window findings, keeping still-pre
 	const queries = readFileSync(config.localReceiptStore + ".queries", "utf8");
 	assert.ok(queries.includes(eventIdFor(vanished!, "grind_loop@warning")));
 	assert.ok(!queries.includes(eventIdFor(active!, "grind_loop@warning")));
+	assert.equal(queries.trim().split("\n").length, Object.keys(state.sessions).length - 1);
 });
 
 test("cap pressure keeps failed status lookups, reports retention, and logs one operator line", async (t) => {
@@ -1364,7 +1385,7 @@ test("cap pressure keeps failed status lookups, reports retention, and logs one 
 	const now = Date.now() + 1000; // scan time is after filesystem mtime rounding
 	const state = fullRetention(config, now);
 	saveState(config.statePath, state);
-	outcomeAdapter(config, "delivered", {}, "lookup_failed");
+	capAdapter(config, "lookup_failed");
 	const report = await tick(config, now);
 	assert.equal(report.postFailures, 2);
 	assert.equal(report.terminalFailures, 0);
@@ -1382,6 +1403,7 @@ test("cap pressure keeps failed status lookups, reports retention, and logs one 
 	assert.equal(lines.filter(line => /post failed.*retention cap reached/.test(line)).length, 2);
 	const queries = readFileSync(config.localReceiptStore + ".queries", "utf8").trim().split("\n");
 	assert.equal(new Set(queries).size, queries.length, "each ID is queried at most once per tick");
+	assert.equal(queries.length, Object.keys(state.sessions).length);
 });
 
 test("a full retained store reports operator action even without a new send", async (t) => {

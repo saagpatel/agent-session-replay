@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { eventIdFor } from "./policy.ts";
 import { loadState, saveState, type WatchdogState } from "./state.ts";
@@ -20,7 +20,7 @@ const loop = (calls = 320) => Array.from({ length: calls }, (_, i) => `${JSON.st
 })}\n`).join("");
 
 function fixture(t: TestContext) {
-	const root = mkdtempSync(join(tmpdir(), "watchdog-summary-"));
+	const root = mkdtempSync(join(tmpdir(), "watchdog-loop-summary-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const logged: string[] = [];
 	for (const name of ["log", "error"] as const) t.mock.method(console, name, (line: string) => logged.push(line));
@@ -65,7 +65,7 @@ process.stdin.on("data", (chunk) => text += chunk).on("end", () => {
 test("an alert of the night arrives in one summary when quiet hours end, and only once", async (t) => {
 	const { session, answers, alerts, summaries, held, run, root, logged } = fixture(t);
 	writeFileSync(session, loop());
-	writeFileSync(session.replace("loop", "other"), loop(330));
+	writeFileSync(join(dirname(session), "other.jsonl"), loop(330));
 	answers("suppressed_quiet_hours", "suppressed_quiet_hours");
 	await run(NIGHT, NIGHT + 10 * MINUTE);
 	assert.equal(alerts(), 2);
@@ -104,12 +104,12 @@ test("474 alerts that were settled before this change are never sent", async (t)
 	answers("accepted_by_os", "accepted_by_os");
 	const state: WatchdogState = { sessions: {} };
 	for (let i = 0; i < 474; i++) {
-		const path = session.replace("loop", `old-${i}`);
+		const path = join(dirname(session), `old-${i}.jsonl`);
 		if (i % 100 === 0) writeFileSync(path, loop()); // some are still there and are read again
 		state.sessions[path] = { findings: ["grind_loop@warning", "grind_loop@critical"], updatedMs: NIGHT - HOUR, processedMtimeMs: 1, pending: false };
 	}
 	// This one never got an answer. After a week the watchdog looks its answer up.
-	const lost = session.replace("loop", "lost"), key = "grind_loop@warning";
+	const lost = join(dirname(session), "lost.jsonl"), key = "grind_loop@warning";
 	state.sessions[lost] = {
 		findings: [], updatedMs: NIGHT - HELD_MAX_AGE_MS - HOUR,
 		pendingPayloads: { [key]: JSON.stringify({ event_id: eventIdFor(lost, key), source: "cc", level: "normal", title: "t", body: "b", intent: "needs_attention", context: { detector: "grind_loop" } }) },
@@ -189,7 +189,7 @@ for (const answer of ["failed", "refused"]) {
 
 test("an alert leaves the list when its finding or its session is gone, but not when the folder is", async (t) => {
 	const { session, answers, summaries, held, run, config } = fixture(t);
-	const other = session.replace("loop", "other");
+	const other = join(dirname(session), "other.jsonl");
 	writeFileSync(session, loop());
 	writeFileSync(other, loop());
 	answers("suppressed_quiet_hours", "suppressed_quiet_hours");
