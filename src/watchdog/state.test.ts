@@ -214,7 +214,7 @@ test("malformed retained payload state is rejected like other malformed session 
 	assert.equal(loadState(path).sessions[session]?.pendingPayloads?.[key], payload);
 });
 
-test("a completed scan keeps both payloads until each attempt is acknowledged", () => {
+test("a completed scan keeps distinct retry plans and payloads until each attempt is acknowledged", () => {
 	const path = join(dir(), "state.json");
 	const state = loadState(path);
 	const session = "/s/pending.jsonl";
@@ -223,19 +223,27 @@ test("a completed scan keeps both payloads until each attempt is acknowledged", 
 	const first = payloadFor(session, warning);
 	const second = payloadFor(session, critical, "escalation");
 	assert.equal(retainPendingPayload(state, session, warning, first, 1000), true);
-	assert.equal(retainPendingPayload(state, session, critical, second, 1000), true);
+	const warningPlan = { attempts: 1, nextMs: 1000 + FIRST_RETRY_PAUSE_MS, unknown: false, sinceMs: 1000 };
+	assert.deepEqual(planRetry(state, session, warning, "failed", 1000), warningPlan);
+	assert.equal(retainPendingPayload(state, session, critical, second, 2000), true);
+	const criticalPlan = { attempts: 1, nextMs: 2000 + FIRST_RETRY_PAUSE_MS, unknown: true, sinceMs: 2000 };
+	assert.deepEqual(planRetry(state, session, critical, "unknown", 2000), criticalPlan);
 	markProcessed(state, session, 100, false, 2000);
 	saveState(path, state);
 	const back = loadState(path);
 	assert.equal(canSkip(back, session, 100), true);
 	assert.deepEqual(back.sessions[session]?.pendingPayloads, { [warning]: first, [critical]: second });
-	markAlerted(back, session, warning, 3000);
+	assert.deepEqual(back.sessions[session]?.retries, { [warning]: warningPlan, [critical]: criticalPlan });
+	const between = FIRST_RETRY_PAUSE_MS + 1500;
+	assert.equal(retryWaits(back, session, warning, between), false);
+	assert.equal(retryWaits(back, session, critical, between), true);
+	markAlerted(back, session, warning, between);
 	saveState(path, back);
-	const remaining = loadState(path).sessions[session]!;
-	assert.deepEqual(remaining.pendingPayloads, { [critical]: second });
-	assert.deepEqual(Object.keys(remaining.retries!), [critical]);
-	markAlerted(back, session, critical, 4000);
-	saveState(path, back);
+	const remaining = loadState(path);
+	assert.deepEqual(remaining.sessions[session]?.pendingPayloads, { [critical]: second });
+	assert.deepEqual(remaining.sessions[session]?.retries, { [critical]: criticalPlan });
+	markAlerted(remaining, session, critical, criticalPlan.nextMs);
+	saveState(path, remaining);
 	const done = loadState(path).sessions[session]!;
 	assert.equal(done.pendingPayloads, undefined);
 	assert.equal(done.retries, undefined);

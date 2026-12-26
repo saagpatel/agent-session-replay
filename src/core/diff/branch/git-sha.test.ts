@@ -53,6 +53,21 @@ test("nested and UTF-8 paths use Git tree sort order", (context) => {
 	}
 });
 
+// fast-import takes literal bytes and skips the cleanup done by git commit -m.
+// Accept only nonempty single-line subjects that Git would leave unchanged.
+function fixtureSubject(message: string): string {
+	assert.ok(message.length > 0 && message === message.trim() && !/[\0\r\n]/.test(message),
+		"expected a single trimmed fixture subject");
+	return message + "\n";
+}
+
+test("the Git comparison rejects fixture subjects that need message cleanup", () => {
+	assert.equal(fixtureSubject("ordinary subject"), "ordinary subject\n");
+	for (const message of ["trailing space ", "trailing tab\t", "", "subject\n\n\nbody"]) {
+		assert.throws(() => fixtureSubject(message), /single trimmed fixture subject/);
+	}
+});
+
 test("fixture repository commit hashes match the Git CLI", (context) => {
 	const git = spawnSync("git", ["--version"], { encoding: "utf8" });
 	if (git.error instanceof Error && "code" in git.error && git.error.code === "ENOENT") {
@@ -84,7 +99,7 @@ test("fixture repository commit hashes match the Git CLI", (context) => {
 				expected.push({ sha: shas[index]!, label: `${repoFile} commit ${index + 1}` });
 				commands.push(`commit refs/heads/fixture-${branch}`, `mark :${expected.length}`,
 					"committer Fixture <fixture@example.invalid> 1767225600 +0000");
-				data(commit.message.replace(/\n*$/, "") + "\n");
+				data(fixtureSubject(commit.message));
 				commands.push("deleteall"); // Each fixture declares the entire tree.
 				for (const [path, content] of Object.entries(commit.files)) {
 					commands.push(`M 100644 inline ${JSON.stringify(path)}`);
