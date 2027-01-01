@@ -22,6 +22,7 @@ import { RunHeader } from "./components/RunHeader.tsx";
 import { StepInspector } from "./components/StepInspector.tsx";
 import { TimeStripView } from "./components/TimeStrip.tsx";
 import { Waterfall } from "./components/Waterfall.tsx";
+import { noStepsMessage } from "./format.ts";
 import { buildTimeStrip, type TimeStrip } from "../core/wait-anatomy/time-strip.ts";
 
 interface LoadedSession {
@@ -92,7 +93,7 @@ export function App() {
 			}
 			const { harness, trace } = parseTranscript(payload.session.text);
 			if (trace.steps.length === 0) {
-				setError("No steps parsed. Is this a Claude Code or Codex transcript?");
+				setError(noStepsMessage(trace));
 				return;
 			}
 			const findings = rankFindings([...detect(trace), ...claimFindings(trace, payload.session.text)]);
@@ -212,7 +213,7 @@ export function App() {
 						{loaded.mode === "session" && loaded.trace.unknown_lines ? (
 							<span
 								className="chip chip--warn"
-								title={`${loaded.trace.unknown_lines} transcript line(s) are of a kind this viewer does not know and were not read — this view may under-report`}
+								title={`${loaded.trace.unknown_lines} transcript line(s) are of a kind this viewer does not know. What they hold may be missing here or only partly shown — this view may under-report`}
 							>
 								⚠ {loaded.trace.unknown_lines} unknown
 							</span>
@@ -260,6 +261,7 @@ export function App() {
 						</div>
 						<FindingsPanel
 							findings={loaded.findings}
+							incomplete={Boolean(loaded.trace.malformed_lines || loaded.trace.unknown_lines)}
 							activeId={focusedFindingId}
 							onSelect={focusFinding}
 						/>

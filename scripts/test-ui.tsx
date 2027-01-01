@@ -562,4 +562,39 @@ console.log("UI SSR replay checks passed");
 	assert.match(readFileSync("src/ui/App.tsx", "utf8"), /rankFindings\(\[\.\.\.detect\(trace\), \.\.\.claimFindings\(trace, payload\.session\.text\)\]\)/);
 }
 
+// ---- A file whose lines are all of unknown kinds ----------------------------
+
+{
+	const { readFileSync } = await import("node:fs");
+	const { takeRunFiles } = await import("../src/ui/components/RunDiffLoader.tsx");
+	const { noStepsMessage } = await import("../src/ui/format.ts");
+	const { parseTranscript } = await import("../src/core/parse.ts");
+	const at = "2027-01-01T00:00:00Z";
+	const codex = [
+		JSON.stringify({ timestamp: at, type: "session_meta", payload: { id: "s" } }),
+		JSON.stringify({ timestamp: at, type: "response_item", payload: { type: "new_call" } }),
+	].join("\n");
+	const claude = [1, 2].map((n) => JSON.stringify({ type: "brand-new-kind", sessionId: "s", uuid: `u${n}`, timestamp: at })).join("\n");
+
+	let said = "";
+	const handlers = { onRun: () => assert.fail("a file with no steps is not a run"), onError: (message: string) => { said = message; }, onClearError: () => {} };
+	await takeRunFiles([dropped("new.jsonl", "new.jsonl", codex)], handlers);
+	assert.match(said, /^No steps parsed from new\.jsonl\. Input may be incomplete: 1 line of an unknown kind\./);
+	assert.match(noStepsMessage(parseTranscript(claude).trace), /^No steps parsed\. Input may be incomplete: 2 lines of an unknown kind\./);
+	// With nothing skipped the message stays as it was.
+	assert.equal(noStepsMessage(parseTranscript("").trace), "No steps parsed. Is this a Claude Code or Codex transcript?");
+	// Opening one session says the same as loading a run to compare.
+	const appSource = readFileSync("src/ui/App.tsx", "utf8");
+	assert.match(appSource, /setError\(noStepsMessage\(trace\)\)/);
+	assert.doesNotMatch(appSource, /were not read/, "an unknown line can still shape the time span and a turn");
+
+	// No findings is only "clean" when every line was read.
+	const { FindingsPanel } = await import("../src/ui/components/FindingsPanel.tsx");
+	const empty = (incomplete: boolean) => renderToStaticMarkup(<FindingsPanel findings={[]} incomplete={incomplete} activeId={null} onSelect={() => {}} />);
+	assert.match(empty(false), /No findings — this run looks clean\./);
+	assert.match(empty(true), /No findings in what was read\. Some lines were skipped, so this cannot call the run clean\./);
+	assert.doesNotMatch(empty(true), /looks clean/);
+	assert.match(appSource, /incomplete=\{Boolean\(loaded\.trace\.malformed_lines \|\| loaded\.trace\.unknown_lines\)\}/);
+}
+
 export const finished = true;

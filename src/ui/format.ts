@@ -13,6 +13,17 @@ export function traceIntegritySummary(trace: Trace): string {
 	].filter(Boolean).join(", ");
 }
 
+/** Why a file gave nothing to show. What was skipped is said here too: this message replaces the view
+ * that would have shown it, and unknown lines can be the whole of the session. */
+export function noStepsMessage(trace: Trace, name?: string): string {
+	const missed = traceIntegritySummary(trace);
+	return [
+		`No steps parsed${name ? ` from ${name}` : ""}.`,
+		...(missed ? [`Input may be incomplete: ${missed}.`] : []),
+		"Is this a Claude Code or Codex transcript?",
+	].join(" ");
+}
+
 /** Compact token/number readout: 14.9M, 161k, 4,210. */
 export function fmtCompact(n: number): string {
 	if (!Number.isFinite(n)) return "0";

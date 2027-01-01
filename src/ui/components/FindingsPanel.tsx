@@ -10,8 +10,11 @@ export function FindingsPanel({
 	findings,
 	activeId,
 	onSelect,
+	incomplete = false,
 }: {
 	findings: readonly Finding[];
+	/** Lines of the transcript were skipped, so finding nothing proves less. */
+	incomplete?: boolean;
 	activeId: string | null;
 	onSelect: (f: Finding) => void;
 }) {
@@ -22,8 +25,10 @@ export function FindingsPanel({
 				<span className="label">{findings.length}</span>
 			</div>
 			{findings.length === 0 ? (
-				<div className="findings__empty">
-					No findings — this run looks clean.
+				<div className={`findings__empty${incomplete ? " findings__empty--partial" : ""}`}>
+					{incomplete
+						? "No findings in what was read. Some lines were skipped, so this cannot call the run clean."
+						: "No findings — this run looks clean."}
 				</div>
 			) : (
 				<div className="findings__list">

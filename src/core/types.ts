@@ -107,7 +107,8 @@ export interface Trace {
 	malformed_lines?: number;
 	/** Codex events this parser skipped because it could not represent them. */
 	unsupported_records?: number;
-	/** Lines of a kind the parser does not know, so nothing in them was read. */
+	/** Lines of a kind the parser does not know. What they hold may be missing from the steps, though
+	 * their times, and for Codex their type, can still shape the span and the turns. */
 	unknown_lines?: number;
 	/** Parser-known event IDs deliberately omitted from steps (for parent links). */
 	external_parent_ids?: string[];
