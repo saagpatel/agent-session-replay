@@ -11,7 +11,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { detect } from "../src/core/detect/engine.ts";
-import { linesSkipped, noFindings } from "../src/core/integrity.ts";
+import { endingTold, linesSkipped, noFindings } from "../src/core/integrity.ts";
 import { parseTranscript } from "../src/core/parse.ts";
 import { ATTR, type Step } from "../src/core/types.ts";
 
@@ -84,7 +84,8 @@ console.log(
 );
 console.log("model          :", trace.run.model);
 console.log("span           :", trace.run.started_at, "->", trace.run.ended_at);
-console.log("outcome        :", trace.run.outcome?.status);
+const ending = endingTold(trace);
+console.log("outcome        :", ending.value, ending.sub ? `(${ending.sub})` : "");
 console.log("total steps    :", trace.steps.length);
 console.log("steps by kind  :", JSON.stringify(byKind));
 console.log("subagents      :", subagents);

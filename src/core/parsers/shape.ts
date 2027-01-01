@@ -42,11 +42,18 @@ const told = (name: string, value: unknown): boolean => !tells(name) || harmless
 type Fields = Record<string, Shape>;
 
 /** An object with these fields and no others. A name ending in `?` may be left out. */
+/** For the tests: told, for each object a description looks at, which names it may pass over. */
+export const watch: { at?: (value: object, names: string[]) => void } = {};
+const asides = new WeakSet<Shape>();
+const aside = (shape: Shape): Shape => (asides.add(shape), shape);
+
 export function fields(spec: Fields, others?: Shape): Shape {
+	const over = Object.entries(spec).filter(([, shape]) => asides.has(shape)).map(([name]) => name.slice(0, -1));
 	const known = new Map(Object.entries(spec).map(([name, shape]) =>
 		name.endsWith("?") ? [name.slice(0, -1), { shape, optional: true }] : [name, { shape, optional: false }]));
 	return (value) => {
 		if (!isObject(value)) return false;
+		watch.at?.(value, over);
 		for (const [name, { shape, optional }] of known) {
 			if (!Object.hasOwn(value, name)) {
 				if (!optional) return false;
@@ -59,11 +66,11 @@ export function fields(spec: Fields, others?: Shape): Shape {
 
 /** Names nothing reads. One whose own words tell of a failure may hold only a harmless value. */
 export const passed = (names: string): Fields => Object.fromEntries(names.split(" ").filter(Boolean)
-	.map((name) => [`${name}?`, (value: unknown) => told(name, value)]));
+	.map((name) => [`${name}?`, aside((value) => told(name, value))]));
 
 /** Names that can tell of one without saying so: harmless values only. */
 export const quiet = (names: string): Fields =>
-	Object.fromEntries(names.split(" ").filter(Boolean).map((name) => [`${name}?`, harmless]));
+	Object.fromEntries(names.split(" ").filter(Boolean).map((name) => [`${name}?`, aside((value) => harmless(value))]));
 
 /** An object whose `type` picks its description. A type with no description does not fit. */
 export const byType = (kinds: Record<string, Shape>): Shape => (value) => {

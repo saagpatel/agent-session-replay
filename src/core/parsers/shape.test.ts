@@ -6,6 +6,7 @@ import { linesSkipped } from "../integrity.ts";
 import { parseTranscript } from "../parse.ts";
 import { ATTR, type Trace } from "../types.ts";
 import { changes, SESSIONS } from "./mutate.ts";
+import { watch } from "./shape.ts";
 
 const read = (text: string): Trace => parseTranscript(text).trace;
 const held = (trace: Trace): string => {
@@ -90,4 +91,115 @@ test("an item is read only when the file shows that it repeats another record", 
 		receiver_thread_ids: ["b"], receiver_agents: [], agents_states: { b: "failed" },
 	} } };
 	assert.equal(skipped([...SESSIONS.codex, states]), 1);
+	// A part of a kind the item is not known to hold may say what no record says.
+	const asked = SESSIONS.codex.map((row) => JSON.stringify(row)).join("\n").replace('"type":"text","text":"Run the tests."', '"type":"new_block","text":"Run the tests."');
+	assert.equal(linesSkipped(read(asked)), 1);
+});
+
+/** Passed over with any value, and why none of them can tell of a failure, a cut, a refusal or work left over. */
+const HARMLESS: Record<string, string> = {
+	"which file, run, account, machine or request a record belongs to, and when":
+		"account accountUuid account_scoped agentId agentName agentSetting agentType agent_nickname agent_path agent_role agent_thread_id " +
+		"aiTitle atis author bridgeSessionId call_id clientPlatform client_id commandUuid compaction_response_id completed_at completed_at_ms " +
+		"creator_account_id creator_user_id current_date customTitle cwd deliveryId durationMs duration_ms entrypoint entrypointInherited " +
+		"first_window_id folder forked_from_id frameUrl git gitBranch hash id key kind label lastPrompt lastRowUuid lastSequenceNum leafUuid " +
+		"logicalParentUuid messageId name namespace organizationUuid ownerAccountUuid ownerOrganizationUuid parentLastUuid parentSessionId " +
+		"parentToolUseID parentUuid parent_thread_id path prNumber prRepository prUrl previous_window_id promptId promptUuid recipient " +
+		"relocatedCwd requestDigest requestId requestRef requestSessionId response_id role root_turn_id runtime_workspace_roots sentAtMs " +
+		"sessionKind session_id sessions slug snapshotMessageId sourceToolAssistantUUID sourceToolUseID startTime started_at " +
+		"started_at_ms teamName thread thread_id thread_source time_to_first_token_ms timestamp timezone title toolUseID toolUseId " +
+		"trackingPath turnPromptId turn_id type userType v version via window_id window_number workspace_roots",
+	"what was set or allowed, not what happened":
+		"active_permission_profile advisorModel approvals_reviewer attributionPlugin base base_instructions cacheControl " +
+		"collaboration_mode_kind comp_hash context_window cyber_access_program dangerouslyDisableSandbox dataFlowOn disabled_plugin_ids " +
+		"dynamic_tools echoWireToolInputs effort file_system_sandbox_policy history_base history_mode isImage isMeta isSidechain " +
+		"isSnapshotUpdate isVisibleInTranscriptOnly keep memory_mode model model_context_window model_provider multi_agent_mode " +
+		"multi_agent_version perTurnEffort permission_profile personality phase querySource realtime_active reasoning reasoning_effort " +
+		"requestedModel sandboxed source thinkingDisplay toolLimits trigger_turn",
+	"counts, sizes and costs":
+		"apiBlockIndex artifactCount content_token_count contextLength contextUsage harnessNoteCount harnessSectionHash " +
+		"harnessTailCount hasOutput hasUnknownModelCost hookCount messageCount modelCallCostUSD modelUsage pageCounts " +
+		"subagent_history_start_ordinal thinkingDurationMs thread_token_usage toolInputStreamMs toolStats totalAPIDuration " +
+		"totalAPIDurationWithoutRetries totalCostUSD totalDuration totalLinesAdded totalLinesRemoved totalToolDuration " +
+		"totalToolUseCount turn_token_usage usage",
+	"words of a person, a model or a helper, which nothing reads as a result":
+		"adviceNotes annotations brief citations content description encrypted_content hookAdditionalContext hookKinds hookText " +
+		"hookTextLead ownNote planContent prompt raw_content signature summary summary_text textAuthors textNotTyped text_elements " +
+		"wakeupText",
+	"a request, a copy or a side store of what other records hold; a result record is the account of its call":
+		"artifacts backup bashEditDiff commandName commandRun data delta executedInput gitOperation input " +
+		"latest_token_usage_record mcpMeta mcp_resource_origins memory_citation message microcompactMetadata noOutputExpected " +
+		"outputFile params records rendered renderedBesideToolResult renderedInHumanTurn renderedRole replacement_history " +
+		"replacement_history_metadata resume_metadata retained_context savedFilesNote savedMemories serverClassifierContext " +
+		"serverClassifierRequest shape shapeHash snapshot state tail thread_settings toolResultForClaude toolResultParts tools " +
+		"verb wireIngestContext wireToolInputs worktreeBranch worktreePath worktreeSession writtenPaths",
+	"how a line came to be: queued, typed, sent or shown. An abort's `reason` is beside the abort, which is read":
+		"caller canContinueAgent canReadOutputFile classifierBoundary classifierMetaLines commandAuthors container credential " +
+		"explicit fromConnector holdsPersonsWords hostSaysNotTyped imagePasteIds images inputSha256 invokedSkill " +
+		"joinedNoticeLengths joinedNoticeOwn joinedNoticeRunIds local_images logprobs madeBy mayBeFromLink mayNotBeTyped " +
+		"mcpCallNotReadOnly mergedSendUuids monitorCallRenamed notificationsRead operation pluginPrompt promptCacheRequested " +
+		"promptHookNotice promptRewritten promptSource promptSubmitEnding provider queuePriority queueSkipAttachments " +
+		"queueSkipSlashCommands queueTranscriptOnly reason rowSource senderMarks stop_sequence summarizedTurnPromptUuids tag " +
+		"toolEndsTurn toolResultWriteKind toolsUsed toolsUsedLine turnAttributionKey turnCompanion turnOrigin turnPosition " +
+		"wakeupSource",
+};
+
+/** One line of each described kind that the made-up sessions do not hold. */
+const EXTRA: Record<"claude" | "codex", object[]> = {
+	claude: [
+		...("summary agent-name agent-setting ai-title api-request api-request-blob api-request-route api-request-shape " +
+			"artifact-autoreact-ledger artifact-comment-monitor atis-latch bridge-session call-started continued-in cost-state " +
+			"custom-title data-flow-records derived-from dev-mods file-history-delta fork-context-ref frame-link last-prompt " +
+			"launched pr-link progress relocated session-owner started tools-used worktree-state mode").split(" ")
+			.map((type) => ({ type, uuid: `p-${type}`, timestamp: "2027-01-01T00:00:30Z", ...(type === "mode" ? { mode: "normal" } : {}) })),
+		..."away_summary informational local_command memory_saved microcompact_boundary subagent_file_changes".split(" ")
+			.map((subtype) => ({ type: "system", uuid: `p-${subtype}`, parentUuid: null, isSidechain: false, timestamp: "2027-01-01T00:00:30Z", subtype })),
+	],
+	codex: [
+		["response_item", { type: "additional_tools" }],
+		["response_item", { type: "configuration_update" }],
+		["event_msg", { type: "thread_settings_applied" }],
+		["inter_agent_communication_metadata", {}],
+	].map(([type, payload]) => ({ timestamp: "2027-01-01T00:00:30Z", type, payload })),
+};
+
+test("every passed field, set to true, to \"failed\" or to an error, is counted or is on the harmless list", (t) => {
+	const free = new Set<string>();
+	const tally = { tried: 0, counted: 0 };
+	for (const [tool, lines] of Object.entries(SESSIONS)) {
+		for (const more of [null, ...EXTRA[tool as "claude" | "codex"]]) {
+			const rows: unknown[] = more ? [...lines, more] : lines;
+			const over = new Map<string, string[]>();
+			watch.at = (value, names) => over.set(JSON.stringify(value), names);
+			assert.equal(linesSkipped(read(rows.map((row) => JSON.stringify(row)).join("\n"))), 0, JSON.stringify(more));
+			watch.at = undefined;
+			for (const [index, row] of rows.entries()) {
+				if (more && index !== rows.length - 1) continue;
+				const walk = (value: unknown, put: (next: unknown) => unknown): void => {
+					if (typeof value !== "object" || value === null) return;
+					for (const name of over.get(JSON.stringify(value)) ?? []) {
+						for (const probe of [true, "failed", { message: "made up" }]) {
+							const damaged = rows.map((old, i) => JSON.stringify(i === index ? put({ ...value, [name]: probe }) : old));
+							tally.tried++;
+							if (linesSkipped(read(damaged.join("\n"))) > 0) tally.counted++;
+							else free.add(name);
+						}
+					}
+					for (const [key, entry] of Object.entries(value)) {
+						walk(entry, (next) => put(Array.isArray(value) ? value.map((old, i) => (String(i) === key ? next : old)) : { ...value, [key]: next }));
+					}
+				};
+				walk(row, (next) => next);
+			}
+		}
+	}
+	t.diagnostic(JSON.stringify({ ...tally, harmless: free.size }));
+	assert.deepEqual([...free].sort(), Object.values(HARMLESS).join(" ").split(" ").sort());
+});
+
+test("a record that may hold more still may not hold news of a failure", () => {
+	const text = SESSIONS.claude.map((row) => JSON.stringify(row)).join("\n");
+	for (const [from, to] of [['"service_tier":"t"', '"error":"made up"'], ['"kind":"human"', '"kind":"human","status":"failed"']]) {
+		assert.equal(linesSkipped(read(text.replace(from!, to!))), 1, to);
+	}
 });

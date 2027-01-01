@@ -105,7 +105,7 @@ export interface Trace {
 	/** Parse metadata (not part of the plumbline data model): count of non-blank
 	 * transcript lines that failed to parse, so the UI can flag under-reporting. */
 	malformed_lines?: number;
-	/** Codex events this parser skipped because it could not represent them. */
+	/** Lines, of either format, whose content a parser could not represent: events, items or tool results. */
 	unsupported_records?: number;
 	/** Lines of a kind the parser does not know. What they hold may be missing from the steps, though
 	 * their times, and for Codex their type, can still shape the span and the turns. */

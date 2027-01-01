@@ -1,5 +1,5 @@
 import type { Finding } from "../../core/detect/types.ts";
-import { scope } from "../../core/integrity.ts";
+import { endingTold, scope } from "../../core/integrity.ts";
 import { ATTR, type Trace } from "../../core/types.ts";
 import type { TimelineView } from "../../core/view/timeline.ts";
 import { fmtCompact, fmtDuration, fmtInt } from "../format.ts";
@@ -50,12 +50,10 @@ export function RunHeader({
 		}
 	}
 	const criticals = findings.filter((f) => f.severity === "critical").length;
-	const outcome = trace.run.outcome?.status ?? "unknown";
-	const completed = outcome === "completed";
-	// Counts of nothing stand only for the lines that were read, and a good ending does not stand at all:
-	// what a skipped line says about it is not known.
+	const completed = trace.run.outcome?.status === "completed";
+	// Counts of nothing stand only for the lines that were read, and a good ending does not stand at all.
 	const within = scope(trace);
-	const unproven = completed && within !== "";
+	const ending = endingTold(trace);
 
 	return (
 		<div className="stats">
@@ -84,9 +82,9 @@ export function RunHeader({
 			/>
 			<Stat
 				label="Outcome"
-				value={unproven ? "can't tell" : outcome}
-				sub={unproven ? `completed${within}` : within.trim() || undefined}
-				tone={!completed ? "alert" : unproven ? undefined : "ok"}
+				value={ending.value}
+				sub={ending.sub || undefined}
+				tone={!completed ? "alert" : within ? undefined : "ok"}
 			/>
 		</div>
 	);

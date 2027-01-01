@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
-import { linesSkipped, noFindings, readWhole, scope } from "./integrity.ts";
+import { endingTold, linesSkipped, noFindings, readWhole, scope } from "./integrity.ts";
 import { parseTranscript } from "./parse.ts";
 
 const at = "2027-01-01T00:00:00Z";
@@ -51,6 +51,11 @@ const SKIPPED: Record<string, Array<[kind: string, row: string]>> = {
 		["unknown result part", got("z", [result("t1", [{ type: "brand_new_part" }])])],
 		["result in the model's line", said("p1", [{ ...result("gone", "boom"), is_error: true }])],
 		["record of a result with no result block", got("r0", [{ type: "text", text: "made up" }])],
+		["reply that reports an API error", line({ ...JSON.parse(said("e1", [{ type: "text", text: "API Error: 500" }])), isApiErrorMessage: true })],
+		["reply with an error status", line({ ...JSON.parse(said("e2", [{ type: "text", text: "made up" }])), apiErrorStatus: 500 })],
+		["reply cut off", said("e3", [{ type: "text", text: "made up" }], { stop_reason: "max_tokens" })],
+		["hook that blocked", line({ type: "attachment", uuid: "h", timestamp: at, attachment: { type: "hook_blocking_error" } })],
+		["system line that warns", line({ type: "system", uuid: "w1", parentUuid: null, isSidechain: false, timestamp: at, subtype: "away_summary", level: "warning" })],
 		["call in the user's line", got("p2", [{ type: "tool_use", id: "t9", name: "Bash", input: {} }])],
 		// Two reasons to skip one line still make one skipped line.
 		["unknown block beside a result with no call", got("w", [{ type: "brand_new_block" }, result("gone", "boom")])],
@@ -70,6 +75,10 @@ const SKIPPED: Record<string, Array<[kind: string, row: string]>> = {
 		["result cut in the middle", answered([{ type: "input_text", text: "{\"chunk_id\":\"c\",\"exit_code\":1" }])],
 		["shell call that failed", row("response_item", { type: "local_shell_call", call_id: "l9", status: "failed", action: {} })],
 		["command result written as plain text", answered(JSON.stringify({ chunk_id: "c", wall_time_seconds: 1, exit_code: 1, output: "boom" }))],
+		["message that failed", row("response_item", { type: "message", role: "assistant", status: "failed", content: [{ type: "output_text", text: "made up" }] })],
+		["message left incomplete", row("response_item", { type: "message", role: "assistant", status: "incomplete", content: [{ type: "output_text", text: "made up" }] })],
+		["failed shell header inside a part", answered([{ type: "input_text", text: "Process exited with code 1\nOutput:\nboom" }])],
+		["usage limit reached", row("event_msg", { type: "token_count", info: null, rate_limits: { rate_limit_reached_type: "primary" } })],
 		["run that ended in an error", row("event_msg", { type: "task_complete", last_agent_message: null, error: { message: "made up" } })],
 		["unknown result part", answered([{ type: "brand_new_part", exit_code: 1 }])],
 		["unknown result part with no call", row("response_item", { type: "custom_tool_call_output", call_id: "gone", output: [{ type: "brand_new_part" }] })],
@@ -120,6 +129,18 @@ test("a result that reports its own failure is not read as a success", () => {
 	for (const more of [{ status: "failed" }, { success: false }]) assert.equal(skipped("Agent", { ...helper, ...more }), 1);
 	assert.equal(skipped("Skill", { success: true }), 0);
 	for (const record of [{ success: false }, { status: "failed" }, { status: "error" }]) assert.equal(skipped("Skill", record), 1);
+});
+
+test("a shell header that says all went well, or one printed further down, costs nothing", () => {
+	for (const text of ["Process exited with code 0\nOutput:\nok", "Script completed\nOutput:\nProcess exited with code 1"]) {
+		assert.equal(linesSkipped(parseTranscript([...codex, answered([{ type: "input_text", text }])].join("\n")).trace), 0, text);
+	}
+});
+
+test("an ending is told the same way wherever it is told", () => {
+	const whole = parseTranscript(claude.join("\n")).trace;
+	assert.deepEqual(endingTold(whole), { value: "completed", sub: "" });
+	assert.deepEqual(endingTold(parseTranscript([...claude, "{cut"].join("\n")).trace), { value: "can't tell", sub: "completed in what was read" });
 });
 
 test("only one place in the code can call a run clean", () => {

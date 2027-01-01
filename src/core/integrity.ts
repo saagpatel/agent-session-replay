@@ -24,6 +24,14 @@ export function scope(...traces: Counts[]): "" | " in what was read" {
 	return readWhole(...traces) ? "" : " in what was read";
 }
 
+/** How a run's ending may be told. A good ending is not told over a skipped line: what that line says
+ * about it is not known. */
+export function endingTold(trace: Counts & Pick<Trace, "run">): { value: string; sub: string } {
+	const outcome = trace.run.outcome?.status ?? "unknown";
+	const within = scope(trace);
+	return outcome === "completed" && within ? { value: "can't tell", sub: `completed${within}` } : { value: outcome, sub: within.trim() };
+}
+
 /** What to say when there are no findings. Nothing else in the code may call a run clean. */
 export function noFindings(trace: Counts): string {
 	return readWhole(trace)
