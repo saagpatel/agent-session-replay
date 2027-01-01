@@ -142,6 +142,7 @@ const HARMLESS: Record<string, string> = {
 		"queueSkipSlashCommands queueTranscriptOnly reason rowSource senderMarks stop_sequence summarizedTurnPromptUuids tag " +
 		"toolEndsTurn toolResultWriteKind toolsUsed toolsUsedLine turnAttributionKey turnCompanion turnOrigin turnPosition " +
 		"wakeupSource",
+	"the name has a word for trouble, and the field cannot report any": "cutAtBoundary staysIfReplyIsCut",
 };
 
 /** One line of each described kind that the made-up sessions do not hold. */
@@ -195,6 +196,22 @@ test("every passed field, set to true, to \"failed\" or to an error, is counted 
 	}
 	t.diagnostic(JSON.stringify({ ...tally, harmless: free.size }));
 	assert.deepEqual([...free].sort(), Object.values(HARMLESS).join(" ").split(" ").sort());
+});
+
+test("the few telling names that cannot report a failure are passed over, and only those", () => {
+	const text = SESSIONS.claude.map((row) => JSON.stringify(row)).join("\n");
+	const put = (from: string, to: string) => linesSkipped(read(text.replace(from, to)));
+	assert.equal(put('"stop_sequence":null', '"stop_sequence":null,"diagnostics":{"cache_miss_reason":"made up"}'), 0);
+	assert.equal(put('"stop_sequence":null', '"stop_sequence":null,"diagnostics":{"cache_miss_reason":"made up","other":1}'), 1);
+	const listed = (result: object) => linesSkipped(read([
+		...SESSIONS.claude,
+		{ ...SESSIONS.claude[3], uuid: "u40", message: { ...(SESSIONS.claude[3]!["message"] as object), content: [{ type: "tool_use", id: "t40", name: "TaskUpdate", input: {} }] } },
+		{ ...SESSIONS.claude[5], uuid: "u41", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t40", content: "ok" }] }, toolUseResult: result },
+	].map((row) => JSON.stringify(row)).join("\n")));
+	assert.equal(listed({ success: true, statusChange: { from: "pending", to: "completed" } }), 0);
+	for (const result of [{ success: false }, { error: "made up" }, { truncated: true }, { retrieval_status: "timeout" }]) {
+		assert.equal(listed(result), 1, JSON.stringify(result));
+	}
 });
 
 test("a record that may hold more still may not hold news of a failure", () => {

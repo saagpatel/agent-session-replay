@@ -68,6 +68,10 @@ export function fields(spec: Fields, others?: Shape): Shape {
 export const passed = (names: string): Fields => Object.fromEntries(names.split(" ").filter(Boolean)
 	.map((name) => [`${name}?`, aside((value) => told(name, value))]));
 
+/** Names whose words suggest a failure and that cannot report one. Each use says why. */
+export const cannotTell = (names: string): Fields =>
+	Object.fromEntries(names.split(" ").filter(Boolean).map((name) => [`${name}?`, aside(() => true)]));
+
 /** Names that can tell of one without saying so: harmless values only. */
 export const quiet = (names: string): Fields =>
 	Object.fromEntries(names.split(" ").filter(Boolean).map((name) => [`${name}?`, aside((value) => harmless(value))]));

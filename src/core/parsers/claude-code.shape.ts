@@ -5,7 +5,7 @@
  * skipped, so nothing is called clean over it.
  */
 
-import { byType, either, every, fields, filled, flag, isObject, list, nothing, num, object, oneOf, passed, quiet, text, time, unread, type Shape } from "./shape.ts";
+import { byType, cannotTell, either, every, fields, filled, flag, isObject, list, nothing, num, object, oneOf, passed, quiet, text, time, unread, type Shape } from "./shape.ts";
 
 const TEXT = fields({ type: text, text, ...passed("citations") });
 const MEDIA = fields({ type: text, source: object, ...passed("title context citations") });
@@ -37,7 +37,9 @@ const ASSISTANT_MESSAGE = fields({
 	stop_reason: oneOf(null, "end_turn", "tool_use", "stop_sequence"),
 	usage: fields({ input_tokens: num, output_tokens: num, cache_read_input_tokens: num, cache_creation_input_tokens: num }, unread),
 	...passed("type stop_sequence container"),
-	...quiet("stop_details context_management diagnostics input_transformations safeguard_results"),
+	// Why the cache was missed says nothing about the run. Anything else in there might.
+	"diagnostics?": either(nothing, fields({ "cache_miss_reason?": unread })),
+	...quiet("stop_details context_management input_transformations safeguard_results"),
 });
 
 /** What every conversation line carries. */
@@ -94,10 +96,12 @@ const ASSISTANT = fields({
 		"advisorModel apiBlockIndex apiError apiErrorParams apiErrorStatus apiErrorType effort error errorDetails " +
 		"failedResponseHadNoToolCall isAbortedMidStream madeBy monitorCallRenamed perTurnEffort promptCacheRequested " +
 		"refusedMessageId refusingModel requestId requestRef requestSessionId requestedModel serverClassifierRequest " +
-		"staysIfReplyIsCut streamCutCause thinkingDisplay thinkingDurationMs toolInputStreamMs truncatedAfterOutput " +
+		"streamCutCause thinkingDisplay thinkingDurationMs toolInputStreamMs truncatedAfterOutput " +
 		"wireIngestContext wireToolInputs",
 	),
 	...quiet("quotaLimits supersedesUuids"),
+	// What would become of a reply if it were cut, not that one was.
+	...cannotTell("staysIfReplyIsCut"),
 });
 
 const system = (spec: Record<string, Shape>): Shape =>
@@ -164,7 +168,8 @@ const LINES: Record<string, Shape> = {
 	attachment: timed(
 		"agentId cwd dataFlowOn entrypoint entrypointInherited gitBranch isSidechain parentUuid rendered " +
 		"renderedBesideToolResult renderedInHumanTurn renderedRole senderMarks sessionKind session_id slug toolLimits userType version",
-		{ "attachment?": fields({ type: ATTACHED }, unread) },
+		// `cutAtBoundary` is where a stored copy of the prompt is split.
+		{ "attachment?": fields({ type: ATTACHED, ...cannotTell("cutAtBoundary") }, unread) },
 	),
 	"bridge-session": aside("bridgeSessionId lastSequenceNum ownerAccountUuid ownerOrganizationUuid"),
 	"call-started": aside("input lastRowUuid name promptUuid toolUseId"),
@@ -262,7 +267,9 @@ const AGENT_RESULT: Shape = (value) => {
 const otherResult = (failed: unknown, value: unknown): boolean => {
 	if (!isObject(value)) return true;
 	const ownFailure = value["success"] === false || value["status"] === "failed" || value["status"] === "error";
-	return (failed === true || !ownFailure) && fields({ "interrupted?": flag, "staleReadFileStateHint?": text }, unread)(value);
+	// `statusChange` is a to-do item moving on its list.
+	const shape = fields({ "interrupted?": flag, "staleReadFileStateHint?": text, ...cannotTell("statusChange") }, unread);
+	return (failed === true || !ownFailure) && shape(value);
 };
 
 /** Whether the parser can use what a line says came back from `tool`. */
