@@ -623,6 +623,15 @@ console.log("UI SSR replay checks passed");
 		assert.match(compared(trace), />No divergence in what was read</, kind);
 		assert.match(compared(trace), /covers only what was read/, kind);
 	}
+	// Opposite results are only proven when both runs were read whole.
+	const ran = (code: number) => parsed([
+		row("response_item", { type: "function_call", call_id: "f1", name: "exec_command", arguments: JSON.stringify({ cmd: "node --test" }) }),
+		row("response_item", { type: "function_call_output", call_id: "f1", output: `Process exited with code ${code}\nOutput:\nℹ tests 1\nℹ pass ${1 - code}\nℹ fail ${code}\n` }),
+	]);
+	const cut = parseTranscript([...base, row("response_item", { type: "function_call", call_id: "f1", name: "exec_command", arguments: JSON.stringify({ cmd: "node --test" }) }), row("response_item", { type: "function_call_output", call_id: "f1", output: "Process exited with code 0\nOutput:\nℹ tests 1\nℹ pass 1\nℹ fail 0\n" }), "{cut"].join("\n")).trace;
+	const pair = (left: ReturnType<typeof parsed>) => renderToStaticMarkup(<RunDiffView diff={diffRuns(left, ran(1))} leftFile="a" rightFile="b" leftTrace={left} rightTrace={ran(1)} />);
+	assert.match(pair(ran(0)), /Divergence that mattered/);
+	assert.doesNotMatch(pair(cut), /Divergence that mattered/);
 	assert.match(appSource, /<FindingsPanel[\s\S]{0,80}findings=\{loaded\.findings\}\s*trace=\{loaded\.trace\}/);
 	assert.match(appSource, /\{loaded\.trace\.unsupported_records\} unsupported/, "the header says why");
 }

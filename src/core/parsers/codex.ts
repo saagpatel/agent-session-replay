@@ -317,7 +317,11 @@ function unknownLine(ev: Json): boolean {
 		// Read as a string or a list; anything else there is passed over.
 		const unreadable = parts != null && typeof parts !== "string" && !Array.isArray(parts);
 		return !KNOWN_ITEMS.has(ptype) || unreadable ||
-			(Array.isArray(parts) && parts.some((part) => !KNOWN_BLOCKS.has(str(asObj(part)["type"]) ?? "")));
+			(Array.isArray(parts) && parts.some((part) => {
+				const { type, text } = asObj(part);
+				// The text of a part is read as a string.
+				return !KNOWN_BLOCKS.has(str(type) ?? "") || (text != null && typeof text !== "string");
+			}));
 	}
 	if (etype === "event_msg") return ptype !== "" && !KNOWN_EVENTS.has(ptype);
 	return !KNOWN_LINES.has(etype);

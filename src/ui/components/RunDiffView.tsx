@@ -606,7 +606,7 @@ export function RunDiffView({
 	const markRow = flagged ? (flagged.cosmetic ? flagged.startRow : flagged.pivotRow) : -1;
 	const firstDiff = diff.firstDifferenceRow;
 	// Only call a fork "the divergence that mattered" when the outcomes provably differ.
-	const provenOutcome = provenlyDifferent(diff.left, diff.right);
+	const provenOutcome = !within && provenlyDifferent(diff.left, diff.right);
 	const firstIsElsewhere =
 		firstDiff !== null && flagged !== null && (firstDiff < flagged.startRow || firstDiff > flagged.endRow);
 	const counts = useMemo(() => {

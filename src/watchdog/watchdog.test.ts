@@ -1883,3 +1883,16 @@ test("a session read only in part by the late retry is counted once", async () =
 	assert.equal(late.scannedSessions, 0, "the session is outside the scan by now");
 	assert.equal(late.partlyReadSessions, 1);
 });
+
+test("a silent stall is not offered again once a partial read no longer shows it", async () => {
+	const { config, codexRoot } = fixture({}, true);
+	const path = writeCodexSession(codexRoot, codexStallTranscript());
+	const start = Date.now();
+	assert.equal((await tick(config, start + 11 * 60_000)).postFailures, 1);
+
+	const aborted = ["task_started", "turn_aborted"].map((type) => JSON.stringify({ timestamp: ts(), type: "event_msg", payload: { type } }));
+	appendFileSync(path, `${aborted.join("\n")}\n${unknownLine}`);
+	await tick(config, start + 45 * 60_000);
+
+	assert.deepEqual(postedEvents(config), []);
+});

@@ -97,12 +97,18 @@ function contentBlocks(ev: Json): Json[] {
 /** Content is read as a string or a list; anything else there holds something this parser passes over. */
 const unreadable = (value: unknown): boolean => value != null && typeof value !== "string" && !Array.isArray(value);
 
+/** A text block or part is read as a string. */
+const unreadText = (block: Json): boolean => block["type"] === "text" && block["text"] != null && typeof block["text"] !== "string";
+
 function unknownBlock(block: Json): boolean {
 	const type = str(block["type"]) ?? "";
-	if (!KNOWN_BLOCKS.has(type)) return true;
+	if (!KNOWN_BLOCKS.has(type) || unreadText(block)) return true;
 	return type === "tool_result" && (unreadable(block["content"]) ||
-		asArr(block["content"]).some((part) => !KNOWN_PARTS.has(str(asObj(part)["type"]) ?? "")));
+		asArr(block["content"]).some((part) => !KNOWN_PARTS.has(str(asObj(part)["type"]) ?? "") || unreadText(asObj(part))));
 }
+
+/** A message is an object; anything else there is passed over whole. */
+const unreadMessage = (message: unknown): boolean => message != null && (typeof message !== "object" || Array.isArray(message));
 
 /** Joined text of a turn whether message.content is a plain string or block list. */
 function contentText(ev: Json): string | undefined {
@@ -562,7 +568,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	let untimedLines = 0;
 	const local = localCommands(events);
 	const unknown = new Set(events.filter((ev) => !KNOWN_LINES.has(str(ev["type"]) ?? "") ||
-		unreadable(asObj(ev["message"])["content"]) || contentBlocks(ev).some(unknownBlock)));
+		unreadMessage(ev["message"]) || unreadable(asObj(ev["message"])["content"]) || contentBlocks(ev).some(unknownBlock)));
 	let unsupportedRecords = 0;
 
 	events.forEach((ev, idx) => {
