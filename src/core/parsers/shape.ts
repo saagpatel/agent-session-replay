@@ -28,6 +28,17 @@ export const either = (...shapes: readonly Shape[]): Shape => (value) => shapes.
 export const every = (item: Shape, atLeast = 0): Shape => (value) =>
 	Array.isArray(value) && value.length >= atLeast && value.every(item);
 
+/** Words in a field's name that can tell of something failed, cut off, refused or unfinished. */
+const TELLING = new Set(("error errors abort aborted cut truncated refusal refused refusing denial denied incomplete fail failed failure " +
+	"status exit interrupted cancel cancelled timed violations unanswered success").split(" "));
+const tells = (name: string): boolean => name.split(/(?=[A-Z])|_/).some((word) => TELLING.has(word.toLowerCase()));
+
+/** The only values such a field may hold and still be passed over: they say nothing went wrong. */
+export const harmless: Shape = (value) => value === null || value === false || value === "completed" || (Array.isArray(value) && value.length === 0);
+
+const told = (name: string, value: unknown): boolean => !tells(name) || harmless(value) ||
+	(/exit/i.test(name) && value === 0) || (/success/i.test(name) && value === true);
+
 type Fields = Record<string, Shape>;
 
 /** An object with these fields and no others. A name ending in `?` may be left out. */
@@ -41,13 +52,18 @@ export function fields(spec: Fields, others?: Shape): Shape {
 				if (!optional) return false;
 			} else if (!shape(value[name])) return false;
 		}
-		return Object.keys(value).every((name) => known.has(name) || (others?.(value[name]) ?? false));
+		// An object that may hold more still may not hold news of a failure.
+		return Object.keys(value).every((name) => known.has(name) || (others !== undefined && told(name, value[name]) && others(value[name])));
 	};
 }
 
-/** Names that may be there with any value: nothing reads them. */
-export const passed = (names: string): Fields =>
-	Object.fromEntries(names.split(" ").filter(Boolean).map((name) => [`${name}?`, unread]));
+/** Names nothing reads. One whose own words tell of a failure may hold only a harmless value. */
+export const passed = (names: string): Fields => Object.fromEntries(names.split(" ").filter(Boolean)
+	.map((name) => [`${name}?`, (value: unknown) => told(name, value)]));
+
+/** Names that can tell of one without saying so: harmless values only. */
+export const quiet = (names: string): Fields =>
+	Object.fromEntries(names.split(" ").filter(Boolean).map((name) => [`${name}?`, harmless]));
 
 /** An object whose `type` picks its description. A type with no description does not fit. */
 export const byType = (kinds: Record<string, Shape>): Shape => (value) => {

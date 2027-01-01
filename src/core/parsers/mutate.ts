@@ -58,7 +58,7 @@ const CLAUDE: Row[] = [
 	}),
 	claude(15, "system", { subtype: "compact_boundary", compactMetadata: { trigger: "auto", preTokens: 10, postTokens: 2 }, content: "Compacted" }),
 	claude(16, "system", { subtype: "turn_duration", durationMs: 9, isMeta: false }),
-	{ type: "attachment", uuid: "x1", timestamp: at(17), sessionId: "s", attachment: { kind: "made-up" }, isSidechain: false },
+	{ type: "attachment", uuid: "x1", timestamp: at(17), sessionId: "s", attachment: { type: "date" }, isSidechain: false },
 	{ type: "file-history-snapshot", messageId: "m1", isSnapshotUpdate: false, snapshot: { files: 0 } },
 	{ type: "queue-operation", operation: "enqueue", content: "later", sessionId: "s", timestamp: at(18) },
 	said(19, { type: "text", text: "All tests pass." }, "end_turn"),

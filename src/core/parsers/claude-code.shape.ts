@@ -5,7 +5,7 @@
  * skipped, so nothing is called clean over it.
  */
 
-import { byType, either, every, fields, filled, flag, isObject, list, nothing, num, object, oneOf, passed, text, time, unread, type Shape } from "./shape.ts";
+import { byType, either, every, fields, filled, flag, isObject, list, nothing, num, object, oneOf, passed, quiet, text, time, unread, type Shape } from "./shape.ts";
 
 const TEXT = fields({ type: text, text, ...passed("citations") });
 const MEDIA = fields({ type: text, source: object, ...passed("title context citations") });
@@ -33,9 +33,11 @@ const ASSISTANT_MESSAGE = fields({
 	id: filled,
 	model: text,
 	content: content(ASSISTANT_BLOCK),
-	stop_reason: oneOf(null, "end_turn", "tool_use", "max_tokens", "stop_sequence", "refusal", "pause_turn", "model_context_window_exceeded"),
+	// A reply that was cut off, refused or paused is not one of these.
+	stop_reason: oneOf(null, "end_turn", "tool_use", "stop_sequence"),
 	usage: fields({ input_tokens: num, output_tokens: num, cache_read_input_tokens: num, cache_creation_input_tokens: num }, unread),
-	...passed("type stop_sequence stop_details container context_management diagnostics input_transformations safeguard_results"),
+	...passed("type stop_sequence container"),
+	...quiet("stop_details context_management diagnostics input_transformations safeguard_results"),
 });
 
 /** What every conversation line carries. */
@@ -63,20 +65,23 @@ const USER = fields({
 	...LINE,
 	message: USER_MESSAGE,
 	"toolUseResult?": unread, // Judged against its call, in `fitsResult`.
+	// A permission that was given is no news; any other answer is.
+	"permissionDecision?": fields({ decision: oneOf("accept") }, unread),
+	...quiet("hookFeedback noCommandRan toolCallEnded toolResultRemedy toolResultScreened"),
 	"isMeta?": flag,
 	"isCompactSummary?": flag,
 	"origin?": fields({ kind: filled }, unread),
 	"permissionMode?": text,
 	...passed(
 		"bashEditDiff brief classifierBoundary classifierMetaLines clientPlatform commandAuthors executedInput fromConnector " +
-		"holdsPersonsWords hookFeedback hookKinds hookText hookTextLead hostSaysNotTyped imagePasteIds interruptedByCancel " +
+		"holdsPersonsWords hookKinds hookText hookTextLead hostSaysNotTyped imagePasteIds interruptedByCancel " +
 		"interruptedBySystem interruptedMessageId invokedSkill isVisibleInTranscriptOnly joinedNoticeLengths joinedNoticeOwn " +
-		"joinedNoticeRunIds mayBeFromLink mayNotBeTyped mcpCallNotReadOnly mcpMeta mergedSendUuids noCommandRan notificationsRead " +
-		"ownNote permissionDecision planContent pluginPrompt promptId promptRewritten promptSource queuePriority queueSkipAttachments " +
+		"joinedNoticeRunIds mayBeFromLink mayNotBeTyped mcpCallNotReadOnly mcpMeta mergedSendUuids notificationsRead " +
+		"ownNote planContent pluginPrompt promptId promptRewritten promptSource queuePriority queueSkipAttachments " +
 		"queueSkipSlashCommands queueTranscriptOnly refusalRetry refusedMessageId rowSource sandboxViolations sandboxed senderMarks " +
 		"sentAtMs serverClassifierContext sourceToolAssistantUUID sourceToolUseID summarizedTurnPromptUuids textAuthors textNotTyped " +
-		"toolCallEnded toolDenialKind toolDenialUnanswered toolEndsTurn toolRefusal toolResultFileRefusal toolResultForClaude " +
-		"toolResultParts toolResultRemedy toolResultScreened toolResultWriteKind turnAttributionKey turnCompanion turnOrigin " +
+		"toolDenialKind toolDenialUnanswered toolEndsTurn toolRefusal toolResultFileRefusal toolResultForClaude " +
+		"toolResultParts toolResultWriteKind turnAttributionKey turnCompanion turnOrigin " +
 		"turnPosition turnPromptId wakeupSource wakeupText",
 	),
 });
@@ -84,26 +89,22 @@ const USER = fields({
 const ASSISTANT = fields({
 	...LINE,
 	message: ASSISTANT_MESSAGE,
-	"isApiErrorMessage?": flag,
+	"isApiErrorMessage?": oneOf(false),
 	...passed(
 		"advisorModel apiBlockIndex apiError apiErrorParams apiErrorStatus apiErrorType effort error errorDetails " +
-		"failedResponseHadNoToolCall isAbortedMidStream madeBy monitorCallRenamed perTurnEffort promptCacheRequested quotaLimits " +
+		"failedResponseHadNoToolCall isAbortedMidStream madeBy monitorCallRenamed perTurnEffort promptCacheRequested " +
 		"refusedMessageId refusingModel requestId requestRef requestSessionId requestedModel serverClassifierRequest " +
-		"staysIfReplyIsCut streamCutCause supersedesUuids thinkingDisplay thinkingDurationMs toolInputStreamMs truncatedAfterOutput " +
+		"staysIfReplyIsCut streamCutCause thinkingDisplay thinkingDurationMs toolInputStreamMs truncatedAfterOutput " +
 		"wireIngestContext wireToolInputs",
 	),
+	...quiet("quotaLimits supersedesUuids"),
 });
 
 const system = (spec: Record<string, Shape>): Shape =>
-	fields({ ...LINE, subtype: text, ...passed("content level isMeta logicalParentUuid"), ...spec });
-
-const REFUSAL = passed(
-	"apiRefusalCategory apiRefusalCyberVerification apiRefusalExplanation direction fallbackModel originalModel " +
-	"refusedUserMessageUuid requestId retractedMessageUuids scope trigger",
-);
+	// A line marked as a warning or an error says that something went wrong.
+	fields({ ...LINE, subtype: text, "level?": oneOf(null, "info", "notice", "suggestion"), ...passed("content isMeta logicalParentUuid"), ...spec });
 
 const SYSTEM: Record<string, Shape> = {
-	api_error: system({ "retryInMs?": num, ...passed("cause error maxRetries retryAttempt source") }),
 	away_summary: system({}),
 	compact_boundary: system({ compactMetadata: fields({ trigger: text, preTokens: num, "postTokens?": num }, unread) }),
 	// A hook that stops the run is said in a stop_hook_summary; here nothing reads it.
@@ -111,17 +112,16 @@ const SYSTEM: Record<string, Shape> = {
 	local_command: system(passed("commandRun contextUsage")),
 	memory_saved: system(passed("verb writtenPaths")),
 	microcompact_boundary: system(passed("microcompactMetadata")),
-	model_refusal_fallback: system(REFUSAL),
-	model_refusal_no_fallback: system(REFUSAL),
 	stop_hook_summary: system({
 		hookInfos: every(fields({ command: text }, unread)),
 		hookErrors: list,
 		preventedContinuation: flag,
 		toolUseID: text,
-		...passed("failedHookErrorIndexes hasOutput hookAdditionalContext hookCount stopReason"),
+		"stopReason?": oneOf(null, ""),
+		...passed("failedHookErrorIndexes hasOutput hookAdditionalContext hookCount"),
 	}),
 	subagent_file_changes: system(passed("bashEditDiff")),
-	turn_duration: system(passed("durationMs messageCount pendingBackgroundAgentCount")),
+	turn_duration: system({ "pendingBackgroundAgentCount?": oneOf(0, null), ...passed("durationMs messageCount") }),
 };
 
 /** Bookkeeping lines the parser passes over. Their names are closed too, so a message that turns up
@@ -129,8 +129,19 @@ const SYSTEM: Record<string, Shape> = {
 const aside = (names: string, spec: Record<string, Shape> = {}): Shape =>
 	fields({ type: text, "uuid?": filled, "timestamp?": time, "sessionId?": text, ...passed(names), ...spec });
 
+/** What is attached without being news of a failure. Hook errors, editor diagnostics and cut reads are not listed. */
+const ATTACHED = oneOf(...(
+	"agent_listing_delta async_hook_response auto_mode auto_mode_rules bash_output_audience_note batching_reminder_sent budget_usd " +
+	"command_permissions compact_file_reference companion_intro credential_org critical_system_reminder date date_change " +
+	"deferred_tools_delta deferred_tools_record directory edited_text_file environment file hook_additional_context hook_success " +
+	"hook_system_message instructions invoked_skills mcp_instructions_delta model nested_memory output_style " +
+	"output_style_instructions plan_mode prompt_render_point prompt_snapshot queued_command remote_session_change " +
+	"sandbox_instructions session_context silent_turn_reminder skill_listing structured_output task_reminder todo_reminder " +
+	"total_tokens_reminder"
+).split(" "));
+
 /** One that always says which line it is and when. */
-const timed = (names: string): Shape => aside(names, { uuid: filled, timestamp: time });
+const timed = (names: string, spec: Record<string, Shape> = {}): Shape => aside(names, { uuid: filled, timestamp: time, ...spec });
 
 const LINES: Record<string, Shape> = {
 	user: USER,
@@ -151,8 +162,9 @@ const LINES: Record<string, Shape> = {
 	"artifact-comment-monitor": aside("artifacts v"),
 	"atis-latch": aside("atis"),
 	attachment: timed(
-		"agentId attachment cwd dataFlowOn entrypoint entrypointInherited gitBranch isSidechain parentUuid rendered " +
+		"agentId cwd dataFlowOn entrypoint entrypointInherited gitBranch isSidechain parentUuid rendered " +
 		"renderedBesideToolResult renderedInHumanTurn renderedRole senderMarks sessionKind session_id slug toolLimits userType version",
+		{ "attachment?": fields({ type: ATTACHED }, unread) },
 	),
 	"bridge-session": aside("bridgeSessionId lastSequenceNum ownerAccountUuid ownerOrganizationUuid"),
 	"call-started": aside("input lastRowUuid name promptUuid toolUseId"),
@@ -162,7 +174,6 @@ const LINES: Record<string, Shape> = {
 		"totalDuration totalLinesAdded totalLinesRemoved totalToolDuration",
 	),
 	"custom-title": aside("customTitle"),
-	"data-flow-incomplete": aside("agentId codes v"),
 	"data-flow-records": aside("agentId delta records snapshot v"),
 	"derived-from": aside("sessions v"),
 	"dev-mods": aside("folder"),
@@ -170,13 +181,12 @@ const LINES: Record<string, Shape> = {
 	"file-history-snapshot": aside("isSnapshotUpdate messageId snapshot"),
 	"fork-context-ref": aside("agentId contextLength parentLastUuid parentSessionId"),
 	"frame-link": aside("artifactCount frameUrl path title"),
-	"last-prompt": aside("cutUuid explicit lastPrompt leafUuid rewound"),
+	"last-prompt": aside("cutUuid explicit lastPrompt leafUuid", quiet("rewound")),
 	launched: aside("inputSha256"),
 	"pr-link": aside("prNumber prRepository prUrl"),
 	progress: timed("agentId cwd data entrypoint gitBranch isSidechain parentToolUseID parentUuid slug teamName toolUseID userType version"),
 	"queue-operation": aside("commandUuid content deliveryId operation reason"),
 	relocated: aside("relocatedCwd"),
-	result: aside("agentId foreignArtifactContent key remoteControlDeviceReport result toolsUsed"),
 	"session-owner": aside("accountUuid organizationUuid via"),
 	started: aside("agentId key label phase"),
 	"tools-used": aside("tools"),
@@ -211,13 +221,14 @@ const BASH_RESULT = fields({
 	stderr: text,
 	"exitCode?": num,
 	"staleReadFileStateHint?": text,
-	// Not `hiddenRunFailure`: it reports a failure that nothing here reads.
-	...passed(
+	// Still running, timed out, capped, or with output kept elsewhere: the call does not show how it ended.
+	...quiet(
 		"assistantAutoBackgrounded backgroundCwdHint backgroundLimitMs backgroundOutputPath backgroundTaskId backgroundedAfterJob " +
-		"backgroundedForAgentReport backgroundedToDeliverMessage bashEditDiff dangerouslyDisableSandbox exitMeaning ghRateLimitHint " +
-		"gitOperation isImage mainAgentCapApplied noOutputExpected persistedOutputPath persistedOutputSize returnCodeInterpretation " +
-		"savedMemories timedOutAfterMs",
+		"backgroundedForAgentReport backgroundedToDeliverMessage ghRateLimitHint mainAgentCapApplied persistedOutputPath " +
+		"persistedOutputSize returnCodeInterpretation timedOutAfterMs",
 	),
+	// Not `hiddenRunFailure`: it reports a failure that nothing here reads.
+	...passed("bashEditDiff dangerouslyDisableSandbox exitMeaning gitOperation isImage noOutputExpected savedMemories"),
 });
 
 const AGENT_FIELDS = fields({
@@ -230,9 +241,10 @@ const AGENT_FIELDS = fields({
 	"totalTokens?": num,
 	"totalDurationMs?": num,
 	"interrupted?": flag,
+	...quiet("background result"),
 	...passed(
-		"adviceNotes agentType background canContinueAgent canReadOutputFile commandName content description harnessNoteCount " +
-		"harnessSectionHash harnessTailCount outputFile pageCounts prompt result savedFilesNote toolStats toolsUsed " +
+		"adviceNotes agentType canContinueAgent canReadOutputFile commandName content description harnessNoteCount " +
+		"harnessSectionHash harnessTailCount outputFile pageCounts prompt savedFilesNote toolStats toolsUsed " +
 		"toolsUsedLine totalToolUseCount usage worktreeBranch worktreePath",
 	),
 });

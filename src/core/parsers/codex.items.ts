@@ -7,13 +7,15 @@
 
 import { byType, every, fields, filled, isObject, oneOf, passed, text, type Shape } from "./shape.ts";
 
-const SAID = fields({ type: text, text, ...passed("text_elements") });
+/** The one kind of part each message item is known to hold. Another kind may say what no record does. */
+const SAID = fields({ type: oneOf("Text"), text });
+const ASKED = fields({ type: oneOf("text"), text, ...passed("text_elements") });
 
 const ITEM: Shape = byType({
 	Reasoning: fields({ type: text, id: filled, ...passed("raw_content summary_text") }),
 	// `delivery` and `questions` are not listed: no other record holds them.
 	AgentMessage: fields({ type: text, id: filled, content: every(SAID, 1), ...passed("phase memory_citation") }),
-	UserMessage: fields({ type: text, id: filled, content: every(SAID, 1), ...passed("client_id") }),
+	UserMessage: fields({ type: text, id: filled, content: every(ASKED, 1), ...passed("client_id") }),
 	SubAgentActivity: fields({
 		type: text, id: filled, kind: oneOf("started", "interacted", "completed"),
 		...passed("agent_path agent_thread_id model reasoning_effort"),
