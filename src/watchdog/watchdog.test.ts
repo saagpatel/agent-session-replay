@@ -1823,3 +1823,31 @@ test("a cached session stays pending when discovery and the main read both fail"
 	assert.equal(recovered.skippedUnchanged, 0);
 	assert.equal(postedEvents(config).filter((e) => e.context["detector"] === "grind_loop").length, 1);
 });
+
+test("a read with a skipped line does not prove a finding gone, and counts as partly read", async (t) => {
+	const { config, claudeRoot } = fixture();
+	loseFirstReceipt(t, config);
+	const grind = ccGrindTranscript(320);
+	const path = writeCcSession(claudeRoot, grind);
+	assert.equal((await tick(config, Date.now())).postFailures, 1);
+
+	// The same calls are gone from view, and one line is of a kind nothing reads.
+	writeFileSync(path, `${ccGrindTranscript(5)}${JSON.stringify({ type: "brand-new-kind", sessionId: "sess-grind" })}\n`);
+	const partly = await tick(config, Date.now());
+	assert.equal(partly.partlyReadSessions, 1);
+	const retry = loadState(config.statePath).sessions[path]?.retries?.["grind_loop@warning"];
+	assert.ok(retry && !retry.gone, "the retry is still planned");
+});
+
+test("a session whose older helper files were left out counts as partly read", async () => {
+	const { config, claudeRoot } = fixture();
+	const path = writeCcSession(claudeRoot, ccGrindTranscript(5));
+	const side = join(path.slice(0, -6), "subagents");
+	mkdirSync(side, { recursive: true });
+	const helper = join(side, "agent-old.jsonl");
+	writeFileSync(helper, ccGrindTranscript(1));
+	const old = (Date.now() - 3 * 60 * 60_000) / 1000;
+	fs.utimesSync(helper, old, old);
+
+	assert.equal((await tick(config, Date.now())).partlyReadSessions, 1);
+});

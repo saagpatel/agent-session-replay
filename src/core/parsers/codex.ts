@@ -311,9 +311,11 @@ function unknownLine(ev: Json): boolean {
 	const etype = str(ev["type"]) ?? "";
 	const ptype = str(asObj(ev["payload"])["type"]) ?? "";
 	if (etype === "response_item") {
-		const content = ptype === "message" ? asObj(ev["payload"])["content"] : undefined;
+		// A message's blocks and a tool output's parts; either can be a list.
+		const payload = asObj(ev["payload"]);
+		const parts = ptype === "message" ? payload["content"] : ptype.endsWith("_output") ? payload["output"] : undefined;
 		return !KNOWN_ITEMS.has(ptype) ||
-			(Array.isArray(content) && content.some((block) => !KNOWN_BLOCKS.has(str(asObj(block)["type"]) ?? "")));
+			(Array.isArray(parts) && parts.some((part) => !KNOWN_BLOCKS.has(str(asObj(part)["type"]) ?? "")));
 	}
 	if (etype === "event_msg") return ptype !== "" && !KNOWN_EVENTS.has(ptype);
 	return !KNOWN_LINES.has(etype);
@@ -358,6 +360,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	let response = 0, spoke = false;
 	const nextResponse = () => { response++; spoke = false; };
 
+	let orphan = false;
 	const mergeOutput = (
 		callId: string,
 		rawOutput: unknown,
@@ -366,7 +369,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	): void => {
 		const step = toolSteps.get(callId);
 		// A result whose call is not in the file has nowhere to go, failed or not.
-		if (!step) { unsupportedRecords++; return; }
+		if (!step) { orphan = true; return; }
 		const output = outputText(rawOutput);
 		step.ended_at = when ?? step.ended_at ?? null;
 		if (status === "incomplete" || status === "failed") step.status = "error";
@@ -631,7 +634,10 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	};
 	events.forEach((ev, idx) => {
 		const firstStep = steps.length;
+		orphan = false;
 		readEvent(ev, idx);
+		// One line is counted once: one with an unknown part is already among the unknown.
+		if (orphan && !unknownLine(ev)) unsupportedRecords++;
 		const at = ownTime(ev), p = asObj(ev["payload"]), ptype = str(p["type"]);
 		const kind = turnKind(str(ev["type"]), p, typedEvents), speaks = kind === "output" && ptype === "message";
 		if (!at) for (const step of steps.slice(firstStep)) step.attributes[ATTR.CLAUDE_TIMESTAMP_INFERRED] = true;

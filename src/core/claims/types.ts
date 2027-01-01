@@ -75,6 +75,8 @@ export interface ClaimResult extends Claim {
 	reason: ReasonCode;
 	/** The reason as a sentence. */
 	why: string;
+	/** What the lines that were read would say, when skipped ones keep it from being said. */
+	seen?: Mark;
 	/** A good result of the kind of the claim, whichever one it was, is shown before the report. */
 	shown?: boolean;
 	deciding: StepRef | null;

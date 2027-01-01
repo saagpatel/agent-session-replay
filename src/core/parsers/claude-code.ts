@@ -69,6 +69,8 @@ const KNOWN_LINES = new Set([
 
 /** Content block types this parser reads or passes over on purpose. A line with any other is counted. */
 const KNOWN_BLOCKS = new Set(["text", "thinking", "redacted_thinking", "tool_use", "tool_result", "image", "document"]);
+/** The same for the parts inside a tool result. */
+const KNOWN_PARTS = new Set(["text", "image", "document", "tool_reference"]);
 
 type Json = Record<string, unknown>;
 
@@ -90,6 +92,12 @@ function truncate(s: string, n: number): string {
 function contentBlocks(ev: Json): Json[] {
 	const content = asObj(ev["message"])["content"];
 	return Array.isArray(content) ? content.map(asObj) : [];
+}
+
+function unknownBlock(block: Json): boolean {
+	const type = str(block["type"]) ?? "";
+	if (!KNOWN_BLOCKS.has(type)) return true;
+	return type === "tool_result" && asArr(block["content"]).some((part) => !KNOWN_PARTS.has(str(asObj(part)["type"]) ?? ""));
 }
 
 /** Joined text of a turn whether message.content is a plain string or block list. */
@@ -549,8 +557,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	const seen = new Set<string>();
 	let untimedLines = 0;
 	const local = localCommands(events);
-	const unknownLines = events.filter((ev) => !KNOWN_LINES.has(str(ev["type"]) ?? "") ||
-		contentBlocks(ev).some((block) => !KNOWN_BLOCKS.has(str(block["type"]) ?? ""))).length;
+	const unknown = new Set(events.filter((ev) => !KNOWN_LINES.has(str(ev["type"]) ?? "") || contentBlocks(ev).some(unknownBlock)));
 	let unsupportedRecords = 0;
 
 	events.forEach((ev, idx) => {
@@ -617,7 +624,8 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 			: [];
 		for (const block of results) mergeResult(toolSteps, block, event, results.length === 1);
 		// A result whose call is not in these files has nowhere to go, failed or not.
-		if (results.some((block) => !toolSteps.has(str(block["tool_use_id"]) ?? ""))) unsupportedRecords++;
+		// One line is counted once: one with an unknown part is already among the unknown.
+		if (!unknown.has(event) && results.some((block) => !toolSteps.has(str(block["tool_use_id"]) ?? ""))) unsupportedRecords++;
 		if (!id || stepIds.has(id)) continue;
 		if (results.length) {
 			if (results.some((block) => !toolSteps.has(str(block["tool_use_id"]) ?? ""))) {
@@ -639,7 +647,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 		...(externalParents.length ? { external_parent_ids: externalParents } : {}),
 		...(turns.length ? { turn_events: turns } : {}),
 		...(untimedLines ? { untimed_lines: untimedLines } : {}),
-		...(unknownLines ? { unknown_lines: unknownLines } : {}),
+		...(unknown.size ? { unknown_lines: unknown.size } : {}),
 		...(unsupportedRecords ? { unsupported_records: unsupportedRecords } : {}),
 	};
 }

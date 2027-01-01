@@ -304,7 +304,7 @@ async function tickWithProgress(
 	const sessionsByPath = new Map(sessions.map(session => [session.path, session]));
 	// Missing observations (including parse failures) cannot prove resolution.
 	const observedKeys = new Map<string, Map<string, Finding> | undefined>();
-	/** Sessions read from their first line to their last, with every sidechain. */
+	/** Sessions read from their first line to their last, with every sidechain, and no line skipped. */
 	const readWhole = new Set<string>();
 	/** The time of a finding's last step, for critical ones only. */
 	const lastStepMs = new Map<Finding, number>();
@@ -316,7 +316,7 @@ async function tickWithProgress(
 				own.has(step.step_id) ? Math.max(last, Date.parse(step.ended_at ?? step.started_at) || 0) : last, 0));
 		}
 		observedKeys.set(session.path, new Map(findings.map(finding => [findingKey(finding), finding])));
-		if (!windowed && !session.incomplete && !session.olderSidechains) readWhole.add(session.path);
+		if (!windowed && !session.incomplete && !session.olderSidechains && everyLineRead(trace)) readWhole.add(session.path);
 	};
 	/** Only a reading that would have shown the finding proves that it is gone. */
 	const isGone = (session: SessionFile, key: string): boolean => {
@@ -642,7 +642,7 @@ async function tickWithProgress(
 			if (observedKeys.get(session.path)?.has(key) && resumeRetry(state, session.path, key)) dirty = true;
 		}
 		report.findings += findings.length;
-		if (windowed || !everyLineRead(trace)) report.partlyReadSessions += 1;
+		if (!readWhole.has(session.path)) report.partlyReadSessions += 1;
 		// A write seen during the read is new activity: quiescence counts from it.
 		const quietMs = nowMs - Math.max(session.mtimeMs, observedMtimeMs);
 		// Retain unresolved payloads until status proves safe eviction or a final

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
+import { claimFindings } from "./claims/finding.ts";
 import { judgeSession } from "./claims/judge.ts";
+import { detect } from "./detect/engine.ts";
 import { linesSkipped, noFindings, readWhole, scope } from "./integrity.ts";
 import { parseTranscript } from "./parse.ts";
 
@@ -17,6 +19,8 @@ const claude = [
 const codex = [
 	line({ timestamp: at, type: "session_meta", payload: { id: "s", cwd: "/work" } }),
 	line({ timestamp: at, type: "response_item", payload: { type: "web_search_call", call_id: "c1", status: "completed", action: { query: "made up" } } }),
+	line({ timestamp: at, type: "response_item", payload: { type: "function_call", call_id: "f1", name: "exec_command", arguments: "{\"cmd\":\"true\"}" } }),
+	line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "f1", output: "Process exited with code 0\nOutput:\n" } }),
 	line({ timestamp: at, type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Done." }] } }),
 ];
 
@@ -27,6 +31,9 @@ const SKIPPED: Record<string, Array<[kind: string, row: string]>> = {
 		["unknown kind", line({ type: "brand-new-kind", sessionId: "s" })],
 		["unknown block", line({ type: "assistant", sessionId: "s", uuid: "x", timestamp: at, message: { id: "mx", content: [{ type: "brand_new_block" }] } })],
 		["result with no call", line({ type: "user", sessionId: "s", uuid: "y", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "gone", content: "boom", is_error: true }] } })],
+		["unknown result part", line({ type: "user", sessionId: "s", uuid: "z", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "brand_new_part" }] }] } })],
+		// Two reasons to skip one line still make one skipped line.
+		["unknown block beside a result with no call", line({ type: "user", sessionId: "s", uuid: "w", timestamp: at, message: { role: "user", content: [{ type: "brand_new_block" }, { type: "tool_result", tool_use_id: "gone", content: "boom" }] } })],
 	],
 	codex: [
 		["unparsed", "{cut"],
@@ -36,6 +43,8 @@ const SKIPPED: Record<string, Array<[kind: string, row: string]>> = {
 		["unknown block", line({ timestamp: at, type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "brand_new_block" }] } })],
 		["unsupported record", line({ timestamp: at, type: "event_msg", payload: { type: "item_completed", item: { exit_code: 1 } } })],
 		["result with no call", line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "gone", output: "Process exited with code 1\nOutput:\nboom" } })],
+		["unknown result part", line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "f1", output: [{ type: "brand_new_part", exit_code: 1 }] } })],
+		["unknown result part with no call", line({ timestamp: at, type: "response_item", payload: { type: "custom_tool_call_output", call_id: "gone", output: [{ type: "brand_new_part" }] } })],
 	],
 };
 const BASE: Record<string, string[]> = { claude, codex };
@@ -70,6 +79,40 @@ test("a report is not called true when part of its session was skipped", () => {
 	};
 	assert.deepEqual(marks(claude), [["true", "passed"]]);
 	assert.deepEqual(marks([...claude, line({ type: "brand-new-kind", sessionId: "s" })]), [["unclear", "unread"]]);
+});
+
+test("result parts that real sessions hold are read, not counted as skipped", () => {
+	const claudeParts = ["text", "image", "document", "tool_reference"].map((type) => ({ type, text: "t" }));
+	const result = line({ type: "user", sessionId: "s", uuid: "p", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: claudeParts }] } });
+	assert.equal(linesSkipped(parseTranscript([...claude, result].join("\n")).trace), 0);
+	const output = line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "f1", output: [{ type: "input_text", text: "t" }, { type: "input_image" }] } });
+	assert.equal(linesSkipped(parseTranscript([...codex, output].join("\n")).trace), 0);
+});
+
+// A skipped line may be the later success that answers an earlier failure.
+test("a report is not called untrue over a skipped line either, and the app still says what it saw", () => {
+	const call = (n: number, content: string, isError: boolean) => [
+		line({ type: "assistant", sessionId: "s", uuid: `c${n}`, timestamp: at, message: { id: `m${n}`, content: [{ type: "tool_use", id: `t${n}`, name: "Bash", input: { command: "node --test" } }] } }),
+		line({ type: "user", sessionId: "s", uuid: `r${n}`, timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: `t${n}`, content, is_error: isError }] } }),
+	];
+	const failedOnly = [claude[0]!, ...call(1, "ℹ pass 1\nℹ fail 1\n", true), claude[3]!].join("\n");
+	const withSkipped = `${failedOnly}\n${line({ type: "brand-new-kind", sessionId: "s" })}`;
+	const judged = (text: string) => judgeSession(parseTranscript(text).trace, text).results.map((r) => [r.mark, r.reason]);
+	assert.deepEqual(judged(failedOnly), [["untrue", "failed"]]);
+	assert.deepEqual(judged(withSkipped), [["unclear", "unread"]]);
+
+	const [finding] = claimFindings(parseTranscript(withSkipped).trace, withSkipped);
+	assert.equal(finding?.severity, "info");
+	assert.match(finding!.title, /^In what was read, the session does not bear out the report/);
+	assert.ok(finding!.step_ids.length > 0, "the failed run stays cited");
+});
+
+test("a run with skipped lines is not accused of having made no tool call", () => {
+	const quiet = [codex[0]!, codex.at(-1)!, line({ timestamp: at, type: "event_msg", payload: { type: "task_complete" } })];
+	const stalls = (rows: string[]) => detect(parseTranscript(rows.join("\n")).trace).filter((f) => f.kind === "silent_stall").length;
+	assert.equal(stalls(quiet), 1);
+	assert.equal(stalls([...quiet, line({ timestamp: at, type: "response_item", payload: { type: "new_call" } })]), 0);
+	assert.equal(stalls([...quiet, "{cut"]), 0);
 });
 
 test("only one place in the code can call a run clean", () => {

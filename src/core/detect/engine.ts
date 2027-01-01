@@ -10,6 +10,7 @@
  * place rather than scattered as magic numbers across detectors.
  */
 
+import { readWhole } from "../integrity.ts";
 import { ATTR, type Step, type Trace } from "../types.ts";
 import {
 	type Detector,
@@ -302,6 +303,8 @@ const silentStall: Detector = (trace) => {
 	if (trace.run.outcome?.status !== "completed") return [];
 	if (trace.steps.length === 0) return [];
 	if (trace.steps.some((s) => s.kind === "tool_call")) return [];
+	// "No tool call" is a claim about every line: the call may be in one that was skipped.
+	if (!readWhole(trace)) return [];
 	return [
 		{
 			id: "silent_stall",

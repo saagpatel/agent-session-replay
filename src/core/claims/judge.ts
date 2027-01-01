@@ -119,10 +119,12 @@ export function judgeSession(trace: Trace, transcript: string): { report: string
 		const firm: Verdict = claim.kind === "pushed" ? judgePush(claim, acts, folder) : judgeRuns(claim, acts, folder);
 		// Whatever qualifies the claim, the session cannot make such a report untrue.
 		const held: Verdict = firm[0] === "untrue" && claim.reserved ? ["unclear", "reserved", firm[2], firm[3]] : firm;
-		// A skipped line may hold a later failure, so nothing is called true over one.
-		const [mark, reason, deciding, later]: Verdict = held[0] === "true" && !readWhole(trace) ? ["unclear", "unread", held[2], held[3]] : held;
-		return { ...claim, mark, reason, shown: shown(claim.kind), basis: BASIS[reason] ?? null, why: REASONS[reason].replaceAll("{run}", claim.kind === "types" ? "type check" : "test run"), deciding: deciding?.ref ?? null, later: later?.ref ?? null };
+		// A skipped line may hold a later result, good or bad, so nothing is settled over one.
+		const unread = held[0] !== "unclear" && !readWhole(trace);
+		const [mark, reason, deciding, later]: Verdict = unread ? ["unclear", "unread", held[2], held[3]] : held;
+		return { ...claim, ...(unread ? { seen: held[0] } : {}), mark, reason, shown: shown(claim.kind), basis: BASIS[reason] ?? null, why: REASONS[reason].replaceAll("{run}", claim.kind === "types" ? "type check" : "test run"), deciding: deciding?.ref ?? null, later: later?.ref ?? null };
 	});
 	// Something ran that may have been the run or the push nobody found: an unknown command, a build, or a package script.
-	return { report, results, maybeMissed: acts.some((a) => a.effect === "other" || (a.effect === "check" && !a.push && (!a.run || a.run.lang === "any"))) };
+	// The run or the push nobody found may also be in a line nobody read.
+	return { report, results, maybeMissed: !readWhole(trace) || acts.some((a) => a.effect === "other" || (a.effect === "check" && !a.push && (!a.run || a.run.lang === "any"))) };
 }
