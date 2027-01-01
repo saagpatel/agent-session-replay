@@ -209,6 +209,14 @@ export function App() {
 								⚠ {loaded.trace.malformed_lines} unparsed
 							</span>
 						) : null}
+						{loaded.mode === "session" && loaded.trace.unknown_lines ? (
+							<span
+								className="chip chip--warn"
+								title={`${loaded.trace.unknown_lines} transcript line(s) are of a kind this viewer does not know and were not read — this view may under-report`}
+							>
+								⚠ {loaded.trace.unknown_lines} unknown
+							</span>
+						) : null}
 						<button
 							type="button"
 							className="linklike"

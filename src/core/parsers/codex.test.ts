@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { ATTR, type Step } from "../types.ts";
-import { parseCodexEvents } from "./codex.ts";
+import { parseCodexEvents, parseCodexTranscript } from "./codex.ts";
 
 /** Build a Codex rollout envelope { timestamp, type, payload }. */
 let clock = 0;
@@ -706,4 +706,23 @@ test("a completion after a reopened turn still completes the run", () => {
 	]);
 	assert.equal(trace.run.outcome?.status, "completed");
 	assert.equal(trace.run.outcome?.summary, "two");
+});
+
+test("a Codex line of an unknown kind is counted apart from unsupported and unparsed ones", () => {
+	const line = (type: string, payload: unknown = {}) => JSON.stringify({ timestamp: "2027-01-01T00:00:00Z", type, payload });
+	const known = [
+		line("session_meta", { id: "s" }),
+		line("response_item", { type: "reasoning" }),
+		line("event_msg", { type: "token_count" }),
+		line("world_state"),
+		line("token_usage_record"),
+	];
+	assert.equal(parseCodexTranscript(known.join("\n")).unknown_lines, undefined);
+
+	const trace = parseCodexTranscript(
+		[...known, line("brand_new_kind"), line("response_item", { type: "new_call" }),
+			line("event_msg", { type: "new_event" }), line("event_msg", { type: "item_completed" })].join("\n"),
+	);
+	assert.equal(trace.unknown_lines, 3);
+	assert.equal(trace.unsupported_records, 1);
 });

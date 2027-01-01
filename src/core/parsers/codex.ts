@@ -288,6 +288,30 @@ function compactionStep(id: string, ts: string): Step {
 	};
 }
 
+/** Line kinds this parser reads, and the ones it passes over on purpose. `event_msg` records with no
+ * kind, or `item_completed`, are counted apart as unsupported records. */
+const KNOWN_LINES = new Set([
+	"session_meta", "turn_context", "compacted", "token_usage_record", "world_state",
+	"inter_agent_communication_metadata",
+]);
+const KNOWN_ITEMS = new Set([
+	"message", "reasoning", "function_call", "function_call_output", "local_shell_call",
+	"local_shell_call_output", "custom_tool_call", "custom_tool_call_output", "web_search_call",
+	"agent_message", "additional_tools", "configuration_update",
+]);
+const KNOWN_EVENTS = new Set([
+	"item_completed", "token_count", "context_compacted", "task_started", "task_complete", "turn_aborted",
+	"user_message", "agent_message", "agent_reasoning", "thread_settings_applied",
+]);
+
+function unknownLine(ev: Json): boolean {
+	const etype = str(ev["type"]) ?? "";
+	const ptype = str(asObj(ev["payload"])["type"]) ?? "";
+	if (etype === "response_item") return !KNOWN_ITEMS.has(ptype);
+	if (etype === "event_msg") return ptype !== "" && !KNOWN_EVENTS.has(ptype);
+	return !KNOWN_LINES.has(etype);
+}
+
 /** Normalize a list of raw Codex rollout envelopes into a Trace. */
 export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	const events = rawEvents.map(asObj);
@@ -321,6 +345,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	let modeSeq = 0;
 	const turns: NonNullable<Trace["turn_events"]> = [];
 	let untimedLines = 0;
+	const unknownLines = events.filter(unknownLine).length;
 	const typedEvents = events.some((ev) => ev["type"] === "event_msg" && asObj(ev["payload"])["type"] === "user_message");
 	// The file gives a response no id. One is over after a call, a second message or a usage record.
 	let response = 0, spoke = false;
@@ -640,6 +665,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		...(unsupportedRecords ? { unsupported_records: unsupportedRecords } : {}),
 		...(turns.length ? { turn_events: turns } : {}),
 		...(untimedLines ? { untimed_lines: untimedLines } : {}),
+		...(unknownLines ? { unknown_lines: unknownLines } : {}),
 	};
 }
 

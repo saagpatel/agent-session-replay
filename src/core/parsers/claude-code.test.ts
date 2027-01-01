@@ -611,3 +611,20 @@ test("a sidechain with very many records parses without overflowing the call sta
 	const trace = parseClaudeCodeTranscript("{}\n", [`${record}\n`.repeat(150_000)]);
 	assert.equal(trace.malformed_lines, 0);
 });
+
+test("a line of a kind the parser does not know is counted, never passed over in silence", () => {
+	const line = (value: unknown) => JSON.stringify(value);
+	const known = [
+		line({ type: "assistant", uuid: "a", sessionId: "s", message: { content: [] } }),
+		line({ type: "attachment", uuid: "b" }),
+		line({ type: "queue-operation" }),
+	];
+	assert.equal(parseClaudeCodeTranscript(known.join("\n")).unknown_lines, undefined);
+
+	const trace = parseClaudeCodeTranscript(
+		[...known, line({ type: "brand-new-kind" }), line({ no: "type" }), line([1]), "{cut"].join("\n"),
+		[line({ type: "another-new-kind", isSidechain: true })],
+	);
+	assert.equal(trace.unknown_lines, 4);
+	assert.equal(trace.malformed_lines, 1);
+});

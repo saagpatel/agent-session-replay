@@ -62,7 +62,17 @@ for (const s of trace.steps) {
 	cacheRead += num(s, ATTR.CACHE_READ_TOKENS);
 }
 
+const total = [mainText, ...(harness === "codex" ? [] : subTexts)]
+	.flatMap((text) => text.split("\n"))
+	.filter((line) => line.trim()).length;
+const notUnderstood = (trace.malformed_lines ?? 0) + (trace.unsupported_records ?? 0) + (trace.unknown_lines ?? 0);
+
 console.log("=== Agent Session Replay :: real transcript smoke ===");
+console.log(
+	"lines          :",
+	`${total} non-blank, ${total - notUnderstood} read, ${notUnderstood} not understood`,
+	`(${trace.malformed_lines ?? 0} unparsed, ${trace.unsupported_records ?? 0} unsupported, ${trace.unknown_lines ?? 0} unknown kind)`,
+);
 console.log("file           :", path.split("/").slice(-2).join("/"));
 console.log("harness sniff  :", harness);
 console.log("run_id         :", trace.run.run_id);

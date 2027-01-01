@@ -55,6 +55,18 @@ const RESULT_KIND: Record<string, string> = {
 /** A guard/hook denial surfaces as a tool_result error of this shape. */
 const GUARD_RE = /^Blocked \(([^)]+)\):\s*([\s\S]*)$/;
 
+/** Line kinds this parser reads, and the bookkeeping kinds it passes over on purpose. A line of any
+ * other kind, or of none, is counted: a new kind must not look like a session with nothing in it. */
+const KNOWN_LINES = new Set([
+	"assistant", "user", "system", "summary", "permission-mode", "mode",
+	"agent-name", "ai-title", "api-request", "api-request-blob", "api-request-route", "api-request-shape",
+	"artifact-autoreact-ledger", "artifact-comment-monitor", "atis-latch", "attachment", "bridge-session",
+	"call-started", "continued-in", "cost-state", "custom-title", "data-flow-incomplete",
+	"data-flow-records", "derived-from", "file-history-delta", "file-history-snapshot", "frame-link",
+	"last-prompt", "launched", "pr-link", "progress", "queue-operation", "relocated", "result",
+	"session-owner", "started", "tools-used", "worktree-state",
+]);
+
 type Json = Record<string, unknown>;
 
 function asObj(v: unknown): Json {
@@ -534,6 +546,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	const seen = new Set<string>();
 	let untimedLines = 0;
 	const local = localCommands(events);
+	const unknownLines = events.filter((ev) => !KNOWN_LINES.has(str(ev["type"]) ?? "")).length;
 
 	events.forEach((ev, idx) => {
 		const firstStep = steps.length;
@@ -619,6 +632,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 		...(externalParents.length ? { external_parent_ids: externalParents } : {}),
 		...(turns.length ? { turn_events: turns } : {}),
 		...(untimedLines ? { untimed_lines: untimedLines } : {}),
+		...(unknownLines ? { unknown_lines: unknownLines } : {}),
 	};
 }
 

@@ -5,9 +5,11 @@ import type { StepKind, Trace } from "../core/types.ts";
 export function traceIntegritySummary(trace: Trace): string {
 	const malformed = trace.malformed_lines ?? 0;
 	const unsupported = trace.unsupported_records ?? 0;
+	const unknown = trace.unknown_lines ?? 0;
 	return [
 		malformed ? `${malformed} unparsed transcript line${malformed === 1 ? "" : "s"}` : "",
 		unsupported ? `${unsupported} unsupported record${unsupported === 1 ? "" : "s"}` : "",
+		unknown ? `${unknown} line${unknown === 1 ? "" : "s"} of an unknown kind` : "",
 	].filter(Boolean).join(", ");
 }
 
