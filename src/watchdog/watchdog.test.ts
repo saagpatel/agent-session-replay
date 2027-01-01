@@ -1851,3 +1851,35 @@ test("a session whose older helper files were left out counts as partly read", a
 
 	assert.equal((await tick(config, Date.now())).partlyReadSessions, 1);
 });
+
+const unknownLine = `${JSON.stringify({ timestamp: "2026-07-10T11:00:00.000Z", type: "brand_new_kind", payload: {} })}\n`;
+
+test("a tool call seen on a partial read still ends the retry of a silent stall", async () => {
+	const { config, codexRoot } = fixture({}, true);
+	const path = writeCodexSession(codexRoot, codexStallTranscript());
+	const start = Date.now();
+	assert.equal((await tick(config, start + 11 * 60_000)).postFailures, 1);
+
+	const call = [
+		{ timestamp: ts(), type: "response_item", payload: { type: "function_call", call_id: "f1", name: "exec_command", arguments: "{\"cmd\":\"true\"}" } },
+		{ timestamp: ts(), type: "response_item", payload: { type: "function_call_output", call_id: "f1", output: "Process exited with code 0\nOutput:\n" } },
+	];
+	appendFileSync(path, `${call.map((row) => JSON.stringify(row)).join("\n")}\n${unknownLine}`);
+	await tick(config, start + 45 * 60_000);
+
+	assert.deepEqual(postedEvents(config), [], "the disproven alert is not offered again");
+	assert.equal(loadState(config.statePath).sessions[path]?.retries?.["silent_stall@warning"]?.gone, true);
+});
+
+test("a session read only in part by the late retry is counted once", async () => {
+	const { config, claudeRoot } = fixture({}, true);
+	const path = writeCcSession(claudeRoot, ccGrindTranscript(320));
+	const start = Date.now();
+	assert.equal((await tick(config, start)).postFailures, 1);
+
+	appendFileSync(path, `${JSON.stringify({ type: "brand-new-kind", sessionId: "sess-grind" })}\n`);
+	const late = await tick(config, start + 45 * 60_000);
+
+	assert.equal(late.scannedSessions, 0, "the session is outside the scan by now");
+	assert.equal(late.partlyReadSessions, 1);
+});

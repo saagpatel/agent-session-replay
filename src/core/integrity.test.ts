@@ -31,6 +31,8 @@ const SKIPPED: Record<string, Array<[kind: string, row: string]>> = {
 		["unknown kind", line({ type: "brand-new-kind", sessionId: "s" })],
 		["unknown block", line({ type: "assistant", sessionId: "s", uuid: "x", timestamp: at, message: { id: "mx", content: [{ type: "brand_new_block" }] } })],
 		["result with no call", line({ type: "user", sessionId: "s", uuid: "y", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "gone", content: "boom", is_error: true }] } })],
+		["result that is no text and no list", line({ type: "user", sessionId: "s", uuid: "o", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: { type: "brand_new_part", exit_code: 1 } }] } })],
+		["message that is no text and no list", line({ type: "assistant", sessionId: "s", uuid: "o2", timestamp: at, message: { id: "mo", content: { type: "brand_new_block" } } })],
 		["unknown result part", line({ type: "user", sessionId: "s", uuid: "z", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "brand_new_part" }] }] } })],
 		// Two reasons to skip one line still make one skipped line.
 		["unknown block beside a result with no call", line({ type: "user", sessionId: "s", uuid: "w", timestamp: at, message: { role: "user", content: [{ type: "brand_new_block" }, { type: "tool_result", tool_use_id: "gone", content: "boom" }] } })],
@@ -43,6 +45,8 @@ const SKIPPED: Record<string, Array<[kind: string, row: string]>> = {
 		["unknown block", line({ timestamp: at, type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "brand_new_block" }] } })],
 		["unsupported record", line({ timestamp: at, type: "event_msg", payload: { type: "item_completed", item: { exit_code: 1 } } })],
 		["result with no call", line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "gone", output: "Process exited with code 1\nOutput:\nboom" } })],
+		["output that is no text and no list", line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "f1", output: { type: "brand_new_part", exit_code: 1 } } })],
+		["message that is no text and no list", line({ timestamp: at, type: "response_item", payload: { type: "message", role: "assistant", content: { type: "brand_new_block" } } })],
 		["unknown result part", line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "f1", output: [{ type: "brand_new_part", exit_code: 1 }] } })],
 		["unknown result part with no call", line({ timestamp: at, type: "response_item", payload: { type: "custom_tool_call_output", call_id: "gone", output: [{ type: "brand_new_part" }] } })],
 	],

@@ -314,7 +314,9 @@ function unknownLine(ev: Json): boolean {
 		// A message's blocks and a tool output's parts; either can be a list.
 		const payload = asObj(ev["payload"]);
 		const parts = ptype === "message" ? payload["content"] : ptype.endsWith("_output") ? payload["output"] : undefined;
-		return !KNOWN_ITEMS.has(ptype) ||
+		// Read as a string or a list; anything else there is passed over.
+		const unreadable = parts != null && typeof parts !== "string" && !Array.isArray(parts);
+		return !KNOWN_ITEMS.has(ptype) || unreadable ||
 			(Array.isArray(parts) && parts.some((part) => !KNOWN_BLOCKS.has(str(asObj(part)["type"]) ?? "")));
 	}
 	if (etype === "event_msg") return ptype !== "" && !KNOWN_EVENTS.has(ptype);

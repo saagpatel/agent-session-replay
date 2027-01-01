@@ -306,6 +306,9 @@ async function tickWithProgress(
 	const observedKeys = new Map<string, Map<string, Finding> | undefined>();
 	/** Sessions read from their first line to their last, with every sidechain, and no line skipped. */
 	const readWhole = new Set<string>();
+	/** Sessions in which a tool call was seen. That disproves a silent stall, however much else was skipped. */
+	const calledTool = new Set<string>();
+	const readInPart = new Set<string>();
 	/** The time of a finding's last step, for critical ones only. */
 	const lastStepMs = new Map<Finding, number>();
 	const observe = (session: SessionFile, trace: Trace, findings: Finding[], windowed: boolean): void => {
@@ -316,12 +319,17 @@ async function tickWithProgress(
 				own.has(step.step_id) ? Math.max(last, Date.parse(step.ended_at ?? step.started_at) || 0) : last, 0));
 		}
 		observedKeys.set(session.path, new Map(findings.map(finding => [findingKey(finding), finding])));
+		if (trace.steps.some((step) => step.kind === "tool_call")) calledTool.add(session.path);
 		if (!windowed && !session.incomplete && !session.olderSidechains && everyLineRead(trace)) readWhole.add(session.path);
+		else readInPart.add(session.path);
+		// Counted once, whether the scan read it or a late retry did.
+		report.partlyReadSessions = readInPart.size;
 	};
 	/** Only a reading that would have shown the finding proves that it is gone. */
 	const isGone = (session: SessionFile, key: string): boolean => {
 		const keys = observedKeys.get(session.path);
 		if (!keys || keys.has(key)) return false;
+		if (key.startsWith("silent_stall@") && calledTool.has(session.path)) return true;
 		return readWhole.has(session.path) || (key === BUDGET_KEY && !session.incomplete && !session.olderSidechains);
 	};
 	const cancelPlan = (path: string, key: string, reason: string): void => {
@@ -642,7 +650,6 @@ async function tickWithProgress(
 			if (observedKeys.get(session.path)?.has(key) && resumeRetry(state, session.path, key)) dirty = true;
 		}
 		report.findings += findings.length;
-		if (!readWhole.has(session.path)) report.partlyReadSessions += 1;
 		// A write seen during the read is new activity: quiescence counts from it.
 		const quietMs = nowMs - Math.max(session.mtimeMs, observedMtimeMs);
 		// Retain unresolved payloads until status proves safe eviction or a final
