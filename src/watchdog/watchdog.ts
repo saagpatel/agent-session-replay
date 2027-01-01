@@ -538,8 +538,9 @@ async function tickWithProgress(
 					cancelPlan(path, key, "the session no longer shows it");
 					continue;
 				}
-				// A silent stall says something is absent. It is only offered again by a reading that still shows it.
-				if (session && !finding && key.startsWith("silent_stall@")) continue;
+				// A silent stall says something is absent. It is only offered again by a complete reading, made now,
+				// that still shows it; without one the payload waits.
+				if (key.startsWith("silent_stall@") && !(finding && readWhole.has(path))) continue;
 				if (session && finding && liveVerdict(finding, nowMs - session.mtimeMs, config.stallQuietSeconds * 1000) !== "alert") continue;
 				left -= 1;
 				const payload = pendingPayloadFor(state, path, key)!;

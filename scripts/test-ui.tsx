@@ -632,6 +632,12 @@ console.log("UI SSR replay checks passed");
 	const pair = (left: ReturnType<typeof parsed>) => renderToStaticMarkup(<RunDiffView diff={diffRuns(left, ran(1))} leftFile="a" rightFile="b" leftTrace={left} rightTrace={ran(1)} />);
 	assert.match(pair(ran(0)), /Divergence that mattered/);
 	assert.doesNotMatch(pair(cut), /Divergence that mattered/);
+	// The ranking, the words and the reasons rest on no outcome either.
+	assert.match(pair(ran(0)), /comes before the different outcomes/);
+	assert.doesNotMatch(pair(cut), /different outcomes|ended with passing tests/);
+	assert.match(pair(cut), /test result is unclear/);
+	const cutDiff = diffRuns(cut, ran(1));
+	assert.equal(cutDiff.left.verdict, "passed", "the lane still shows what was read");
 	assert.match(appSource, /<FindingsPanel[\s\S]{0,80}findings=\{loaded\.findings\}\s*trace=\{loaded\.trace\}/);
 	assert.match(appSource, /\{loaded\.trace\.unsupported_records\} unsupported/, "the header says why");
 }

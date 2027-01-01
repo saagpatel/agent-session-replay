@@ -1896,3 +1896,35 @@ test("a silent stall is not offered again once a partial read no longer shows it
 
 	assert.deepEqual(postedEvents(config), []);
 });
+
+test("a partly read stall retry is not sent when its folder is gone", async () => {
+	const { config, codexRoot } = fixture({}, true);
+	const path = writeCodexSession(codexRoot, codexStallTranscript());
+	const start = Date.now();
+	assert.equal((await tick(config, start + 11 * 60_000)).postFailures, 1);
+
+	appendFileSync(path, unknownLine);
+	await tick(config, start + 45 * 60_000);
+	rmSync(codexRoot, { recursive: true, force: true });
+	await tick(config, start + 90 * 60_000);
+
+	assert.deepEqual(postedEvents(config), []);
+});
+
+test("a stall seen only in the tail of a long session is not sent late", async () => {
+	const { config, codexRoot } = fixture({}, true);
+	const path = writeCodexSession(codexRoot, codexStallTranscript());
+	const start = Date.now();
+	assert.equal((await tick(config, start + 11 * 60_000)).postFailures, 1);
+
+	// A call early on, then enough later lines that only the tail is read.
+	const row = (type: string, payload: object) => JSON.stringify({ timestamp: ts(), type, payload });
+	const call = row("response_item", { type: "function_call", call_id: "f1", name: "exec_command", arguments: "{}" });
+	const filler = Array.from({ length: 400 }, () => row("world_state", { note: "x".repeat(200) })).join("\n");
+	writeFileSync(path, `${row("session_meta", { id: "run-stall" })}\n${call}\n${filler}\n${codexStallTranscript().split("\n").slice(1).join("\n")}`);
+	config.maxSessionBytes = 20_000;
+	const late = await tick(config, start + 45 * 60_000);
+
+	assert.equal(late.partlyReadSessions, 1);
+	assert.deepEqual(postedEvents(config), []);
+});
