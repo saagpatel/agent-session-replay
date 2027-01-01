@@ -5,7 +5,7 @@
  * that carry something nothing reads yet: a command's exit code, an MCP call, a changed file.
  */
 
-import { byType, every, fields, filled, isObject, list, object, oneOf, passed, text, type Shape } from "./shape.ts";
+import { byType, every, fields, filled, isObject, oneOf, passed, text, type Shape } from "./shape.ts";
 
 const SAID = fields({ type: text, text, ...passed("text_elements") });
 
@@ -14,10 +14,6 @@ const ITEM: Shape = byType({
 	// `delivery` and `questions` are not listed: no other record holds them.
 	AgentMessage: fields({ type: text, id: filled, content: every(SAID, 1), ...passed("phase memory_citation") }),
 	UserMessage: fields({ type: text, id: filled, content: every(SAID, 1), ...passed("client_id") }),
-	CollabAgentToolCall: fields({
-		type: text, id: filled, status: oneOf("completed"), tool: text,
-		sender_thread_id: text, receiver_thread_ids: list, receiver_agents: list, agents_states: object,
-	}),
 	SubAgentActivity: fields({
 		type: text, id: filled, kind: oneOf("started", "interacted", "completed"),
 		...passed("agent_path agent_thread_id model reasoning_effort"),
@@ -61,7 +57,7 @@ export function repeatedItems(events: readonly Record<string, unknown>[]): (item
 			case "ContextCompaction":
 				return compactions-- > 0;
 			default:
-				// A call between agents: the call and what came back are both in the file.
+				// News of another agent holds no result: the call and what came back are both in the file.
 				return calls.has(id) && outputs.has(id);
 		}
 	};

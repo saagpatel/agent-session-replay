@@ -58,7 +58,7 @@ export function ccEvents(
 			timestamp: ts(),
 			message: {
 				role: "assistant",
-				id: `m{i}`,
+				id: `m${i}`,
 				model: "claude-fixture",
 				usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
 				stop_reason: "tool_use",

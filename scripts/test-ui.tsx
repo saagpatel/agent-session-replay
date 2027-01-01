@@ -587,6 +587,11 @@ console.log("UI SSR replay checks passed");
 
 	assert.match(noStepsMessage(parseTranscript(codex).trace, "new.jsonl"), /^No steps parsed from new\.jsonl\. Input may be incomplete: 1 line of an unknown kind\./);
 	assert.match(noStepsMessage(parseTranscript(claude).trace), /^No steps parsed\. Input may be incomplete: 2 lines of an unknown kind\./);
+	// Loading a run to compare says the same as opening a session.
+	const { takeRunFiles } = await import("../src/ui/components/RunDiffLoader.tsx");
+	let refused = "";
+	await takeRunFiles([dropped("new.jsonl", "new.jsonl", codex)], { onRun: () => assert.fail("a file with no steps is not a run"), onError: (message: string) => { refused = message; }, onClearError: () => {} });
+	assert.match(refused, /^No steps parsed from new\.jsonl\. Input may be incomplete: 1 line of an unknown kind\./);
 	// With nothing skipped the message stays as it was.
 	assert.equal(noStepsMessage(parseTranscript("").trace), "No steps parsed. Is this a Claude Code or Codex transcript?");
 	const appSource = readFileSync("src/ui/App.tsx", "utf8");

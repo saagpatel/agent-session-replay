@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 
 import { type Harness, parseTranscript } from "../../core/parse.ts";
 import type { Trace } from "../../core/types.ts";
-import { traceIntegritySummary } from "../format.ts";
+import { noStepsMessage, traceIntegritySummary } from "../format.ts";
 import {
 	combine,
 	type DroppedFile,
@@ -39,7 +39,7 @@ export async function takeRunFiles(
 		}
 		const { harness, trace } = parseTranscript(merged.text);
 		if (trace.steps.length === 0) {
-			onError(`No steps parsed from ${merged.name}. Is it a Claude Code or Codex transcript?`);
+			onError(noStepsMessage(trace, merged.name));
 			return;
 		}
 		onRun({ fileName: merged.name, harness, trace });

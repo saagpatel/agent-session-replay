@@ -1,8 +1,8 @@
 /**
  * The one place that knows whether a transcript was read whole.
  *
- * A skipped line can hold the very failure that was not found. Anything that would call a run clean,
- * passed or the same as another asks here first.
+ * A skipped line can hold the very failure that was not found. The session screen asks here before it
+ * calls a run clean or finished. Claims and Run Diff do not ask yet.
  */
 
 import type { Trace } from "./types.ts";

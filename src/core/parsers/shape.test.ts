@@ -75,7 +75,7 @@ test("an item is read only when the file shows that it repeats another record", 
 		const held = (line["payload"] as { type?: string; item?: { type: string } });
 		if (held.type === "item_completed") kinds.set(held.item!.type, index);
 	}
-	assert.deepEqual([...kinds.keys()].sort(), ["AgentMessage", "CollabAgentToolCall", "ContextCompaction", "Reasoning", "SubAgentActivity", "UserMessage"]);
+	assert.deepEqual([...kinds.keys()].sort(), ["AgentMessage", "ContextCompaction", "Reasoning", "SubAgentActivity", "UserMessage"]);
 	const skipped = (rows: unknown[]) => linesSkipped(read(rows.map((row) => JSON.stringify(row)).join("\n")));
 	for (const [kind, index] of kinds) {
 		// Alone with the session's first line, there is nothing for it to repeat.
@@ -84,4 +84,10 @@ test("an item is read only when the file shows that it repeats another record", 
 	// A kind that says something nothing else says stays skipped, beside a call of the same id or not.
 	const command = { timestamp: "2027-01-01T00:00:59Z", type: "event_msg", payload: { type: "item_completed", item: { type: "CommandExecution", id: "f4", exit_code: 1 } } };
 	assert.equal(skipped([...SESSIONS.codex, command]), 1);
+	// What the other agents' states say is in no other record, so this one stays skipped beside its call.
+	const states = { ...command, payload: { type: "item_completed", item: {
+		type: "CollabAgentToolCall", id: "f4", status: "completed", tool: "send_input", sender_thread_id: "a",
+		receiver_thread_ids: ["b"], receiver_agents: [], agents_states: { b: "failed" },
+	} } };
+	assert.equal(skipped([...SESSIONS.codex, states]), 1);
 });

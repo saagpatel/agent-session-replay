@@ -195,6 +195,8 @@ export function fitsClaudeLine(line: Record<string, unknown>): boolean {
 	if (!LINE_SHAPE(line)) return false;
 	const type = line["type"];
 	if (type !== "user" && type !== "assistant" && type !== "system") return true;
+	// A record of what a tool gave back is read through its result block. Without one it is read by nobody.
+	if (type === "user" && Object.hasOwn(line, "toolUseResult") && !holdsResult(line)) return false;
 	// A line that says whose it is also says what it follows.
 	if (line["isSidechain"] !== undefined && !Object.hasOwn(line, "parentUuid")) return false;
 	// A helper's line says both that it is one and which one.
@@ -219,7 +221,9 @@ const BASH_RESULT = fields({
 });
 
 const AGENT_FIELDS = fields({
-	status: filled,
+	// Any other status is one this parser would show as a step that went well.
+	status: oneOf("completed", "async_launched"),
+	"success?": oneOf(true),
 	agentId: filled,
 	"isAsync?": flag,
 	"resolvedModel?": text,
@@ -228,7 +232,7 @@ const AGENT_FIELDS = fields({
 	"interrupted?": flag,
 	...passed(
 		"adviceNotes agentType background canContinueAgent canReadOutputFile commandName content description harnessNoteCount " +
-		"harnessSectionHash harnessTailCount outputFile pageCounts prompt result savedFilesNote success toolStats toolsUsed " +
+		"harnessSectionHash harnessTailCount outputFile pageCounts prompt result savedFilesNote toolStats toolsUsed " +
 		"toolsUsedLine totalToolUseCount usage worktreeBranch worktreePath",
 	),
 });
@@ -241,14 +245,18 @@ const AGENT_RESULT: Shape = (value) => {
 		(num(value["totalTokens"]) && num(value["totalDurationMs"]));
 };
 
-/** What else a result may say about its call, for the tools whose results differ too much to list. */
-const OTHER_RESULT: Shape = (value) => !isObject(value) ||
-	fields({ "interrupted?": flag, "staleReadFileStateHint?": text }, unread)(value);
+/** What else a result may say about its call, for the tools whose results differ too much to list.
+ * One that reports a failure its call does not show is not understood. */
+const otherResult = (failed: unknown, value: unknown): boolean => {
+	if (!isObject(value)) return true;
+	const ownFailure = value["success"] === false || value["status"] === "failed" || value["status"] === "error";
+	return (failed === true || !ownFailure) && fields({ "interrupted?": flag, "staleReadFileStateHint?": text }, unread)(value);
+};
 
 /** Whether the parser can use what a line says came back from `tool`. */
 export function fitsResult(tool: "bash" | "agent" | "other", failed: unknown, result: unknown): boolean {
 	if (result === undefined) return true;
-	if (tool === "other") return OTHER_RESULT(result);
+	if (tool === "other") return otherResult(failed, result);
 	// A call that failed leaves the error's words in place of the record.
 	if (typeof result === "string") return failed === true;
 	return (tool === "bash" ? BASH_RESULT : AGENT_RESULT)(result);

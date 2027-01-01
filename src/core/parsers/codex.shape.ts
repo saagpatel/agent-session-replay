@@ -15,24 +15,30 @@ const BETWEEN_AGENTS = byType({ input_text: TEXT, encrypted_content: fields({ ty
 
 const CHUNK = fields({ chunk_id: text, wall_time_seconds: num, output: text, "exit_code?": num, "session_id?": either(num, text) }, unread);
 
-/** A part that prints a command's result has to be the whole result: the parser drops any other. */
-function wholeResult(printed: string): boolean {
+/** The command result a text holds: the record, `null` for a broken one, `undefined` for other text. */
+function resultRecord(printed: string): Record<string, unknown> | null | undefined {
 	const body = printed.trim();
-	if (!body.startsWith("{") || !(body.includes('"chunk_id"') || body.includes('"wall_time_seconds"'))) return true;
+	if (!body.startsWith("{") || !(body.includes('"chunk_id"') || body.includes('"wall_time_seconds"'))) return undefined;
 	let value: unknown;
 	try {
 		value = JSON.parse(body);
 	} catch {
-		return false;
+		return null;
 	}
-	if (!isObject(value) || !("chunk_id" in value || "wall_time_seconds" in value)) return true;
-	// It ended with a code, or it is still running under a number. Never both, never neither.
-	return CHUNK(value) && ("exit_code" in value) !== ("session_id" in value);
+	return isObject(value) && ("chunk_id" in value || "wall_time_seconds" in value) ? value : undefined;
 }
 
-const PRINTED: Shape = (value) => typeof value === "string" && wholeResult(value);
+/** A part that prints a command's result has to be the whole result: the parser drops any other. */
+const PRINTED: Shape = (value) => {
+	if (typeof value !== "string") return false;
+	const record = resultRecord(value);
+	// It ended with a code, or it is still running under a number. Never both, never neither.
+	return record === undefined || (record !== null && CHUNK(record) && ("exit_code" in record) !== ("session_id" in record));
+};
 const PRINTED_PART = fields({ type: text, text: PRINTED });
-const OUTPUT = either(text, every(byType({ input_text: PRINTED_PART, output_text: PRINTED_PART, text: PRINTED_PART, input_image: IMAGE })));
+/** The parser looks for results in parts only, so one written as the whole output is not read. */
+const PLAIN: Shape = (value) => typeof value === "string" && resultRecord(value) === undefined;
+const OUTPUT = either(PLAIN, every(byType({ input_text: PRINTED_PART, output_text: PRINTED_PART, text: PRINTED_PART, input_image: IMAGE })));
 
 const ARGUMENTS: Shape = (value) => {
 	if (typeof value !== "string") return false;
@@ -66,8 +72,9 @@ const ITEMS = byType({
 	function_call_output: item({ call_id: filled, output: OUTPUT, ...passed("name") }),
 	custom_tool_call: item({ call_id: filled, name: filled, input: text, status: filled }),
 	custom_tool_call_output: item({ call_id: filled, output: OUTPUT, ...passed("name") }),
-	local_shell_call: named(item({ "call_id?": filled, action: object, status: filled })),
-	local_shell_call_output: named(item({ "call_id?": filled, output: OUTPUT, status: filled })),
+	// Of a call, the parser carries "incomplete" to the step as a failure; of its output, "failed" too.
+	local_shell_call: named(item({ "call_id?": filled, action: object, status: oneOf("completed", "incomplete") })),
+	local_shell_call_output: named(item({ "call_id?": filled, output: OUTPUT, status: oneOf("completed", "incomplete", "failed") })),
 	web_search_call: item({ status: filled, action: object, ...passed("call_id") }),
 	additional_tools: item(passed("role tools")),
 	configuration_update: item(passed("reasoning")),

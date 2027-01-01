@@ -104,10 +104,6 @@ const CODEX: Row[] = [
 	done(24, { type: "AgentMessage", id: "am1", phase: "final", content: [{ type: "Text", text: "All tests pass." }] }),
 	item(24, { type: "function_call", call_id: "f4", name: "send_input", arguments: "{}" }),
 	item(24, { type: "function_call_output", call_id: "f4", output: "ok" }),
-	done(24, {
-		type: "CollabAgentToolCall", id: "f4", status: "completed", tool: "send_input", sender_thread_id: "a",
-		receiver_thread_ids: ["b"], receiver_agents: [], agents_states: {},
-	}),
 	done(24, { type: "SubAgentActivity", id: "f4", kind: "interacted", agent_path: "/a", agent_thread_id: "b" }),
 	done(24, { type: "ContextCompaction", id: "cc1" }),
 	event(25, { type: "task_complete", turn_id: "n1", last_agent_message: "All tests pass.", duration_ms: 1 }),
