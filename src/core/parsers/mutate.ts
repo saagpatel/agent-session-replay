@@ -67,6 +67,7 @@ const CLAUDE: Row[] = [
 const codex = (second: number, type: string, payload: Row): Row => ({ timestamp: at(second), type, payload });
 const item = (second: number, payload: Row) => codex(second, "response_item", payload);
 const event = (second: number, payload: Row) => codex(second, "event_msg", payload);
+const done = (second: number, held: Row) => event(second, { type: "item_completed", thread_id: "t", turn_id: "n1", completed_at_ms: 1, item: held });
 const turn = (second: number, model: string) => codex(second, "turn_context", {
 	model, approval_policy: "never", sandbox_policy: { type: "read-only" }, collaboration_mode: { mode: "default" }, cwd: "/work", turn_id: "n1",
 });
@@ -79,7 +80,9 @@ const CODEX: Row[] = [
 	event(3, { type: "user_message", message: "Run the tests.", images: [] }),
 	item(4, { type: "message", role: "user", content: [{ type: "input_text", text: "Run the tests." }] }),
 	item(5, { type: "message", role: "developer", content: [{ type: "input_text", text: "Be brief." }] }),
-	item(6, { type: "reasoning", summary: [], encrypted_content: "x" }),
+	item(6, { type: "reasoning", id: "r1", summary: [], encrypted_content: "x" }),
+	done(6, { type: "Reasoning", id: "r1", raw_content: [], summary_text: [] }),
+	done(6, { type: "UserMessage", id: "um1", content: [{ type: "text", text: "Run the tests.", text_elements: [] }] }),
 	item(7, { type: "function_call", call_id: "f1", name: "exec_command", arguments: "{\"cmd\":\"node --test\"}", status: "completed" }),
 	item(8, { type: "function_call_output", call_id: "f1", output: "Process exited with code 1\nOutput:\nboom" }),
 	item(9, { type: "custom_tool_call", call_id: "f2", name: "exec", input: "await tools.exec_command({cmd: \"node --test\"})", status: "completed" }),
@@ -97,7 +100,16 @@ const CODEX: Row[] = [
 	turn(21, "another-model"),
 	event(22, { type: "agent_reasoning", text: "made up" }),
 	event(23, { type: "agent_message", message: "All tests pass." }),
-	item(24, { type: "message", role: "assistant", content: [{ type: "output_text", text: "All tests pass.", annotations: [] }] }),
+	item(24, { type: "message", id: "am1", role: "assistant", content: [{ type: "output_text", text: "All tests pass.", annotations: [] }] }),
+	done(24, { type: "AgentMessage", id: "am1", phase: "final", content: [{ type: "Text", text: "All tests pass." }] }),
+	item(24, { type: "function_call", call_id: "f4", name: "send_input", arguments: "{}" }),
+	item(24, { type: "function_call_output", call_id: "f4", output: "ok" }),
+	done(24, {
+		type: "CollabAgentToolCall", id: "f4", status: "completed", tool: "send_input", sender_thread_id: "a",
+		receiver_thread_ids: ["b"], receiver_agents: [], agents_states: {},
+	}),
+	done(24, { type: "SubAgentActivity", id: "f4", kind: "interacted", agent_path: "/a", agent_thread_id: "b" }),
+	done(24, { type: "ContextCompaction", id: "cc1" }),
 	event(25, { type: "task_complete", turn_id: "n1", last_agent_message: "All tests pass.", duration_ms: 1 }),
 ];
 

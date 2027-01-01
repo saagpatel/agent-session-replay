@@ -24,6 +24,7 @@
 import { literalExecCalls } from "../diff/normalize.ts";
 import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
+import { repeatedItems } from "./codex.items.ts";
 import { fitsCodexLine } from "./codex.shape.ts";
 import { keepCall, ownTime } from "./times.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
@@ -328,6 +329,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	let response = 0, spoke = false;
 	const nextResponse = () => { response++; spoke = false; };
 
+	const repeats = repeatedItems(events);
 	let orphan = false;
 	const mergeOutput = (
 		callId: string,
@@ -563,7 +565,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		}
 
 		if (etype === "event_msg") {
-            if (!ptype || ptype === "item_completed") unsupportedRecords++;
+            // An item that only says another record again is not a skipped one.
+            if (!ptype || (ptype === "item_completed" && !(fitsCodexLine(ev) && repeats(p["item"])))) unsupportedRecords++;
 			if (ptype === "token_count") {
 				const usage = asObj(asObj(p["info"])["total_token_usage"]);
 				if (Object.keys(usage).length === 0) return;

@@ -68,3 +68,20 @@ for (const [tool, lines] of Object.entries(SESSIONS)) {
 		assert.deepEqual([...used].sort(), ALLOWED.filter(([, pattern]) => pattern.source.startsWith(`^${tool} `)).map(([why]) => why).sort(), "no allowance is left over");
 	});
 }
+
+test("an item is read only when the file shows that it repeats another record", () => {
+	const kinds = new Map<string, number>();
+	for (const [index, line] of SESSIONS.codex.entries()) {
+		const held = (line["payload"] as { type?: string; item?: { type: string } });
+		if (held.type === "item_completed") kinds.set(held.item!.type, index);
+	}
+	assert.deepEqual([...kinds.keys()].sort(), ["AgentMessage", "CollabAgentToolCall", "ContextCompaction", "Reasoning", "SubAgentActivity", "UserMessage"]);
+	const skipped = (rows: unknown[]) => linesSkipped(read(rows.map((row) => JSON.stringify(row)).join("\n")));
+	for (const [kind, index] of kinds) {
+		// Alone with the session's first line, there is nothing for it to repeat.
+		assert.equal(skipped([SESSIONS.codex[0], SESSIONS.codex[index]]), 1, kind);
+	}
+	// A kind that says something nothing else says stays skipped, beside a call of the same id or not.
+	const command = { timestamp: "2027-01-01T00:00:59Z", type: "event_msg", payload: { type: "item_completed", item: { type: "CommandExecution", id: "f4", exit_code: 1 } } };
+	assert.equal(skipped([...SESSIONS.codex, command]), 1);
+});
