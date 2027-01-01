@@ -67,6 +67,9 @@ const KNOWN_LINES = new Set([
 	"session-owner", "started", "tools-used", "worktree-state",
 ]);
 
+/** Content block types this parser reads or passes over on purpose. A line with any other is counted. */
+const KNOWN_BLOCKS = new Set(["text", "thinking", "redacted_thinking", "tool_use", "tool_result", "image", "document"]);
+
 type Json = Record<string, unknown>;
 
 function asObj(v: unknown): Json {
@@ -546,7 +549,9 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	const seen = new Set<string>();
 	let untimedLines = 0;
 	const local = localCommands(events);
-	const unknownLines = events.filter((ev) => !KNOWN_LINES.has(str(ev["type"]) ?? "")).length;
+	const unknownLines = events.filter((ev) => !KNOWN_LINES.has(str(ev["type"]) ?? "") ||
+		contentBlocks(ev).some((block) => !KNOWN_BLOCKS.has(str(block["type"]) ?? ""))).length;
+	let unsupportedRecords = 0;
 
 	events.forEach((ev, idx) => {
 		const firstStep = steps.length;
@@ -611,6 +616,8 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 			? contentBlocks(event).filter((block) => block["type"] === "tool_result")
 			: [];
 		for (const block of results) mergeResult(toolSteps, block, event, results.length === 1);
+		// A result whose call is not in these files has nowhere to go, failed or not.
+		if (results.some((block) => !toolSteps.has(str(block["tool_use_id"]) ?? ""))) unsupportedRecords++;
 		if (!id || stepIds.has(id)) continue;
 		if (results.length) {
 			if (results.some((block) => !toolSteps.has(str(block["tool_use_id"]) ?? ""))) {
@@ -633,6 +640,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 		...(turns.length ? { turn_events: turns } : {}),
 		...(untimedLines ? { untimed_lines: untimedLines } : {}),
 		...(unknownLines ? { unknown_lines: unknownLines } : {}),
+		...(unsupportedRecords ? { unsupported_records: unsupportedRecords } : {}),
 	};
 }
 

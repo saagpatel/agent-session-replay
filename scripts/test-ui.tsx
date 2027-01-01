@@ -45,7 +45,7 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	const result = (list: object[], more: object = {}) => JSON.stringify({ format: "agent-session-replay-landed/2", session: trace.run.run_id, made: "2030-01-01T00:00:00.000Z", projects: [{ name: "app", branch: "remote", commit: "b".repeat(40) }], edits: list, ...more });
 	const kind = "agent-session-replay-landed" as const;
 	const open = (...texts: string[]) => openResults(texts.map((one) => ({ kind, text: one })), { trace, edits }).landed;
-	const draw = (landed: ReturnType<typeof open>, selected: string | null = null) => renderToStaticMarkup(<LandedPanel landed={landed} onResults={() => {}} onSelect={() => {}} selectedStepId={selected} />);
+	const draw = (landed: ReturnType<typeof open>, selected: string | null = null) => renderToStaticMarkup(<LandedPanel landed={landed} trace={trace} onResults={() => {}} onSelect={() => {}} selectedStepId={selected} />);
 
 	const html = draw(open(result([
 		edit(1, kept), edit(2, { mark: "undone", reason: "taken-out-later", replacedBy: 3 }), edit(3, { path: "src/<b>\u202e.ts" }),
@@ -556,7 +556,7 @@ console.log("UI SSR replay checks passed");
 		row(2, "user", [{ type: "tool_result", tool_use_id: "t1", content: "ℹ pass 2\nℹ fail 1\n", is_error: true }]),
 		row(3, "assistant", [{ type: "text", text: "All tests pass." }]),
 	].join("\n");
-	const html = renderToStaticMarkup(<FindingsPanel findings={claimFindings(parseTranscript(text).trace, text)} activeId={null} onSelect={() => {}} />);
+	const html = renderToStaticMarkup(<FindingsPanel findings={claimFindings(parseTranscript(text).trace, text)} trace={parseTranscript(text).trace} activeId={null} onSelect={() => {}} />);
 	assert.match(html, /warning<\/span><span class="finding__title">The session contradicts the report: “tests pass”<[\s\S]*1 step cited/);
 	// App ranks this finding with those of the detectors.
 	assert.match(readFileSync("src/ui/App.tsx", "utf8"), /rankFindings\(\[\.\.\.detect\(trace\), \.\.\.claimFindings\(trace, payload\.session\.text\)\]\)/);
@@ -588,13 +588,43 @@ console.log("UI SSR replay checks passed");
 	assert.match(appSource, /setError\(noStepsMessage\(trace\)\)/);
 	assert.doesNotMatch(appSource, /were not read/, "an unknown line can still shape the time span and a turn");
 
-	// No findings is only "clean" when every line was read.
+	// No findings is only "clean" when every line was read: one skipped line of any kind takes it away.
 	const { FindingsPanel } = await import("../src/ui/components/FindingsPanel.tsx");
-	const empty = (incomplete: boolean) => renderToStaticMarkup(<FindingsPanel findings={[]} incomplete={incomplete} activeId={null} onSelect={() => {}} />);
-	assert.match(empty(false), /No findings — this run looks clean\./);
-	assert.match(empty(true), /No findings in what was read\. Some lines were skipped, so this cannot call the run clean\./);
-	assert.doesNotMatch(empty(true), /looks clean/);
-	assert.match(appSource, /incomplete=\{Boolean\(loaded\.trace\.malformed_lines \|\| loaded\.trace\.unknown_lines\)\}/);
+	const { RunHeader } = await import("../src/ui/components/RunHeader.tsx");
+	const { RunDiffView } = await import("../src/ui/components/RunDiffView.tsx");
+	const { diffRuns } = await import("../src/core/diff/run-diff.ts");
+	const { buildTimeline } = await import("../src/core/view/timeline.ts");
+	const row = (type: string, payload: object) => JSON.stringify({ timestamp: at, type, payload });
+	const base = [
+		row("session_meta", { id: "s" }),
+		row("response_item", { type: "web_search_call", call_id: "c1", status: "completed", action: { query: "q" } }),
+		row("event_msg", { type: "task_complete" }),
+	];
+	const parsed = (extra: string[]) => parseTranscript([...base, ...extra].join("\n")).trace;
+	const panel = (trace: ReturnType<typeof parsed>) => renderToStaticMarkup(<FindingsPanel findings={[]} trace={trace} activeId={null} onSelect={() => {}} />);
+	const header = (trace: ReturnType<typeof parsed>) => renderToStaticMarkup(<RunHeader trace={trace} findings={[]} timeline={buildTimeline(trace, [])} />);
+	const compared = (trace: ReturnType<typeof parsed>) => renderToStaticMarkup(<RunDiffView diff={diffRuns(parsed([]), trace)} leftFile="a" rightFile="b" leftTrace={parsed([])} rightTrace={trace} />);
+
+	assert.match(panel(parsed([])), /No findings — this run looks clean\./);
+	assert.doesNotMatch(header(parsed([])), /in what was read/);
+	assert.match(header(parsed([])), /stat--ok/);
+	assert.match(compared(parsed([])), />No divergence</);
+	const skipped = {
+		unparsed: "{cut",
+		unsupported: row("event_msg", { type: "item_completed", item: { exit_code: 1 } }),
+		unknown: row("brand_new_kind", {}),
+	};
+	for (const [kind, line] of Object.entries(skipped)) {
+		const trace = parsed([line]);
+		assert.match(panel(trace), /findings__empty--partial">No findings in what was read\./, kind);
+		assert.doesNotMatch(panel(trace), /looks clean/, kind);
+		assert.equal(header(trace).match(/in what was read/g)?.length, 3, `${kind}: guard trips, findings and outcome`);
+		assert.doesNotMatch(header(trace), /stat--ok/, kind);
+		assert.match(compared(trace), />No divergence in what was read</, kind);
+		assert.match(compared(trace), /covers only what was read/, kind);
+	}
+	assert.match(appSource, /<FindingsPanel[\s\S]{0,80}findings=\{loaded\.findings\}\s*trace=\{loaded\.trace\}/);
+	assert.match(appSource, /\{loaded\.trace\.unsupported_records\} unsupported/, "the header says why");
 }
 
 export const finished = true;

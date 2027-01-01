@@ -1,9 +1,11 @@
 import { useRef, useState } from "react";
 
 import { visible, type LandedView } from "../../core/landed/result.ts";
+import { readWhole, scope } from "../../core/integrity.ts";
 import { summarize, summaryLine, type Reason } from "../../core/landed/verdict.ts";
 import type { ResultFile } from "../../core/results.ts";
 import { droppedFiles, filesFromDrop, sortFiles, type DroppedFile } from "./DropZone.tsx";
+import type { Trace } from "../../core/types.ts";
 
 type Edit = LandedView["edits"][number];
 
@@ -67,13 +69,14 @@ function notes({ edits, projects, old, missing }: LandedView): string[] {
 	].filter(Boolean);
 }
 
-function Result({ view, ...rest }: { view: LandedView; selectedStepId: string | null; onSelect: (stepId: string) => void }) {
+function Result({ view, trace, ...rest }: { view: LandedView; trace: Trace; selectedStepId: string | null; onSelect: (stepId: string) => void }) {
 	const { edits, projects, made } = view, list = (mark: string) => edits.filter((edit) => edit.mark === mark);
 	const props = { ...rest, named: projects.length > 1 }, absent = list("absent"), summary = summarize(edits);
 	return (
 		<>
 			{notes(view).map((note) => <p key={note} className="landed__note">{note}</p>)}
-			{!view.old && !view.missing && summary.kept > 0 && summary.kept + summary.outside === edits.length ? <p className="landed__note">Every edit inside a project came to the default branch.</p> : null}
+			{readWhole(trace) ? null : <p className="landed__note">Lines of this session were skipped, so it may hold edits that were not judged.</p>}
+			{!view.old && !view.missing && summary.kept > 0 && summary.kept + summary.outside === edits.length ? <p className="landed__note">Every edit{scope(trace)} inside a project came to the default branch.</p> : null}
 			{absent.length ? <p className="landed__note">“Not on the default branch” says nothing about other branches, open pull requests or anything after the last fetch.</p> : null}
 			<div className="landed__lists">
 				<EditList title="Not on the default branch" edits={absent} {...props} />
@@ -97,7 +100,9 @@ function Result({ view, ...rest }: { view: LandedView; selectedStepId: string | 
 }
 
 /** Which edits reached the default branch, from the file scripts/landed.ts made. The app itself never asks git. */
-export function LandedPanel({ landed, onResults, ...rest }: {
+export function LandedPanel({ landed, trace, onResults, ...rest }: {
+	/** The open session: a line that was skipped may hold an edit. */
+	trace: Trace;
 	/** The result, or why it could not be opened. */
 	landed: LandedView | string | undefined;
 	onResults: (results: ResultFile[]) => void;
@@ -147,7 +152,7 @@ export function LandedPanel({ landed, onResults, ...rest }: {
 					}}
 				/>
 			</div>
-			{view ? <Result view={view} {...rest} /> : null}
+			{view ? <Result view={view} trace={trace} {...rest} /> : null}
 		</section>
 	);
 }

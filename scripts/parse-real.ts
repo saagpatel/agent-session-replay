@@ -11,6 +11,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { detect } from "../src/core/detect/engine.ts";
+import { linesSkipped, noFindings } from "../src/core/integrity.ts";
 import { parseTranscript } from "../src/core/parse.ts";
 import { ATTR, type Step } from "../src/core/types.ts";
 
@@ -65,7 +66,7 @@ for (const s of trace.steps) {
 const total = [mainText, ...(harness === "codex" ? [] : subTexts)]
 	.flatMap((text) => text.split("\n"))
 	.filter((line) => line.trim()).length;
-const notUnderstood = (trace.malformed_lines ?? 0) + (trace.unsupported_records ?? 0) + (trace.unknown_lines ?? 0);
+const notUnderstood = linesSkipped(trace);
 
 console.log("=== Agent Session Replay :: real transcript smoke ===");
 console.log(
@@ -108,7 +109,7 @@ console.log("cache-read tok :", cacheRead.toLocaleString());
 const findings = detect(trace);
 console.log("\n=== ranked findings (where it went wrong) ===");
 if (findings.length === 0) {
-	console.log("(none — clean run)");
+	console.log(noFindings(trace));
 } else {
 	const mark = {
 		critical: "[CRIT]",

@@ -218,6 +218,14 @@ export function App() {
 								⚠ {loaded.trace.unknown_lines} unknown
 							</span>
 						) : null}
+						{loaded.mode === "session" && loaded.trace.unsupported_records ? (
+							<span
+								className="chip chip--warn"
+								title={`${loaded.trace.unsupported_records} record(s) could not be shown and were skipped — this view may under-report`}
+							>
+								⚠ {loaded.trace.unsupported_records} unsupported
+							</span>
+						) : null}
 						<button
 							type="button"
 							className="linklike"
@@ -243,6 +251,7 @@ export function App() {
 					<TimeStripView strip={loaded.strip} />
 					{loaded.edits.size || loaded.beside.landed ? (
 						<LandedPanel
+							trace={loaded.trace}
 							landed={loaded.beside.landed}
 							onResults={(results) => addResults(loaded.trace, results)}
 							onSelect={selectStep}
@@ -261,7 +270,7 @@ export function App() {
 						</div>
 						<FindingsPanel
 							findings={loaded.findings}
-							incomplete={Boolean(loaded.trace.malformed_lines || loaded.trace.unknown_lines)}
+							trace={loaded.trace}
 							activeId={focusedFindingId}
 							onSelect={focusFinding}
 						/>

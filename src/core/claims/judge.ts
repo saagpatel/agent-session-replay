@@ -1,3 +1,4 @@
+import { readWhole } from "../integrity.ts";
 import type { Trace } from "../types.ts";
 import { type Act, collectEvidence, isAfter, isBefore, isInside, isUnder, reach } from "./evidence.ts";
 import { findClaims } from "./find.ts";
@@ -117,7 +118,9 @@ export function judgeSession(trace: Trace, transcript: string): { report: string
 	const results = findClaims(report ?? "").map((claim): ClaimResult => {
 		const firm: Verdict = claim.kind === "pushed" ? judgePush(claim, acts, folder) : judgeRuns(claim, acts, folder);
 		// Whatever qualifies the claim, the session cannot make such a report untrue.
-		const [mark, reason, deciding, later]: Verdict = firm[0] === "untrue" && claim.reserved ? ["unclear", "reserved", firm[2], firm[3]] : firm;
+		const held: Verdict = firm[0] === "untrue" && claim.reserved ? ["unclear", "reserved", firm[2], firm[3]] : firm;
+		// A skipped line may hold a later failure, so nothing is called true over one.
+		const [mark, reason, deciding, later]: Verdict = held[0] === "true" && !readWhole(trace) ? ["unclear", "unread", held[2], held[3]] : held;
 		return { ...claim, mark, reason, shown: shown(claim.kind), basis: BASIS[reason] ?? null, why: REASONS[reason].replaceAll("{run}", claim.kind === "types" ? "type check" : "test run"), deciding: deciding?.ref ?? null, later: later?.ref ?? null };
 	});
 	// Something ran that may have been the run or the push nobody found: an unknown command, a build, or a package script.

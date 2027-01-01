@@ -1,4 +1,6 @@
 import type { Finding, Severity } from "../../core/detect/types.ts";
+import { noFindings, readWhole } from "../../core/integrity.ts";
+import type { Trace } from "../../core/types.ts";
 
 const SEV_VAR: Record<Severity, string> = {
 	critical: "--sev-critical",
@@ -10,11 +12,11 @@ export function FindingsPanel({
 	findings,
 	activeId,
 	onSelect,
-	incomplete = false,
+	trace,
 }: {
 	findings: readonly Finding[];
-	/** Lines of the transcript were skipped, so finding nothing proves less. */
-	incomplete?: boolean;
+	/** The transcript the findings are about: how much of it was read decides what finding none says. */
+	trace: Trace;
 	activeId: string | null;
 	onSelect: (f: Finding) => void;
 }) {
@@ -25,10 +27,8 @@ export function FindingsPanel({
 				<span className="label">{findings.length}</span>
 			</div>
 			{findings.length === 0 ? (
-				<div className={`findings__empty${incomplete ? " findings__empty--partial" : ""}`}>
-					{incomplete
-						? "No findings in what was read. Some lines were skipped, so this cannot call the run clean."
-						: "No findings — this run looks clean."}
+				<div className={`findings__empty${readWhole(trace) ? "" : " findings__empty--partial"}`}>
+					{noFindings(trace)}
 				</div>
 			) : (
 				<div className="findings__list">

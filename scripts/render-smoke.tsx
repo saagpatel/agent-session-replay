@@ -27,7 +27,7 @@ const html = renderToStaticMarkup(
 			onSelect={() => {}}
 			focusedFindingId={null}
 		/>
-		<FindingsPanel findings={findings} activeId={null} onSelect={() => {}} />
+		<FindingsPanel findings={findings} trace={trace} activeId={null} onSelect={() => {}} />
 	</>,
 );
 

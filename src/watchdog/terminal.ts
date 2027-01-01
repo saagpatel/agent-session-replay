@@ -162,7 +162,7 @@ export function terminalStateForReport(
 		can_auto_archive: false,
 		observed_at: observedAt,
 		invocation,
-		message: report.retentionCapReached
+		message: (report.retentionCapReached
 			? "watchdog retention cap reached; operator action required"
 			: discoveryFailure
 				? `watchdog discovery incomplete; ${report.discoveryDiagnostics.length} filesystem diagnostic(s) require operator review`
@@ -170,7 +170,9 @@ export function terminalStateForReport(
 					? "watchdog tick completed with delivery or coverage failures"
 				: dryRun
 					? "watchdog dry run completed without adapter invocation or state writes"
-					: "watchdog tick completed",
+					: "watchdog tick completed") + (report.partlyReadSessions
+			? `; ${report.partlyReadSessions} session(s) had lines it did not read, so finding nothing there is no all-clear`
+			: ""),
 		exit_code: partial ? 1 : 0,
 		discovery_diagnostics: report.discoveryDiagnostics.map((item) => ({ ...item })),
 		duration_ms: durationMs,

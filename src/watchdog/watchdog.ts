@@ -10,6 +10,7 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 
+import { readWhole as everyLineRead } from "../core/integrity.ts";
 import { detect } from "../core/detect/engine.ts";
 import { parseClaudeCodeTranscript } from "../core/parsers/claude-code.ts";
 import { parseCodexTranscript } from "../core/parsers/codex.ts";
@@ -276,6 +277,7 @@ async function tickWithProgress(
 		skippedOversize: 0,
 		skippedUnchanged: 0,
 		parseFailures: 0,
+		partlyReadSessions: 0,
 		findings: 0,
 		alertsPosted: 0,
 		alertsDeduped: 0,
@@ -640,6 +642,7 @@ async function tickWithProgress(
 			if (observedKeys.get(session.path)?.has(key) && resumeRetry(state, session.path, key)) dirty = true;
 		}
 		report.findings += findings.length;
+		if (windowed || !everyLineRead(trace)) report.partlyReadSessions += 1;
 		// A write seen during the read is new activity: quiescence counts from it.
 		const quietMs = nowMs - Math.max(session.mtimeMs, observedMtimeMs);
 		// Retain unresolved payloads until status proves safe eviction or a final

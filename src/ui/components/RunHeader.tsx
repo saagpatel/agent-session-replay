@@ -1,4 +1,5 @@
 import type { Finding } from "../../core/detect/types.ts";
+import { scope } from "../../core/integrity.ts";
 import { ATTR, type Trace } from "../../core/types.ts";
 import type { TimelineView } from "../../core/view/timeline.ts";
 import { fmtCompact, fmtDuration, fmtInt } from "../format.ts";
@@ -51,6 +52,8 @@ export function RunHeader({
 	const criticals = findings.filter((f) => f.severity === "critical").length;
 	const outcome = trace.run.outcome?.status ?? "unknown";
 	const completed = outcome === "completed";
+	// Counts of nothing and a good ending stand only for the lines that were read.
+	const within = scope(trace);
 
 	return (
 		<div className="stats">
@@ -68,18 +71,20 @@ export function RunHeader({
 			<Stat
 				label="Guard trips"
 				value={fmtInt(guards)}
+				sub={within.trim() || undefined}
 				tone={guards > 0 ? "alert" : undefined}
 			/>
 			<Stat
 				label="Findings"
 				value={fmtInt(findings.length)}
-				sub={criticals > 0 ? `${criticals} critical` : "ranked by severity"}
+				sub={criticals > 0 ? `${criticals} critical${within}` : within.trim() || "ranked by severity"}
 				tone={criticals > 0 ? "alert" : undefined}
 			/>
 			<Stat
 				label="Outcome"
 				value={completed ? "completed" : outcome}
-				tone={completed ? "ok" : "alert"}
+				sub={within.trim() || undefined}
+				tone={!completed ? "alert" : within ? undefined : "ok"}
 			/>
 		</div>
 	);

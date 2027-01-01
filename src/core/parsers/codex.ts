@@ -304,10 +304,17 @@ const KNOWN_EVENTS = new Set([
 	"user_message", "agent_message", "agent_reasoning", "thread_settings_applied",
 ]);
 
+/** Content block types of a message that `messageText` reads or that hold no text to read. */
+const KNOWN_BLOCKS = new Set(["input_text", "output_text", "input_image", "text"]);
+
 function unknownLine(ev: Json): boolean {
 	const etype = str(ev["type"]) ?? "";
 	const ptype = str(asObj(ev["payload"])["type"]) ?? "";
-	if (etype === "response_item") return !KNOWN_ITEMS.has(ptype);
+	if (etype === "response_item") {
+		const content = ptype === "message" ? asObj(ev["payload"])["content"] : undefined;
+		return !KNOWN_ITEMS.has(ptype) ||
+			(Array.isArray(content) && content.some((block) => !KNOWN_BLOCKS.has(str(asObj(block)["type"]) ?? "")));
+	}
 	if (etype === "event_msg") return ptype !== "" && !KNOWN_EVENTS.has(ptype);
 	return !KNOWN_LINES.has(etype);
 }
@@ -358,7 +365,8 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		status?: unknown,
 	): void => {
 		const step = toolSteps.get(callId);
-		if (!step) return;
+		// A result whose call is not in the file has nowhere to go, failed or not.
+		if (!step) { unsupportedRecords++; return; }
 		const output = outputText(rawOutput);
 		step.ended_at = when ?? step.ended_at ?? null;
 		if (status === "incomplete" || status === "failed") step.status = "error";

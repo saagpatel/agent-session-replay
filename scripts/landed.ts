@@ -7,6 +7,7 @@ import { closeSync, existsSync, linkSync, openSync, readdirSync, realpathSync, r
 import { homedir } from "node:os";
 import { dirname, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readWhole } from "../src/core/integrity.ts";
 import { parseTranscript } from "../src/core/parse.ts";
 import { sessionEdits } from "../src/core/landed/edits.ts";
 import { visible, writeResult } from "../src/core/landed/result.ts";
@@ -225,6 +226,7 @@ export function judgeSession(path: string, places: Projects) {
 		const wanted = today ? placed.filter((item) => item.project === dir).map(({ edit, path }) => ({ at: edit.at, path })) : [];
 		projects.set(dir, { snapshot: gitSnapshot(dir, today ?? "HEAD", wanted), today });
 	}
+	if (!readWhole(trace)) notes.push("Lines of this session were skipped, so it may hold edits that were not judged.");
 	return { session: trace.run.run_id, verdicts: judgeEdits(placed, projects), notes, compared };
 }
 

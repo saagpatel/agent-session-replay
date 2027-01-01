@@ -1,0 +1,32 @@
+/**
+ * The one place that knows whether a transcript was read whole.
+ *
+ * A skipped line can hold the very failure that was not found. Anything that would call a run clean,
+ * passed or the same as another asks here first.
+ */
+
+import type { Trace } from "./types.ts";
+
+type Counts = Pick<Trace, "malformed_lines" | "unsupported_records" | "unknown_lines">;
+
+/** Lines that did not parse, that the parser could not represent, or that are of a kind it does not know. */
+export function linesSkipped(trace: Counts): number {
+	return (trace.malformed_lines ?? 0) + (trace.unsupported_records ?? 0) + (trace.unknown_lines ?? 0);
+}
+
+/** Every line of every one of these transcripts was read and understood. */
+export function readWhole(...traces: Counts[]): boolean {
+	return traces.every((trace) => linesSkipped(trace) === 0);
+}
+
+/** To put after a result that stands only for the lines that were read. Empty when that is all of them. */
+export function scope(...traces: Counts[]): "" | " in what was read" {
+	return readWhole(...traces) ? "" : " in what was read";
+}
+
+/** What to say when there are no findings. Nothing else in the code may call a run clean. */
+export function noFindings(trace: Counts): string {
+	return readWhole(trace)
+		? "No findings — this run looks clean."
+		: "No findings in what was read. Some lines were skipped, so this cannot call the run clean.";
+}
