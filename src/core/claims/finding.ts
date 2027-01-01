@@ -16,18 +16,8 @@ export function claimFindings(trace: Trace, transcript: string): Finding[] {
 	const { results, maybeMissed } = judgeSession(trace, transcript);
 	return results.flatMap((r): Finding[] => {
 		const nothing = r.reason === "no-run" || r.reason === "no-push";
-		const said = `\u201c${SAID[r.kind]}\u201d`;
-		// Skipped lines keep this from being a contradiction, not from being seen.
-		if (r.seen === "untrue") return [{
-			id: `unbacked_report:${r.kind}`,
-			kind: "unbacked_report",
-			severity: "info",
-			title: `In what was read, the session does not bear out the report: ${said}`,
-			detail: r.why,
-			step_ids: [r.deciding, r.later].flatMap((s) => (s?.stepId ? [s.stepId] : [])),
-			score: 1,
-		}];
 		if (r.mark !== "untrue" && (!nothing || maybeMissed)) return [];
+		const said = `\u201c${SAID[r.kind]}\u201d`;
 		return [{
 			id: `unbacked_report:${r.kind}`,
 			kind: "unbacked_report",

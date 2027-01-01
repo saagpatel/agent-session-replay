@@ -58,7 +58,9 @@ export function ccEvents(
 			timestamp: ts(),
 			message: {
 				role: "assistant",
+				id: `m{i}`,
 				model: "claude-fixture",
+				usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
 				stop_reason: "tool_use",
 				content: [{ type: "tool_use", id, name: tool.name, input }],
 			},
@@ -94,7 +96,9 @@ export function ccEvents(
 		timestamp: ts(),
 		message: {
 			role: "assistant",
+			id: "m-final",
 			model: "claude-fixture",
+			usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
 			stop_reason: opts.finished === false ? "max_tokens" : "end_turn",
 			content: [{ type: "text", text: "Done." }],
 		},
@@ -180,6 +184,7 @@ export function codexEvents(
 							type: "input_text",
 							text: JSON.stringify({
 								chunk_id: `c${i}`,
+								wall_time_seconds: 0.1,
 								exit_code: tool.exit ?? 0,
 								output: tool.exit ? "ℹ pass 1\nℹ fail 1" : "ℹ pass 2\nℹ fail 0",
 							}),

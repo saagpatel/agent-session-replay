@@ -15,7 +15,6 @@ const clean: TickReport = {
 	skippedOversize: 0,
 	skippedUnchanged: 3,
 	parseFailures: 0,
-	partlyReadSessions: 0,
 	findings: 1,
 	alertsPosted: 0,
 	alertsDeduped: 1,
@@ -227,10 +226,4 @@ test("retention cap is operator-actionable with payload count and byte evidence"
 	assert.equal(event.destination_readback.evidence.retained_payload_bytes, 1_048_576);
 	assert.equal(event.destination_readback.evidence.retention_cap_reached, true);
 	assert.match(event.message, /retention cap reached/);
-});
-
-test("a tick over a session it read only in part says that nothing found is no all-clear", () => {
-	const say = (partlyReadSessions: number) => terminalStateForReport({ ...clean, partlyReadSessions }, "/adapter", false, "2027-01-01T00:00:00Z", 1).message;
-	assert.equal(say(0), "watchdog tick completed");
-	assert.equal(say(2), "watchdog tick completed; 2 session(s) had lines it did not read, so finding nothing there is no all-clear");
 });

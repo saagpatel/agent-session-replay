@@ -18,6 +18,7 @@
 
 import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
+import { fitsClaudeLine, fitsResult } from "./claude-code.shape.ts";
 import { keepCall, ownTime } from "./times.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import {
@@ -55,23 +56,6 @@ const RESULT_KIND: Record<string, string> = {
 /** A guard/hook denial surfaces as a tool_result error of this shape. */
 const GUARD_RE = /^Blocked \(([^)]+)\):\s*([\s\S]*)$/;
 
-/** Line kinds this parser reads, and the bookkeeping kinds it passes over on purpose. A line of any
- * other kind, or of none, is counted: a new kind must not look like a session with nothing in it. */
-const KNOWN_LINES = new Set([
-	"assistant", "user", "system", "summary", "permission-mode", "mode",
-	"agent-name", "ai-title", "api-request", "api-request-blob", "api-request-route", "api-request-shape",
-	"artifact-autoreact-ledger", "artifact-comment-monitor", "atis-latch", "attachment", "bridge-session",
-	"call-started", "continued-in", "cost-state", "custom-title", "data-flow-incomplete",
-	"data-flow-records", "derived-from", "file-history-delta", "file-history-snapshot", "frame-link",
-	"last-prompt", "launched", "pr-link", "progress", "queue-operation", "relocated", "result",
-	"session-owner", "started", "tools-used", "worktree-state",
-]);
-
-/** Content block types this parser reads or passes over on purpose. A line with any other is counted. */
-const KNOWN_BLOCKS = new Set(["text", "thinking", "redacted_thinking", "tool_use", "tool_result", "image", "document"]);
-/** The same for the parts inside a tool result. */
-const KNOWN_PARTS = new Set(["text", "image", "document", "tool_reference"]);
-
 type Json = Record<string, unknown>;
 
 function asObj(v: unknown): Json {
@@ -93,22 +77,6 @@ function contentBlocks(ev: Json): Json[] {
 	const content = asObj(ev["message"])["content"];
 	return Array.isArray(content) ? content.map(asObj) : [];
 }
-
-/** Content is read as a string or a list; anything else there holds something this parser passes over. */
-const unreadable = (value: unknown): boolean => value != null && typeof value !== "string" && !Array.isArray(value);
-
-/** A text block or part is read as a string. */
-const unreadText = (block: Json): boolean => block["type"] === "text" && block["text"] != null && typeof block["text"] !== "string";
-
-function unknownBlock(block: Json): boolean {
-	const type = str(block["type"]) ?? "";
-	if (!KNOWN_BLOCKS.has(type) || unreadText(block)) return true;
-	return type === "tool_result" && (unreadable(block["content"]) ||
-		asArr(block["content"]).some((part) => !KNOWN_PARTS.has(str(asObj(part)["type"]) ?? "") || unreadText(asObj(part))));
-}
-
-/** A message is an object; anything else there is passed over whole. */
-const unreadMessage = (message: unknown): boolean => message != null && (typeof message !== "object" || Array.isArray(message));
 
 /** Joined text of a turn whether message.content is a plain string or block list. */
 function contentText(ev: Json): string | undefined {
@@ -567,8 +535,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	const seen = new Set<string>();
 	let untimedLines = 0;
 	const local = localCommands(events);
-	const unknown = new Set(events.filter((ev) => !KNOWN_LINES.has(str(ev["type"]) ?? "") ||
-		unreadMessage(ev["message"]) || unreadable(asObj(ev["message"])["content"]) || contentBlocks(ev).some(unknownBlock)));
+	const unknown = new Set(events.filter((ev) => !fitsClaudeLine(ev)));
 	let unsupportedRecords = 0;
 
 	events.forEach((ev, idx) => {
@@ -634,9 +601,15 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 			? contentBlocks(event).filter((block) => block["type"] === "tool_result")
 			: [];
 		for (const block of results) mergeResult(toolSteps, block, event, results.length === 1);
-		// A result whose call is not in these files has nowhere to go, failed or not.
-		// One line is counted once: one with an unknown part is already among the unknown.
-		if (!unknown.has(event) && results.some((block) => !toolSteps.has(str(block["tool_use_id"]) ?? ""))) unsupportedRecords++;
+		// A line can fit and still not be usable: its call is not in these files, what came back is not what
+		// that tool writes, or one record stands beside two results. One line is counted once.
+		const unusable = (block: Json): boolean => {
+			const step = toolSteps.get(str(block["tool_use_id"]) ?? "");
+			if (!step) return true;
+			const tool = step.kind === "agent" ? "agent" : step.attributes[ATTR.TOOL_NAME] === "Bash" ? "bash" : "other";
+			return !fitsResult(tool, block["is_error"], event["toolUseResult"]);
+		};
+		if (!unknown.has(event) && (results.some(unusable) || (results.length > 1 && event["toolUseResult"] !== undefined))) unsupportedRecords++;
 		if (!id || stepIds.has(id)) continue;
 		if (results.length) {
 			if (results.some((block) => !toolSteps.has(str(block["tool_use_id"]) ?? ""))) {

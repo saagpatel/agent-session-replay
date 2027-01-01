@@ -20,7 +20,6 @@ import { foldRows } from "../../core/diff/fold.ts";
 import { provenlyDifferent } from "../../core/diff/rank.ts";
 import { isFailure } from "../../core/diff/types.ts";
 import type { Trace } from "../../core/types.ts";
-import { scope } from "../../core/integrity.ts";
 import { traceIntegritySummary } from "../format.ts";
 
 export type RunDiffMode = "linear" | "equivalence" | "preservation";
@@ -63,13 +62,13 @@ function withCode(text: string) {
 	);
 }
 
-function LaneHead({ side, fileName, trace }: { side: RunSide; fileName: string; trace?: Trace }) {
+function LaneHead({ side, fileName }: { side: RunSide; fileName: string }) {
 	return (
 		<div className="rd-lane-head">
 			<div className="rd-lane-head__top">
 				<strong>{side.label}</strong>
 				<span className={`rd-verdict rd-verdict--${side.verdict}`}>
-					{VERDICT_TEXT[side.verdict]}{trace ? scope(trace) : ""}
+					{VERDICT_TEXT[side.verdict]}
 				</span>
 			</div>
 			<div className="rd-lane-head__meta">
@@ -183,8 +182,7 @@ const INCOMPLETE_PLAIN: Record<string, string> = {
 	"unclassified-step": "A read, edit, or write could not be tied to a file.",
 	"unknown-mutator-status": "An edit, write, test, run, or similar step has no recorded result.",
 	"alignment-truncated": "The runs are long enough that alignment stopped before the end.",
-	"unsupported-records": "The parser skipped one or more events or results.",
-	"unknown-lines": "The transcript has lines of a kind this viewer does not know.",
+	"unsupported-records": "The parser skipped one or more Codex events.",
 	"malformed-transcript": "The transcript has lines that could not be parsed.",
 	"exec-source-coverage-unknown": "A Codex exec cell may hide steps, so coverage is not proven.",
 };
@@ -360,11 +358,11 @@ function WorkEquivalence({
 						<span className="label">row</span>
 					</div>
 					<div>
-						<LaneHead side={diff.left} fileName={leftFile} trace={leftTrace} />
+						<LaneHead side={diff.left} fileName={leftFile} />
 					</div>
 					<div className="rd-mark" aria-label="relation" />
 					<div>
-						<LaneHead side={diff.right} fileName={rightFile} trace={rightTrace} />
+						<LaneHead side={diff.right} fileName={rightFile} />
 					</div>
 				</div>
 				<div className="rd-grid__body">
@@ -459,8 +457,8 @@ function droppedFile(group: BranchReport["abandoned"][number]): string {
 	return `${targets.length} files`;
 }
 
-function ReportStepList({ steps, showReason = false, within = "" }: { steps: BranchReport["retained"]; showReason?: boolean; within?: string }) {
-	if (steps.length === 0) return <p className="rd-branch__empty">None{within}</p>;
+function ReportStepList({ steps, showReason = false }: { steps: BranchReport["retained"]; showReason?: boolean }) {
+	if (steps.length === 0) return <p className="rd-branch__empty">None</p>;
 	return (
 		<ol className="rd-branch__list">
 			{steps.map((step) => (
@@ -520,10 +518,10 @@ function BranchLane({
 				</ol>
 			</details>
 			<h3>Retained</h3>
-			<ReportStepList steps={report.retained} within={scope(trace)} />
+			<ReportStepList steps={report.retained} />
 			<h3>Attempted and dropped</h3>
 			{report.abandoned.length === 0 ? (
-				<p className="rd-branch__empty">None{scope(trace)}</p>
+				<p className="rd-branch__empty">None</p>
 			) : (
 				<div className="rd-branch__drops">
 					{report.abandoned.map((group) => (
@@ -600,13 +598,11 @@ export function RunDiffView({
 	const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
 	const items = useMemo(() => foldRows(diff.rows, expanded), [diff.rows, expanded]);
 	const flagged = diff.flagged;
-	// What is said about the pair stands only for the lines that were read in both.
-	const within = scope(...[leftTrace, rightTrace].filter((trace) => trace != null));
 	// The row the callout points at: a real fork's pivot, a cosmetic block's start.
 	const markRow = flagged ? (flagged.cosmetic ? flagged.startRow : flagged.pivotRow) : -1;
 	const firstDiff = diff.firstDifferenceRow;
 	// Only call a fork "the divergence that mattered" when the outcomes provably differ.
-	const provenOutcome = !within && provenlyDifferent(diff.left, diff.right);
+	const provenOutcome = provenlyDifferent(diff.left, diff.right);
 	const firstIsElsewhere =
 		firstDiff !== null && flagged !== null && (firstDiff < flagged.startRow || firstDiff > flagged.endRow);
 	const counts = useMemo(() => {
@@ -668,9 +664,9 @@ export function RunDiffView({
 				<div className="rd-callout__head">
 					<span className="label" id="rd-callout-title">
 						{!flagged
-							? `No divergence${within}`
+							? "No divergence"
 							: flagged.cosmetic
-								? `Only cosmetic differences${within} · first at row ${markRow + 1}`
+								? `Only cosmetic differences · first at row ${markRow + 1}`
 								: provenOutcome
 									? `Divergence that mattered · row ${markRow + 1}`
 									: `Biggest change in approach · row ${markRow + 1}`}
@@ -682,7 +678,6 @@ export function RunDiffView({
 					) : null}
 				</div>
 				<p className="rd-callout__text">{withCode(diff.explanation)}</p>
-				{within ? <p className="rd-callout__text">Lines were skipped, so this covers only what was read.</p> : null}
 				<details className="rd-limits">
 					<summary>
 						<span className="rd-experimental">experimental</span> known limits
@@ -719,11 +714,11 @@ export function RunDiffView({
 						<span className="label">row</span>
 					</div>
 					<div>
-						<LaneHead side={diff.left} fileName={leftFile} trace={leftTrace} />
+						<LaneHead side={diff.left} fileName={leftFile} />
 					</div>
 					<div className="rd-mark" aria-label="relation" />
 					<div>
-						<LaneHead side={diff.right} fileName={rightFile} trace={rightTrace} />
+						<LaneHead side={diff.right} fileName={rightFile} />
 					</div>
 				</div>
 				<div className="rd-legend">

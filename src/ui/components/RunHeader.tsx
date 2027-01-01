@@ -52,8 +52,10 @@ export function RunHeader({
 	const criticals = findings.filter((f) => f.severity === "critical").length;
 	const outcome = trace.run.outcome?.status ?? "unknown";
 	const completed = outcome === "completed";
-	// Counts of nothing and a good ending stand only for the lines that were read.
+	// Counts of nothing stand only for the lines that were read, and a good ending does not stand at all:
+	// what a skipped line says about it is not known.
 	const within = scope(trace);
+	const unproven = completed && within !== "";
 
 	return (
 		<div className="stats">
@@ -82,9 +84,9 @@ export function RunHeader({
 			/>
 			<Stat
 				label="Outcome"
-				value={completed ? "completed" : outcome}
-				sub={within.trim() || undefined}
-				tone={!completed ? "alert" : within ? undefined : "ok"}
+				value={unproven ? "can't tell" : outcome}
+				sub={unproven ? `completed${within}` : within.trim() || undefined}
+				tone={!completed ? "alert" : unproven ? undefined : "ok"}
 			/>
 		</div>
 	);

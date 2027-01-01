@@ -10,7 +10,6 @@ export const REASONS = {
 	"passed": "The last {run} was the whole command, exited cleanly, showed no failure, and no change that matters to it is shown after it.",
 	"failed": "The last {run} failed, and no change that matters to it is shown after it.",
 	"edited": "Code was edited after the last good {run}, and no later command could have repeated it.",
-	"unread": "Part of the session was skipped, so what happened in those lines is not known.",
 	"no-run": "The session shows no {run} that this checker can read.",
 	"printed": "A good result was printed, but not by a {run} whose own exit status is shown.",
 	"changed": "Files changed, or may have changed, during or after the last good {run}. The session does not settle whether that matters.",
@@ -75,8 +74,6 @@ export interface ClaimResult extends Claim {
 	reason: ReasonCode;
 	/** The reason as a sentence. */
 	why: string;
-	/** What the lines that were read would say, when skipped ones keep it from being said. */
-	seen?: Mark;
 	/** A good result of the kind of the claim, whichever one it was, is shown before the report. */
 	shown?: boolean;
 	deciding: StepRef | null;

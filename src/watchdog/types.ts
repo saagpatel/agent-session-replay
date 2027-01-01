@@ -104,8 +104,6 @@ export interface TickReport {
 	/** In-window sessions skipped: unchanged mtime and nothing pending. */
 	skippedUnchanged: number;
 	parseFailures: number;
-	/** Parsed sessions with lines nothing read, skipped or outside the window. No finding there is no all-clear. */
-	partlyReadSessions: number;
 	findings: number;
 	alertsPosted: number;
 	alertsDeduped: number;

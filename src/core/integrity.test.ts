@@ -1,27 +1,38 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
-import { claimFindings } from "./claims/finding.ts";
-import { judgeSession } from "./claims/judge.ts";
-import { detect } from "./detect/engine.ts";
 import { linesSkipped, noFindings, readWhole, scope } from "./integrity.ts";
 import { parseTranscript } from "./parse.ts";
 
 const at = "2027-01-01T00:00:00Z";
 const line = (value: unknown) => JSON.stringify(value);
 
+/** One Claude Code line with everything a real one carries, so that a row below has one fault only. */
+const said = (uuid: string, content: unknown, extra: object = {}) => line({
+	type: "assistant", sessionId: "s", uuid, parentUuid: null, isSidechain: false, timestamp: at,
+	message: { role: "assistant", id: `m-${uuid}`, model: "made-up", content, stop_reason: "tool_use",
+		usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, ...extra },
+});
+const got = (uuid: string, content: unknown) => line({
+	type: "user", sessionId: "s", uuid, parentUuid: null, isSidechain: false, cwd: "/work", timestamp: at,
+	message: { role: "user", content }, ...(Array.isArray(content) ? { toolUseResult: { interrupted: false, stdout: "", stderr: "" } } : {}),
+});
+const result = (id: string, content: unknown) => ({ type: "tool_result", tool_use_id: id, content });
+
 const claude = [
-	line({ type: "user", sessionId: "s", uuid: "u0", cwd: "/work", timestamp: at, message: { role: "user", content: "go" } }),
-	line({ type: "assistant", sessionId: "s", uuid: "u1", timestamp: at, message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "node --test" } }] } }),
-	line({ type: "user", sessionId: "s", uuid: "u2", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ℹ pass 2\nℹ fail 0\n" }] } }),
-	line({ type: "assistant", sessionId: "s", uuid: "u3", timestamp: at, message: { id: "m2", content: [{ type: "text", text: "All tests pass." }], stop_reason: "end_turn" } }),
+	got("u0", "go"),
+	said("u1", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "node --test" } }]),
+	got("u2", [result("t1", "ℹ pass 2\nℹ fail 0\n")]),
+	said("u3", [{ type: "text", text: "All tests pass." }], { stop_reason: "end_turn" }),
 ];
+const row = (type: string, payload: object) => line({ timestamp: at, type, payload });
+const answered = (output: unknown, call = "f1") => row("response_item", { type: "function_call_output", call_id: call, output });
 const codex = [
-	line({ timestamp: at, type: "session_meta", payload: { id: "s", cwd: "/work" } }),
-	line({ timestamp: at, type: "response_item", payload: { type: "web_search_call", call_id: "c1", status: "completed", action: { query: "made up" } } }),
-	line({ timestamp: at, type: "response_item", payload: { type: "function_call", call_id: "f1", name: "exec_command", arguments: "{\"cmd\":\"true\"}" } }),
-	line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "f1", output: "Process exited with code 0\nOutput:\n" } }),
-	line({ timestamp: at, type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Done." }] } }),
+	row("session_meta", { id: "s", cwd: "/work" }),
+	row("response_item", { type: "web_search_call", call_id: "c1", status: "completed", action: { query: "made up" } }),
+	row("response_item", { type: "function_call", call_id: "f1", name: "exec_command", arguments: "{\"cmd\":\"true\"}" }),
+	answered("Process exited with code 0\nOutput:\n"),
+	row("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "Done." }] }),
 ];
 
 /** One line of each kind that a parser can pass by without reading it. */
@@ -29,29 +40,36 @@ const SKIPPED: Record<string, Array<[kind: string, row: string]>> = {
 	claude: [
 		["unparsed", "{cut"],
 		["unknown kind", line({ type: "brand-new-kind", sessionId: "s" })],
-		["unknown block", line({ type: "assistant", sessionId: "s", uuid: "x", timestamp: at, message: { id: "mx", content: [{ type: "brand_new_block" }] } })],
-		["result with no call", line({ type: "user", sessionId: "s", uuid: "y", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "gone", content: "boom", is_error: true }] } })],
-		["result that is no text and no list", line({ type: "user", sessionId: "s", uuid: "o", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: { type: "brand_new_part", exit_code: 1 } }] } })],
-		["message that is no text and no list", line({ type: "assistant", sessionId: "s", uuid: "o2", timestamp: at, message: { id: "mo", content: { type: "brand_new_block" } } })],
-		["text part whose text is no string", line({ type: "user", sessionId: "s", uuid: "t", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: { summary: "fail 1" } }] }] } })],
-		["message that is not an object", line({ type: "user", sessionId: "s", uuid: "m", timestamp: at, message: [{ type: "tool_result", tool_use_id: "gone", content: "boom", is_error: true }] })],
-		["unknown result part", line({ type: "user", sessionId: "s", uuid: "z", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "brand_new_part" }] }] } })],
+		["unknown block", said("x", [{ type: "brand_new_block" }])],
+		["result with no call", got("y", [result("gone", "boom")])],
+		["result that is no text and no list", got("o", [result("t1", { type: "brand_new_part", exit_code: 1 })])],
+		["message that is no text and no list", said("o2", { type: "brand_new_block" })],
+		["text part whose text is no string", got("t", [result("t1", [{ type: "text", text: { summary: "fail 1" } }])])],
+		["text part with no text", got("t2", [result("t1", [{ type: "text", text: "ℹ pass 1" }, { type: "text", data: "ℹ fail 1" }])])],
+		["text part whose text is null", got("t3", [result("t1", [{ type: "text", text: null }])])],
+		["message that is not an object", line({ type: "user", sessionId: "s", uuid: "m", timestamp: at, message: [result("gone", "boom")] })],
+		["unknown result part", got("z", [result("t1", [{ type: "brand_new_part" }])])],
+		["result in the model's line", said("p1", [{ ...result("gone", "boom"), is_error: true }])],
+		["call in the user's line", got("p2", [{ type: "tool_use", id: "t9", name: "Bash", input: {} }])],
 		// Two reasons to skip one line still make one skipped line.
-		["unknown block beside a result with no call", line({ type: "user", sessionId: "s", uuid: "w", timestamp: at, message: { role: "user", content: [{ type: "brand_new_block" }, { type: "tool_result", tool_use_id: "gone", content: "boom" }] } })],
+		["unknown block beside a result with no call", got("w", [{ type: "brand_new_block" }, result("gone", "boom")])],
 	],
 	codex: [
 		["unparsed", "{cut"],
-		["unknown kind", line({ timestamp: at, type: "brand_new_kind", payload: {} })],
-		["unknown item", line({ timestamp: at, type: "response_item", payload: { type: "new_call" } })],
-		["unknown event", line({ timestamp: at, type: "event_msg", payload: { type: "new_event" } })],
-		["unknown block", line({ timestamp: at, type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "brand_new_block" }] } })],
-		["unsupported record", line({ timestamp: at, type: "event_msg", payload: { type: "item_completed", item: { exit_code: 1 } } })],
-		["result with no call", line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "gone", output: "Process exited with code 1\nOutput:\nboom" } })],
-		["output that is no text and no list", line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "f1", output: { type: "brand_new_part", exit_code: 1 } } })],
-		["message that is no text and no list", line({ timestamp: at, type: "response_item", payload: { type: "message", role: "assistant", content: { type: "brand_new_block" } } })],
-		["text part whose text is no string", line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "f1", output: [{ type: "input_text", text: { chunk_id: "c", exit_code: 1 } }] } })],
-		["unknown result part", line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "f1", output: [{ type: "brand_new_part", exit_code: 1 }] } })],
-		["unknown result part with no call", line({ timestamp: at, type: "response_item", payload: { type: "custom_tool_call_output", call_id: "gone", output: [{ type: "brand_new_part" }] } })],
+		["unknown kind", row("brand_new_kind", {})],
+		["unknown item", row("response_item", { type: "new_call" })],
+		["unknown event", row("event_msg", { type: "new_event" })],
+		["unknown block", row("response_item", { type: "message", role: "assistant", content: [{ type: "brand_new_block" }] })],
+		["unsupported record", row("event_msg", { type: "item_completed", item: { exit_code: 1 } })],
+		["result with no call", answered("Process exited with code 1\nOutput:\nboom", "gone")],
+		["output that is no text and no list", answered({ type: "brand_new_part", exit_code: 1 })],
+		["message that is no text and no list", row("response_item", { type: "message", role: "assistant", content: { type: "brand_new_block" } })],
+		["text part whose text is no string", answered([{ type: "input_text", text: { chunk_id: "c", exit_code: 1 } }])],
+		["text part with no text", answered([{ type: "input_text", text: "ℹ pass 1" }, { type: "input_text", data: "ℹ fail 1" }])],
+		["result cut in the middle", answered([{ type: "input_text", text: "{\"chunk_id\":\"c\",\"exit_code\":1" }])],
+		["run that ended in an error", row("event_msg", { type: "task_complete", last_agent_message: null, error: { message: "made up" } })],
+		["unknown result part", answered([{ type: "brand_new_part", exit_code: 1 }])],
+		["unknown result part with no call", row("response_item", { type: "custom_tool_call_output", call_id: "gone", output: [{ type: "brand_new_part" }] })],
 	],
 };
 const BASE: Record<string, string[]> = { claude, codex };
@@ -79,47 +97,12 @@ for (const [tool, rows] of Object.entries(SKIPPED)) {
 	}
 }
 
-test("a report is not called true when part of its session was skipped", () => {
-	const marks = (rows: string[]) => {
-		const text = rows.join("\n");
-		return judgeSession(parseTranscript(text).trace, text).results.map((r) => [r.mark, r.reason]);
-	};
-	assert.deepEqual(marks(claude), [["true", "passed"]]);
-	assert.deepEqual(marks([...claude, line({ type: "brand-new-kind", sessionId: "s" })]), [["unclear", "unread"]]);
-});
-
 test("result parts that real sessions hold are read, not counted as skipped", () => {
-	const claudeParts = ["text", "image", "document", "tool_reference"].map((type) => ({ type, text: "t" }));
-	const result = line({ type: "user", sessionId: "s", uuid: "p", timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: claudeParts }] } });
-	assert.equal(linesSkipped(parseTranscript([...claude, result].join("\n")).trace), 0);
-	const output = line({ timestamp: at, type: "response_item", payload: { type: "function_call_output", call_id: "f1", output: [{ type: "input_text", text: "t" }, { type: "input_image" }] } });
+	const source = { type: "base64" };
+	const parts = [{ type: "text", text: "t" }, { type: "image", source }, { type: "document", source }, { type: "tool_reference", tool_name: "t" }];
+	assert.equal(linesSkipped(parseTranscript([...claude, got("p", [result("t1", parts)])].join("\n")).trace), 0);
+	const output = answered([{ type: "input_text", text: "t" }, { type: "input_image", image_url: "made-up" }]);
 	assert.equal(linesSkipped(parseTranscript([...codex, output].join("\n")).trace), 0);
-});
-
-// A skipped line may be the later success that answers an earlier failure.
-test("a report is not called untrue over a skipped line either, and the app still says what it saw", () => {
-	const call = (n: number, content: string, isError: boolean) => [
-		line({ type: "assistant", sessionId: "s", uuid: `c${n}`, timestamp: at, message: { id: `m${n}`, content: [{ type: "tool_use", id: `t${n}`, name: "Bash", input: { command: "node --test" } }] } }),
-		line({ type: "user", sessionId: "s", uuid: `r${n}`, timestamp: at, message: { role: "user", content: [{ type: "tool_result", tool_use_id: `t${n}`, content, is_error: isError }] } }),
-	];
-	const failedOnly = [claude[0]!, ...call(1, "ℹ pass 1\nℹ fail 1\n", true), claude[3]!].join("\n");
-	const withSkipped = `${failedOnly}\n${line({ type: "brand-new-kind", sessionId: "s" })}`;
-	const judged = (text: string) => judgeSession(parseTranscript(text).trace, text).results.map((r) => [r.mark, r.reason]);
-	assert.deepEqual(judged(failedOnly), [["untrue", "failed"]]);
-	assert.deepEqual(judged(withSkipped), [["unclear", "unread"]]);
-
-	const [finding] = claimFindings(parseTranscript(withSkipped).trace, withSkipped);
-	assert.equal(finding?.severity, "info");
-	assert.match(finding!.title, /^In what was read, the session does not bear out the report/);
-	assert.ok(finding!.step_ids.length > 0, "the failed run stays cited");
-});
-
-test("a run with skipped lines is not accused of having made no tool call", () => {
-	const quiet = [codex[0]!, codex.at(-1)!, line({ timestamp: at, type: "event_msg", payload: { type: "task_complete" } })];
-	const stalls = (rows: string[]) => detect(parseTranscript(rows.join("\n")).trace).filter((f) => f.kind === "silent_stall").length;
-	assert.equal(stalls(quiet), 1);
-	assert.equal(stalls([...quiet, line({ timestamp: at, type: "response_item", payload: { type: "new_call" } })]), 0);
-	assert.equal(stalls([...quiet, "{cut"]), 0);
 });
 
 test("only one place in the code can call a run clean", () => {

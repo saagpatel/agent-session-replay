@@ -615,8 +615,11 @@ test("a sidechain with very many records parses without overflowing the call sta
 test("a line of a kind the parser does not know is counted, never passed over in silence", () => {
 	const line = (value: unknown) => JSON.stringify(value);
 	const known = [
-		line({ type: "assistant", uuid: "a", sessionId: "s", message: { content: [] } }),
-		line({ type: "attachment", uuid: "b" }),
+		line({
+			type: "assistant", uuid: "a", sessionId: "s", timestamp: TS1,
+			message: { id: "m", model: "made-up", content: "Done.", stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+		}),
+		line({ type: "attachment", uuid: "b", timestamp: TS1 }),
 		line({ type: "queue-operation" }),
 	];
 	assert.equal(parseClaudeCodeTranscript(known.join("\n")).unknown_lines, undefined);

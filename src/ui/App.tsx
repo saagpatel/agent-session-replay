@@ -213,7 +213,7 @@ export function App() {
 						{loaded.mode === "session" && loaded.trace.unknown_lines ? (
 							<span
 								className="chip chip--warn"
-								title={`${loaded.trace.unknown_lines} transcript line(s) are of a kind this viewer does not know. What they hold may be missing here or only partly shown — this view may under-report`}
+								title={`${loaded.trace.unknown_lines} transcript line(s) hold something this viewer does not fully understand. What they hold may be missing here or only partly shown — this view may under-report`}
 							>
 								⚠ {loaded.trace.unknown_lines} unknown
 							</span>

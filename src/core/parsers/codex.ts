@@ -24,6 +24,7 @@
 import { literalExecCalls } from "../diff/normalize.ts";
 import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
+import { fitsCodexLine } from "./codex.shape.ts";
 import { keepCall, ownTime } from "./times.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import {
@@ -288,45 +289,6 @@ function compactionStep(id: string, ts: string): Step {
 	};
 }
 
-/** Line kinds this parser reads, and the ones it passes over on purpose. `event_msg` records with no
- * kind, or `item_completed`, are counted apart as unsupported records. */
-const KNOWN_LINES = new Set([
-	"session_meta", "turn_context", "compacted", "token_usage_record", "world_state",
-	"inter_agent_communication_metadata",
-]);
-const KNOWN_ITEMS = new Set([
-	"message", "reasoning", "function_call", "function_call_output", "local_shell_call",
-	"local_shell_call_output", "custom_tool_call", "custom_tool_call_output", "web_search_call",
-	"agent_message", "additional_tools", "configuration_update",
-]);
-const KNOWN_EVENTS = new Set([
-	"item_completed", "token_count", "context_compacted", "task_started", "task_complete", "turn_aborted",
-	"user_message", "agent_message", "agent_reasoning", "thread_settings_applied",
-]);
-
-/** Content block types of a message that `messageText` reads or that hold no text to read. */
-const KNOWN_BLOCKS = new Set(["input_text", "output_text", "input_image", "text"]);
-
-function unknownLine(ev: Json): boolean {
-	const etype = str(ev["type"]) ?? "";
-	const ptype = str(asObj(ev["payload"])["type"]) ?? "";
-	if (etype === "response_item") {
-		// A message's blocks and a tool output's parts; either can be a list.
-		const payload = asObj(ev["payload"]);
-		const parts = ptype === "message" ? payload["content"] : ptype.endsWith("_output") ? payload["output"] : undefined;
-		// Read as a string or a list; anything else there is passed over.
-		const unreadable = parts != null && typeof parts !== "string" && !Array.isArray(parts);
-		return !KNOWN_ITEMS.has(ptype) || unreadable ||
-			(Array.isArray(parts) && parts.some((part) => {
-				const { type, text } = asObj(part);
-				// The text of a part is read as a string.
-				return !KNOWN_BLOCKS.has(str(type) ?? "") || (text != null && typeof text !== "string");
-			}));
-	}
-	if (etype === "event_msg") return ptype !== "" && !KNOWN_EVENTS.has(ptype);
-	return !KNOWN_LINES.has(etype);
-}
-
 /** Normalize a list of raw Codex rollout envelopes into a Trace. */
 export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	const events = rawEvents.map(asObj);
@@ -360,7 +322,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	let modeSeq = 0;
 	const turns: NonNullable<Trace["turn_events"]> = [];
 	let untimedLines = 0;
-	const unknownLines = events.filter(unknownLine).length;
+	let unknownLines = 0;
 	const typedEvents = events.some((ev) => ev["type"] === "event_msg" && asObj(ev["payload"])["type"] === "user_message");
 	// The file gives a response no id. One is over after a call, a second message or a usage record.
 	let response = 0, spoke = false;
@@ -641,9 +603,11 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	events.forEach((ev, idx) => {
 		const firstStep = steps.length;
 		orphan = false;
+		const fits = fitsCodexLine(ev), counted = unsupportedRecords;
 		readEvent(ev, idx);
-		// One line is counted once: one with an unknown part is already among the unknown.
-		if (orphan && !unknownLine(ev)) unsupportedRecords++;
+		if (orphan && fits) unsupportedRecords++;
+		// One line is counted once.
+		if (!fits && unsupportedRecords === counted) unknownLines++;
 		const at = ownTime(ev), p = asObj(ev["payload"]), ptype = str(p["type"]);
 		const kind = turnKind(str(ev["type"]), p, typedEvents), speaks = kind === "output" && ptype === "message";
 		if (!at) for (const step of steps.slice(firstStep)) step.attributes[ATTR.CLAUDE_TIMESTAMP_INFERRED] = true;

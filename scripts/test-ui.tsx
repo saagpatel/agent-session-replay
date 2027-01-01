@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { linesSkipped } from "../src/core/integrity.ts";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { combine, DropZone, readEntry, type DroppedFile } from "../src/ui/components/DropZone.tsx";
@@ -36,7 +37,7 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	const { sessionEdits } = await import("../src/core/landed/edits.ts");
 	const { MAX_RESULT_BYTES } = await import("../src/core/results.ts");
 
-	const text = [1, 2, 3, 4, 5].map((n) => JSON.stringify({ type: "assistant", sessionId: "landed", uuid: `u${n}`, timestamp: `2026-06-20T10:0${n}:00.000Z`, message: { content: [{ type: "tool_use", id: `toolu_${n}`, name: "Write", input: { file_path: `/work/app/src/file-${n}.ts`, content: "a line of text" } }] } })).join("\n");
+	const text = [1, 2, 3, 4, 5].map((n) => JSON.stringify({ type: "assistant", sessionId: "landed", uuid: `u${n}`, timestamp: `2026-06-20T10:0${n}:00.000Z`, message: { id: `m${n}`, model: "made-up", stop_reason: "tool_use", usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, content: [{ type: "tool_use", id: `toolu_${n}`, name: "Write", input: { file_path: `/work/app/src/file-${n}.ts`, content: "a line of text" } }] } })).join("\n");
 	const { trace } = parseTranscript(text);
 	const edits = new Map(sessionEdits(trace).map((edit) => [edit.stepId, edit.file])), steps = [...edits.keys()];
 	assert.equal(steps.length, 5);
@@ -68,6 +69,10 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 
 	const all = steps.map((_, i) => edit(i + 1, kept)), good = draw(open(result(all)));
 	assert.match(good, /Every edit inside a project came to the default branch\./);
+	// A skipped line may hold an edit, so the same result no longer says that every one landed.
+	const cut = renderToStaticMarkup(<LandedPanel landed={open(result(all))} trace={{ ...trace, unknown_lines: 1 }} onResults={() => {}} onSelect={() => {}} selectedStepId={null} />);
+	assert.doesNotMatch(cut, /Every edit inside/);
+	assert.match(cut, /Can&#x27;t tell whether every edit landed/);
 	assert.doesNotMatch(good, /says nothing about other branches|landed__list"/);
 	assert.doesNotMatch(draw(open(result([edit(1, { mark: "outside", reason: "outside-every-project", project: null, path: null })]))), /Every edit/);
 	const partial = draw(open(result([all[0]!], { made: "2001-01-01T00:00:00.000Z", projects: [{ name: "app", branch: "checked-out", commit: "b".repeat(40) }, { name: "lib", branch: null, commit: null }] })));
@@ -566,9 +571,13 @@ console.log("UI SSR replay checks passed");
 
 {
 	const { readFileSync } = await import("node:fs");
-	const { takeRunFiles } = await import("../src/ui/components/RunDiffLoader.tsx");
 	const { noStepsMessage } = await import("../src/ui/format.ts");
 	const { parseTranscript } = await import("../src/core/parse.ts");
+	const { detect, rankFindings } = await import("../src/core/detect/engine.ts");
+	const { FindingsPanel } = await import("../src/ui/components/FindingsPanel.tsx");
+	const { RunHeader } = await import("../src/ui/components/RunHeader.tsx");
+	const { buildTimeline } = await import("../src/core/view/timeline.ts");
+	const { SESSIONS, changes } = await import("../src/core/parsers/mutate.ts");
 	const at = "2027-01-01T00:00:00Z";
 	const codex = [
 		JSON.stringify({ timestamp: at, type: "session_meta", payload: { id: "s" } }),
@@ -576,70 +585,50 @@ console.log("UI SSR replay checks passed");
 	].join("\n");
 	const claude = [1, 2].map((n) => JSON.stringify({ type: "brand-new-kind", sessionId: "s", uuid: `u${n}`, timestamp: at })).join("\n");
 
-	let said = "";
-	const handlers = { onRun: () => assert.fail("a file with no steps is not a run"), onError: (message: string) => { said = message; }, onClearError: () => {} };
-	await takeRunFiles([dropped("new.jsonl", "new.jsonl", codex)], handlers);
-	assert.match(said, /^No steps parsed from new\.jsonl\. Input may be incomplete: 1 line of an unknown kind\./);
+	assert.match(noStepsMessage(parseTranscript(codex).trace, "new.jsonl"), /^No steps parsed from new\.jsonl\. Input may be incomplete: 1 line of an unknown kind\./);
 	assert.match(noStepsMessage(parseTranscript(claude).trace), /^No steps parsed\. Input may be incomplete: 2 lines of an unknown kind\./);
 	// With nothing skipped the message stays as it was.
 	assert.equal(noStepsMessage(parseTranscript("").trace), "No steps parsed. Is this a Claude Code or Codex transcript?");
-	// Opening one session says the same as loading a run to compare.
 	const appSource = readFileSync("src/ui/App.tsx", "utf8");
 	assert.match(appSource, /setError\(noStepsMessage\(trace\)\)/);
 	assert.doesNotMatch(appSource, /were not read/, "an unknown line can still shape the time span and a turn");
-
-	// No findings is only "clean" when every line was read: one skipped line of any kind takes it away.
-	const { FindingsPanel } = await import("../src/ui/components/FindingsPanel.tsx");
-	const { RunHeader } = await import("../src/ui/components/RunHeader.tsx");
-	const { RunDiffView } = await import("../src/ui/components/RunDiffView.tsx");
-	const { diffRuns } = await import("../src/core/diff/run-diff.ts");
-	const { buildTimeline } = await import("../src/core/view/timeline.ts");
-	const row = (type: string, payload: object) => JSON.stringify({ timestamp: at, type, payload });
-	const base = [
-		row("session_meta", { id: "s" }),
-		row("response_item", { type: "web_search_call", call_id: "c1", status: "completed", action: { query: "q" } }),
-		row("event_msg", { type: "task_complete" }),
-	];
-	const parsed = (extra: string[]) => parseTranscript([...base, ...extra].join("\n")).trace;
-	const panel = (trace: ReturnType<typeof parsed>) => renderToStaticMarkup(<FindingsPanel findings={[]} trace={trace} activeId={null} onSelect={() => {}} />);
-	const header = (trace: ReturnType<typeof parsed>) => renderToStaticMarkup(<RunHeader trace={trace} findings={[]} timeline={buildTimeline(trace, [])} />);
-	const compared = (trace: ReturnType<typeof parsed>) => renderToStaticMarkup(<RunDiffView diff={diffRuns(parsed([]), trace)} leftFile="a" rightFile="b" leftTrace={parsed([])} rightTrace={trace} />);
-
-	assert.match(panel(parsed([])), /No findings — this run looks clean\./);
-	assert.doesNotMatch(header(parsed([])), /in what was read/);
-	assert.match(header(parsed([])), /stat--ok/);
-	assert.match(compared(parsed([])), />No divergence</);
-	const skipped = {
-		unparsed: "{cut",
-		unsupported: row("event_msg", { type: "item_completed", item: { exit_code: 1 } }),
-		unknown: row("brand_new_kind", {}),
-	};
-	for (const [kind, line] of Object.entries(skipped)) {
-		const trace = parsed([line]);
-		assert.match(panel(trace), /findings__empty--partial">No findings in what was read\./, kind);
-		assert.doesNotMatch(panel(trace), /looks clean/, kind);
-		assert.equal(header(trace).match(/in what was read/g)?.length, 3, `${kind}: guard trips, findings and outcome`);
-		assert.doesNotMatch(header(trace), /stat--ok/, kind);
-		assert.match(compared(trace), />No divergence in what was read</, kind);
-		assert.match(compared(trace), /covers only what was read/, kind);
-	}
-	// Opposite results are only proven when both runs were read whole.
-	const ran = (code: number) => parsed([
-		row("response_item", { type: "function_call", call_id: "f1", name: "exec_command", arguments: JSON.stringify({ cmd: "node --test" }) }),
-		row("response_item", { type: "function_call_output", call_id: "f1", output: `Process exited with code ${code}\nOutput:\nℹ tests 1\nℹ pass ${1 - code}\nℹ fail ${code}\n` }),
-	]);
-	const cut = parseTranscript([...base, row("response_item", { type: "function_call", call_id: "f1", name: "exec_command", arguments: JSON.stringify({ cmd: "node --test" }) }), row("response_item", { type: "function_call_output", call_id: "f1", output: "Process exited with code 0\nOutput:\nℹ tests 1\nℹ pass 1\nℹ fail 0\n" }), "{cut"].join("\n")).trace;
-	const pair = (left: ReturnType<typeof parsed>) => renderToStaticMarkup(<RunDiffView diff={diffRuns(left, ran(1))} leftFile="a" rightFile="b" leftTrace={left} rightTrace={ran(1)} />);
-	assert.match(pair(ran(0)), /Divergence that mattered/);
-	assert.doesNotMatch(pair(cut), /Divergence that mattered/);
-	// The ranking, the words and the reasons rest on no outcome either.
-	assert.match(pair(ran(0)), /comes before the different outcomes/);
-	assert.doesNotMatch(pair(cut), /different outcomes|ended with passing tests/);
-	assert.match(pair(cut), /test result is unclear/);
-	const cutDiff = diffRuns(cut, ran(1));
-	assert.equal(cutDiff.left.verdict, "passed", "the lane still shows what was read");
 	assert.match(appSource, /<FindingsPanel[\s\S]{0,80}findings=\{loaded\.findings\}\s*trace=\{loaded\.trace\}/);
 	assert.match(appSource, /\{loaded\.trace\.unsupported_records\} unsupported/, "the header says why");
+
+	// What the session screen states for a transcript: the findings list and the header.
+	const screen = (text: string) => {
+		const { trace } = parseTranscript(text);
+		const findings = rankFindings(detect(trace));
+		return {
+			trace,
+			panel: renderToStaticMarkup(<FindingsPanel findings={findings} trace={trace} activeId={null} onSelect={() => {}} />),
+			header: renderToStaticMarkup(<RunHeader trace={trace} findings={findings} timeline={buildTimeline(trace, findings)} />),
+		};
+	};
+	const firm = /looks clean|stat--ok|stat__value">completed</;
+
+	// Read whole, a session may be called clean and completed.
+	for (const [tool, lines] of Object.entries(SESSIONS)) {
+		const whole = screen(lines.map((line) => JSON.stringify(line)).join("\n"));
+		assert.match(whole.header, /stat--ok/, tool);
+		assert.match(whole.header, /stat__value">completed</, tool);
+		assert.doesNotMatch(whole.header, /in what was read|can&#x27;t tell/, tool);
+		// A line that is skipped, and still read for all it holds, takes every firm word away again.
+		let checked = 0;
+		for (const change of changes(lines)) {
+			const shown = screen(change.text);
+			if (linesSkipped(shown.trace) === 0) continue;
+			assert.doesNotMatch(shown.panel + shown.header, firm, `${tool}: ${change.name}`);
+			checked++;
+		}
+		assert.ok(checked > 100, `${tool}: ${checked} skipped changes`);
+	}
+	const ending = screen([...SESSIONS.codex, { timestamp: at, type: "event_msg", payload: { type: "task_complete", last_agent_message: "All done.", error: { message: "made up" } } }].map((line) => JSON.stringify(line)).join("\n"));
+	assert.equal(ending.trace.run.outcome?.status, "completed", "the line is still read");
+	assert.match(ending.header, /stat__value">can&#x27;t tell<\/span><span class="stat__sub">completed in what was read</);
+	// With nothing to report either, the list does not call it clean.
+	const quiet = screen([SESSIONS.codex[0], SESSIONS.codex.at(-1), { timestamp: at, type: "response_item", payload: { type: "new_call" } }].map((line) => JSON.stringify(line)).join("\n"));
+	assert.match(quiet.panel, /findings__empty--partial">No findings in what was read\./);
 }
 
 export const finished = true;

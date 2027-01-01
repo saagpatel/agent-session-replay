@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 
 import { visible, type LandedView } from "../../core/landed/result.ts";
-import { readWhole, scope } from "../../core/integrity.ts";
+import { readWhole } from "../../core/integrity.ts";
 import { summarize, summaryLine, type Reason } from "../../core/landed/verdict.ts";
 import type { ResultFile } from "../../core/results.ts";
 import { droppedFiles, filesFromDrop, sortFiles, type DroppedFile } from "./DropZone.tsx";
@@ -75,8 +75,8 @@ function Result({ view, trace, ...rest }: { view: LandedView; trace: Trace; sele
 	return (
 		<>
 			{notes(view).map((note) => <p key={note} className="landed__note">{note}</p>)}
-			{readWhole(trace) ? null : <p className="landed__note">Lines of this session were skipped, so it may hold edits that were not judged.</p>}
-			{!view.old && !view.missing && summary.kept > 0 && summary.kept + summary.outside === edits.length ? <p className="landed__note">Every edit{scope(trace)} inside a project came to the default branch.</p> : null}
+			{readWhole(trace) ? null : <p className="landed__note">Can't tell whether every edit landed: lines of this session were skipped.</p>}
+			{readWhole(trace) && !view.old && !view.missing && summary.kept > 0 && summary.kept + summary.outside === edits.length ? <p className="landed__note">Every edit inside a project came to the default branch.</p> : null}
 			{absent.length ? <p className="landed__note">“Not on the default branch” says nothing about other branches, open pull requests or anything after the last fetch.</p> : null}
 			<div className="landed__lists">
 				<EditList title="Not on the default branch" edits={absent} {...props} />

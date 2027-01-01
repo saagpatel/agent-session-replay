@@ -183,10 +183,7 @@ const CASES: Case[] = [
 	["a repository made with its first push", "true: pushed", [sh("gh repo create demo --source=. --push", "To example.test:o/r.git\n * [new branch]      HEAD -> main")], PUSHED],
 ];
 for (const [name, want, calls, report] of CASES) test(`${name}: ${want}`, () => assert.equal(verdict(calls, report), want));
-// `unread` comes from the file, not from the calls: a good run in a session with a skipped line.
-const skipped = (report: string) => `${session([ok], report)}\n${JSON.stringify({ type: "brand-new-kind", sessionId: "s" })}`;
-test("a clean whole run in a session with a skipped line: unclear: unread", () => assert.deepEqual(judge(skipped("All tests pass.")).map((r) => [r.mark, r.reason, r.shown]), [["unclear", "unread", true]]));
-test("every reason has a case", () => assert.deepEqual([...new Set(CASES.map((c) => c[1].split(": ")[1])), "unread"].sort(), Object.keys(REASONS).sort()));
+test("every reason has a case", () => assert.deepEqual([...new Set(CASES.map((c) => c[1].split(": ")[1]))].sort(), Object.keys(REASONS).sort()));
 
 test("whether a good run or push is shown does not hang on the reason", () => {
 	const stopped = sh("pnpm test", "", { stop: true }), going = sh("pnpm test", "", { bg: true }), headed = sh("npx tsc --noEmit | head"), rejected = sh("git push", NO, { fail: true }), quiet = sh("git push -q"), empty = sh("node --test"), LIST = "All tests pass.";
@@ -197,7 +194,7 @@ test("whether a good run or push is shown does not hang on the reason", () => {
 		["no-push", PUSHED, null, [ok]], ["no-proof", PUSHED, [push, quiet], [quiet]], ["background", PUSHED, [push, sh("git push", "", { bg: true })], [sh("git push", "", { bg: true })]], ["rejected-unsure", PUSHED, [push, rejected], [rejected, sh("./ship.sh")]], ["other-branch", "Pushed to main.", [push], null], ["commit-unsure", PUSHED, [push, sh("git merge main")], null],
 	];
 	for (const [reason, report, shown, notShown] of table) for (const [calls, want] of [[shown, true], [notShown, false]] as const) if (calls) { const [r] = judge(session(calls, report)); assert.deepEqual([r?.mark, r?.reason, r?.shown], ["unclear", reason, want], `${reason} ${want}`); }
-	assert.deepEqual(Object.keys(REASONS).filter((reason) => !table.some((row) => row[0] === reason)), ["passed", "failed", "edited", "unread", "pushed", "rejected", "committed"], "only a firm verdict, and a skipped line, have no row");
+	assert.deepEqual(Object.keys(REASONS).filter((reason) => !table.some((row) => row[0] === reason)), ["passed", "failed", "edited", "pushed", "rejected", "committed"], "only a firm verdict has no row");
 	// A helper's run that ended after the report was not on screen before it.
 	assert.deepEqual([4_000, 6_000].map((until) => judge(session([{ ...ok, helper: true, until }], "The e2e tests pass."))[0]?.shown), [true, false]);
 	assert.equal(judge(session([{ ...ok, at: NaN }, edit()], LIST))[0]?.shown, true, "without times it may have been");

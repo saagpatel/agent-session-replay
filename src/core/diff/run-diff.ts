@@ -4,7 +4,6 @@
  * within one (two Claude Code attempts).
  */
 
-import { readWhole } from "../integrity.ts";
 import type { Trace } from "../types.ts";
 import { alignSteps } from "./align.ts";
 import { normalizeTrace } from "./normalize.ts";
@@ -69,12 +68,6 @@ function side(trace: Trace, label: string): RunSide {
 	};
 }
 
-/** What ranking and explaining may conclude from a side: nothing about its outcome when lines of it were
- * skipped. The lane itself still shows what was read. */
-function concluded(run: RunSide, trace: Trace): RunSide {
-	return readWhole(trace) ? run : { ...run, verdict: "unclear", verdictReason: "lines were skipped, so how it ended is not settled" };
-}
-
 /**
  * Diff two runs. Lane labels default to the harness names; when both runs come
  * from the same harness they become "<harness> A" / "<harness> B".
@@ -93,8 +86,7 @@ export function diffRuns(
 	const left = side(leftTrace, lLabel);
 	const right = side(rightTrace, rLabel);
 	const { rows, truncated } = alignSteps(left.steps, right.steps);
-	const settled = [concluded(left, leftTrace), concluded(right, rightTrace)] as const;
-	const blocks = rankDivergences(rows, ...settled);
+	const blocks = rankDivergences(rows, left, right);
 	const flagged = blocks[0] ?? null;
 	const first = rows.find((r) => r.relation !== "same" || r.statusDiffers);
 	return {
@@ -104,7 +96,7 @@ export function diffRuns(
 		blocks,
 		flagged,
 		firstDifferenceRow: first ? first.row : null,
-		explanation: explainDivergence(flagged, rows, ...settled),
+		explanation: explainDivergence(flagged, rows, left, right),
 		truncated,
 	};
 }

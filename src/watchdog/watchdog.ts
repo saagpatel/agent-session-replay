@@ -10,7 +10,6 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 
-import { readWhole as everyLineRead } from "../core/integrity.ts";
 import { detect } from "../core/detect/engine.ts";
 import { parseClaudeCodeTranscript } from "../core/parsers/claude-code.ts";
 import { parseCodexTranscript } from "../core/parsers/codex.ts";
@@ -277,7 +276,6 @@ async function tickWithProgress(
 		skippedOversize: 0,
 		skippedUnchanged: 0,
 		parseFailures: 0,
-		partlyReadSessions: 0,
 		findings: 0,
 		alertsPosted: 0,
 		alertsDeduped: 0,
@@ -304,11 +302,8 @@ async function tickWithProgress(
 	const sessionsByPath = new Map(sessions.map(session => [session.path, session]));
 	// Missing observations (including parse failures) cannot prove resolution.
 	const observedKeys = new Map<string, Map<string, Finding> | undefined>();
-	/** Sessions read from their first line to their last, with every sidechain, and no line skipped. */
+	/** Sessions read from their first line to their last, with every sidechain. */
 	const readWhole = new Set<string>();
-	/** Sessions in which a tool call was seen. That disproves a silent stall, however much else was skipped. */
-	const calledTool = new Set<string>();
-	const readInPart = new Set<string>();
 	/** The time of a finding's last step, for critical ones only. */
 	const lastStepMs = new Map<Finding, number>();
 	const observe = (session: SessionFile, trace: Trace, findings: Finding[], windowed: boolean): void => {
@@ -319,17 +314,12 @@ async function tickWithProgress(
 				own.has(step.step_id) ? Math.max(last, Date.parse(step.ended_at ?? step.started_at) || 0) : last, 0));
 		}
 		observedKeys.set(session.path, new Map(findings.map(finding => [findingKey(finding), finding])));
-		if (trace.steps.some((step) => step.kind === "tool_call")) calledTool.add(session.path);
-		if (!windowed && !session.incomplete && !session.olderSidechains && everyLineRead(trace)) readWhole.add(session.path);
-		else readInPart.add(session.path);
-		// Counted once, whether the scan read it or a late retry did.
-		report.partlyReadSessions = readInPart.size;
+		if (!windowed && !session.incomplete && !session.olderSidechains) readWhole.add(session.path);
 	};
 	/** Only a reading that would have shown the finding proves that it is gone. */
 	const isGone = (session: SessionFile, key: string): boolean => {
 		const keys = observedKeys.get(session.path);
 		if (!keys || keys.has(key)) return false;
-		if (key.startsWith("silent_stall@") && calledTool.has(session.path)) return true;
 		return readWhole.has(session.path) || (key === BUDGET_KEY && !session.incomplete && !session.olderSidechains);
 	};
 	const cancelPlan = (path: string, key: string, reason: string): void => {
@@ -538,9 +528,6 @@ async function tickWithProgress(
 					cancelPlan(path, key, "the session no longer shows it");
 					continue;
 				}
-				// A silent stall says something is absent. It is only offered again by a complete reading, made now,
-				// that still shows it; without one the payload waits.
-				if (key.startsWith("silent_stall@") && !(finding && readWhole.has(path))) continue;
 				if (session && finding && liveVerdict(finding, nowMs - session.mtimeMs, config.stallQuietSeconds * 1000) !== "alert") continue;
 				left -= 1;
 				const payload = pendingPayloadFor(state, path, key)!;

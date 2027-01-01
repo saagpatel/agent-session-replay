@@ -713,7 +713,7 @@ test("a Codex line of an unknown kind is counted apart from unsupported and unpa
 	const known = [
 		line("session_meta", { id: "s" }),
 		line("response_item", { type: "reasoning" }),
-		line("event_msg", { type: "token_count" }),
+		line("event_msg", { type: "token_count", info: null }),
 		line("world_state"),
 		line("token_usage_record"),
 	];

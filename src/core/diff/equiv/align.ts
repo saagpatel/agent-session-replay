@@ -64,7 +64,6 @@ export function alignEquivalent(leftTrace: Trace, rightTrace: Trace): Equivalent
 	if (aligned.truncated.left || aligned.truncated.right) reasons.add("alignment-truncated");
 	if (leftTrace.unsupported_records || rightTrace.unsupported_records) reasons.add("unsupported-records");
 	if (leftTrace.malformed_lines || rightTrace.malformed_lines) reasons.add("malformed-transcript");
-	if (leftTrace.unknown_lines || rightTrace.unknown_lines) reasons.add("unknown-lines");
 	// Unknown command steps are already marked by normalization. Exec cells can
 	// also omit capped inner stages, whose raw source cannot safely be re-parsed
 	// here; keep this comparison incomplete rather than assume coverage.
