@@ -537,12 +537,18 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	let untimedLines = 0;
 	const local = localCommands(events);
 	const reports: NonNullable<Trace["reports"]> = {};
-	// A copy of a line, as resumed sessions hold, reports nothing new.
+	// A copy of a line, as resumed sessions hold, reports nothing new. Only the same line is a copy.
 	const heardFrom = new Set<string>();
 	const unknown = new Set(events.filter((ev) => {
-		const id = str(ev["uuid"]), again = id !== undefined && heardFrom.has(id);
-		if (id !== undefined) heardFrom.add(id);
-		return !hear(() => fitsClaudeLine(ev), again ? {} : reports);
+		const said: NonNullable<Trace["reports"]> = {};
+		const fits = hear(() => fitsClaudeLine(ev), said);
+		const kinds = Object.entries(said) as Array<[keyof typeof said, number]>;
+		if (kinds.length) {
+			const line = JSON.stringify(ev);
+			if (!heardFrom.has(line)) for (const [kind, count] of kinds) reports[kind] = (reports[kind] ?? 0) + count;
+			heardFrom.add(line);
+		}
+		return !fits;
 	}));
 	let unsupportedRecords = 0;
 

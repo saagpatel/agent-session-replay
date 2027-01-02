@@ -197,6 +197,13 @@ test("nothing is repeated where there is nothing to say, or for a line that was 
 	assert.equal(alsoReports(resumed), "This session also reports: 1 turn aborted.");
 });
 
+test("a copied line is said once, and another line under the same id is said too", () => {
+	const denied = refused({ toolDenialKind: "user-rejected" });
+	const hooked = attached({ type: "hook_cancelled" }), seen = attached({ type: "diagnostics" });
+	const { trace } = parseTranscript([...claude, denied, denied, hooked, seen].join("\n"));
+	assert.equal(alsoReports(trace), "This session also reports: 1 tool call denied or stopped, 1 hook that blocked or failed, 1 set of editor diagnostics.");
+});
+
 test("only one place in the code can call a run clean", () => {
 	const roots = [new URL("../", import.meta.url), new URL("../../scripts/", import.meta.url)];
 	const sayers = roots.flatMap((root) =>
