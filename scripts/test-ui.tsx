@@ -64,15 +64,15 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	assert.match(html, /1 edit has no step in the open files\./);
 	assert.equal(html.match(/aria-current="true"/g)?.length, 1);
 	assert.match(html, /aria-label="Edit 2, src\/file-2\.ts" aria-current="true"/);
-	assert.doesNotMatch(html, /before the session ended|not in the result|no remote|Every edit/);
+	assert.doesNotMatch(html, /before the session ended|not in the result|no remote|every one inside/);
 
 	const all = steps.map((_, i) => edit(i + 1, kept)), good = draw(open(result(all)));
-	assert.match(good, /Every edit inside a project came to the default branch\./);
+	assert.match(good, /Of the edits shown here, every one inside a project came to the default branch\./);
 	assert.doesNotMatch(good, /says nothing about other branches|landed__list"/);
-	assert.doesNotMatch(draw(open(result([edit(1, { mark: "outside", reason: "outside-every-project", project: null, path: null })]))), /Every edit/);
+	assert.doesNotMatch(draw(open(result([edit(1, { mark: "outside", reason: "outside-every-project", project: null, path: null })]))), /every one inside/);
 	const partial = draw(open(result([all[0]!], { made: "2001-01-01T00:00:00.000Z", projects: [{ name: "app", branch: "checked-out", commit: "b".repeat(40) }, { name: "lib", branch: null, commit: null }] })));
 	for (const note of [/made before the session ended/, /4 edits of this session are not in the result/, /app has no remote/, /lib has no known default branch/]) assert.match(partial, note);
-	for (const page of [partial, draw(open(result([all[0]!]))), draw(open(result(all, { made: "2001-01-01T00:00:00.000Z" })))]) assert.doesNotMatch(page, /Every edit/, "an old result, or one that lacks edits, does not speak for all of them");
+	for (const page of [partial, draw(open(result([all[0]!]))), draw(open(result(all, { made: "2001-01-01T00:00:00.000Z" })))]) assert.doesNotMatch(page, /every one inside/, "an old result, or one that lacks edits, does not speak for all of them");
 	assert.match(draw(open(result([], { projects: [] }))), /The result has no edits\. Only Edit, MultiEdit and Write calls are judged\./);
 	assert.match(draw(open(result([edit(1, {}), edit(2, {})], { projects: [{ name: "app", branch: null, commit: null }, { name: "lib", branch: null, commit: null }] }))), /<code>app: src\/file-1/);
 	assert.match(draw(open(result([edit(1, { mark: "unknown", reason: "call-without-result" })]))), /The session has no result for this call, so nobody knows whether the file was changed\./);
@@ -560,6 +560,18 @@ console.log("UI SSR replay checks passed");
 	assert.match(html, /warning<\/span><span class="finding__title">The session contradicts the report: “tests pass”<[\s\S]*1 step cited/);
 	// App ranks this finding with those of the detectors.
 	assert.match(readFileSync("src/ui/App.tsx", "utf8"), /rankFindings\(\[\.\.\.detect\(trace\), \.\.\.claimFindings\(trace, payload\.session\.text\)\]\)/);
+}
+
+// ---- Finding nothing is not proof that nothing failed -----------------------
+
+{
+	const { readFileSync } = await import("node:fs");
+	const { FindingsPanel } = await import("../src/ui/components/FindingsPanel.tsx");
+	const empty = renderToStaticMarkup(<FindingsPanel findings={[]} activeId={null} onSelect={() => {}} />);
+	assert.match(empty, /No findings to show\. That doesn&#x27;t prove nothing failed\./);
+	const command = readFileSync("scripts/parse-real.ts", "utf8");
+	assert.match(command, /\(no findings to show; that doesn't prove nothing failed\)/);
+	for (const said of [empty, command]) assert.doesNotMatch(said, /looks clean|clean run/);
 }
 
 export const finished = true;
