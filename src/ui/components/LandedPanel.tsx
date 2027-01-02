@@ -73,7 +73,7 @@ function Result({ view, ...rest }: { view: LandedView; selectedStepId: string | 
 	return (
 		<>
 			{notes(view).map((note) => <p key={note} className="landed__note">{note}</p>)}
-			{!view.old && !view.missing && summary.kept > 0 && summary.kept + summary.outside === edits.length ? <p className="landed__note">Every edit inside a project came to the default branch.</p> : null}
+			{!view.old && !view.missing && summary.kept > 0 && summary.kept + summary.outside === edits.length ? <p className="landed__note">Of the edits shown here, every one inside a project came to the default branch.</p> : null}
 			{absent.length ? <p className="landed__note">“Not on the default branch” says nothing about other branches, open pull requests or anything after the last fetch.</p> : null}
 			<div className="landed__lists">
 				<EditList title="Not on the default branch" edits={absent} {...props} />

@@ -98,7 +98,7 @@ console.log("cache-read tok :", cacheRead.toLocaleString());
 const findings = detect(trace);
 console.log("\n=== ranked findings (where it went wrong) ===");
 if (findings.length === 0) {
-	console.log("(none — clean run)");
+	console.log("(no findings to show; that doesn't prove nothing failed)");
 } else {
 	const mark = {
 		critical: "[CRIT]",

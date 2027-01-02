@@ -23,7 +23,7 @@ export function FindingsPanel({
 			</div>
 			{findings.length === 0 ? (
 				<div className="findings__empty">
-					No findings — this run looks clean.
+					No findings to show. That doesn't prove nothing failed.
 				</div>
 			) : (
 				<div className="findings__list">
