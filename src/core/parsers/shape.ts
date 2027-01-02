@@ -7,6 +7,8 @@
  * yet cannot slip through for being unknown.
  */
 
+import type { Note } from "../types.ts";
+
 export type Shape = (value: unknown) => boolean;
 
 export const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -42,6 +44,32 @@ const told = (name: string, value: unknown): boolean => !tells(name) || harmless
 type Fields = Record<string, Shape>;
 
 /** An object with these fields and no others. A name ending in `?` may be left out. */
+/** What the line being looked at reports, each kind at its largest on that line. */
+let heard: Map<Note, number> | undefined;
+export const note = (kind: Note, count = 1): void => {
+	heard?.set(kind, Math.max(heard.get(kind) ?? 0, count));
+};
+
+/** A field the viewer understands and repeats on the screen, so the line is not skipped for it. The
+ * one declaration accepts the value and counts it, so nothing can be accepted and left unsaid. */
+export function says(kind: Note, shape: Shape = unread): Shape {
+	return aside((value) => {
+		if (!shape(value)) return false;
+		if (!harmless(value)) note(kind, Array.isArray(value) ? value.length : 1);
+		return true;
+	});
+}
+
+/** Whether a record fits, with what it reports added to `into`. A record that does not fit is counted as
+ * skipped instead, so nothing of it is repeated. */
+export function hear(check: () => boolean, into: Partial<Record<Note, number>>): boolean {
+	heard = new Map();
+	const fit = check();
+	if (fit) for (const [kind, count] of heard) into[kind] = (into[kind] ?? 0) + count;
+	heard = undefined;
+	return fit;
+}
+
 /** For the tests: told, for each object a description looks at, which names it may pass over. */
 export const watch: { at?: (value: object, names: string[]) => void } = {};
 const asides = new WeakSet<Shape>();

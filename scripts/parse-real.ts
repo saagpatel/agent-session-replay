@@ -11,7 +11,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { detect } from "../src/core/detect/engine.ts";
-import { endingTold, linesSkipped, noFindings } from "../src/core/integrity.ts";
+import { alsoReports, endingTold, linesSkipped, noFindings } from "../src/core/integrity.ts";
 import { parseTranscript } from "../src/core/parse.ts";
 import { ATTR, type Step } from "../src/core/types.ts";
 
@@ -109,6 +109,7 @@ console.log("cache-read tok :", cacheRead.toLocaleString());
 
 const findings = detect(trace);
 console.log("\n=== ranked findings (where it went wrong) ===");
+if (alsoReports(trace)) console.log(alsoReports(trace));
 if (findings.length === 0) {
 	console.log(noFindings(trace));
 } else {

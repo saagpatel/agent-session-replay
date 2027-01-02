@@ -628,6 +628,10 @@ console.log("UI SSR replay checks passed");
 		}
 		assert.ok(checked > 100, `${tool}: ${checked} skipped changes`);
 	}
+	// What is read and does not decide the outcome stands beside the word clean.
+	const denied = screen([SESSIONS.codex[0], { timestamp: at, type: "event_msg", payload: { type: "turn_aborted" } }, SESSIONS.codex.at(-1)].map((line) => JSON.stringify(line)).join("\n"));
+	assert.match(denied.panel, /findings__reports">This session also reports: 1 turn aborted\.<\/p>.*No findings — this run looks clean\./);
+	assert.doesNotMatch(screen([SESSIONS.codex[0], SESSIONS.codex.at(-1)].map((line) => JSON.stringify(line)).join("\n")).panel, /also reports/);
 	const ending = screen([...SESSIONS.codex, { timestamp: at, type: "event_msg", payload: { type: "task_complete", last_agent_message: "All done.", error: { message: "made up" } } }].map((line) => JSON.stringify(line)).join("\n"));
 	assert.equal(ending.trace.run.outcome?.status, "completed", "the line is still read");
 	assert.match(ending.header, /stat__value">can&#x27;t tell<\/span><span class="stat__sub">completed in what was read</);

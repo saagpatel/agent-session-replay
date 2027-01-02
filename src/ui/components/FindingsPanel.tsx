@@ -1,5 +1,5 @@
 import type { Finding, Severity } from "../../core/detect/types.ts";
-import { noFindings, readWhole } from "../../core/integrity.ts";
+import { alsoReports, noFindings, readWhole } from "../../core/integrity.ts";
 import type { Trace } from "../../core/types.ts";
 
 const SEV_VAR: Record<Severity, string> = {
@@ -20,12 +20,14 @@ export function FindingsPanel({
 	activeId: string | null;
 	onSelect: (f: Finding) => void;
 }) {
+	const reported = alsoReports(trace);
 	return (
 		<div className="panel-findings">
 			<div className="findings__head">
 				<span className="label">Findings</span>
 				<span className="label">{findings.length}</span>
 			</div>
+			{reported ? <p className="findings__reports">{reported}</p> : null}
 			{findings.length === 0 ? (
 				<div className={`findings__empty${readWhole(trace) ? "" : " findings__empty--partial"}`}>
 					{noFindings(trace)}

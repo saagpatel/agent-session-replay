@@ -164,15 +164,17 @@ const EXTRA: Record<"claude" | "codex", object[]> = {
 	].map(([type, payload]) => ({ timestamp: "2027-01-01T00:00:30Z", type, payload })),
 };
 
-test("every passed field, set to true, to \"failed\" or to an error, is counted or is on the harmless list", (t) => {
+test("every passed field, set to true, to \"failed\" or to an error, is counted, said, or on the harmless list", (t) => {
 	const free = new Set<string>();
-	const tally = { tried: 0, counted: 0 };
+	const tally = { tried: 0, counted: 0, said: 0 };
+	const reported = (trace: Trace) => Object.values(trace.reports ?? {}).reduce((sum, count) => sum + count, 0);
 	for (const [tool, lines] of Object.entries(SESSIONS)) {
 		for (const more of [null, ...EXTRA[tool as "claude" | "codex"]]) {
 			const rows: unknown[] = more ? [...lines, more] : lines;
 			const over = new Map<string, string[]>();
 			watch.at = (value, names) => over.set(JSON.stringify(value), names);
-			assert.equal(linesSkipped(read(rows.map((row) => JSON.stringify(row)).join("\n"))), 0, JSON.stringify(more));
+			const whole = read(rows.map((row) => JSON.stringify(row)).join("\n"));
+			assert.equal(linesSkipped(whole), 0, JSON.stringify(more));
 			watch.at = undefined;
 			for (const [index, row] of rows.entries()) {
 				if (more && index !== rows.length - 1) continue;
@@ -182,7 +184,9 @@ test("every passed field, set to true, to \"failed\" or to an error, is counted 
 						for (const probe of [true, "failed", { message: "made up" }]) {
 							const damaged = rows.map((old, i) => JSON.stringify(i === index ? put({ ...value, [name]: probe }) : old));
 							tally.tried++;
-							if (linesSkipped(read(damaged.join("\n"))) > 0) tally.counted++;
+							const shown = read(damaged.join("\n"));
+							if (linesSkipped(shown) > 0) tally.counted++;
+							else if (reported(shown) > reported(whole)) tally.said++;
 							else free.add(name);
 						}
 					}

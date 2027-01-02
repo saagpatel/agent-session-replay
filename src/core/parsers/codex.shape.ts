@@ -5,7 +5,7 @@
  * skipped, so nothing is called clean over it.
  */
 
-import { byType, either, every, fields, filled, flag, harmless, isObject, list, nothing, num, object, oneOf, passed, quiet, text, time, unread, type Shape } from "./shape.ts";
+import { byType, either, every, fields, filled, flag, isObject, list, nothing, num, object, oneOf, passed, quiet, says, text, time, unread, type Shape } from "./shape.ts";
 
 const TEXT = fields({ type: text, text });
 const IMAGE = fields({ type: text, image_url: text, ...passed("detail") });
@@ -89,7 +89,7 @@ const event = (spec: Record<string, Shape>): Shape => fields({ type: text, ...sp
 const EVENTS = byType({
 	token_count: event({
 		info: either(object, nothing),
-		"rate_limits?": either(nothing, fields({ "rate_limit_reached_type?": harmless, "spend_control_reached?": harmless }, unread)),
+		"rate_limits?": either(nothing, fields({ "rate_limit_reached_type?": says("quota"), "spend_control_reached?": says("quota") }, unread)),
 	}),
 	context_compacted: event({}),
 	task_started: event({
@@ -102,7 +102,8 @@ const EVENTS = byType({
 		"error?": nothing,
 		...passed("turn_id root_turn_id started_at completed_at duration_ms time_to_first_token_ms"),
 	}),
-	turn_aborted: event(passed("turn_id root_turn_id reason started_at completed_at duration_ms")),
+	// Read as the outcome while it is the last turn; said once a later turn has finished.
+	turn_aborted: event({ type: says("aborted"), ...passed("turn_id root_turn_id reason started_at completed_at duration_ms") }),
 	user_message: event({ message: text, ...passed("images local_images text_elements kind client_id") }),
 	agent_message: event({ message: text, ...passed("phase memory_citation") }),
 	agent_reasoning: event({ text }),

@@ -19,6 +19,7 @@
 import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
 import { fitsClaudeLine, fitsResult } from "./claude-code.shape.ts";
+import { hear } from "./shape.ts";
 import { keepCall, ownTime } from "./times.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import {
@@ -535,7 +536,14 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	const seen = new Set<string>();
 	let untimedLines = 0;
 	const local = localCommands(events);
-	const unknown = new Set(events.filter((ev) => !fitsClaudeLine(ev)));
+	const reports: NonNullable<Trace["reports"]> = {};
+	// A copy of a line, as resumed sessions hold, reports nothing new.
+	const heardFrom = new Set<string>();
+	const unknown = new Set(events.filter((ev) => {
+		const id = str(ev["uuid"]), again = id !== undefined && heardFrom.has(id);
+		if (id !== undefined) heardFrom.add(id);
+		return !hear(() => fitsClaudeLine(ev), again ? {} : reports);
+	}));
 	let unsupportedRecords = 0;
 
 	events.forEach((ev, idx) => {
@@ -607,7 +615,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 			const step = toolSteps.get(str(block["tool_use_id"]) ?? "");
 			if (!step) return true;
 			const tool = step.kind === "agent" ? "agent" : step.attributes[ATTR.TOOL_NAME] === "Bash" ? "bash" : "other";
-			return !fitsResult(tool, block["is_error"], event["toolUseResult"]);
+			return !hear(() => fitsResult(tool, block["is_error"], event["toolUseResult"]), reports);
 		};
 		if (!unknown.has(event) && (results.some(unusable) || (results.length > 1 && event["toolUseResult"] !== undefined))) unsupportedRecords++;
 		if (!id || stepIds.has(id)) continue;
@@ -633,6 +641,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 		...(untimedLines ? { untimed_lines: untimedLines } : {}),
 		...(unknown.size ? { unknown_lines: unknown.size } : {}),
 		...(unsupportedRecords ? { unsupported_records: unsupportedRecords } : {}),
+		...(Object.keys(reports).length ? { reports } : {}),
 	};
 }
 

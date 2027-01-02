@@ -5,7 +5,7 @@
  * skipped, so nothing is called clean over it.
  */
 
-import { byType, cannotTell, either, every, fields, filled, flag, isObject, list, nothing, num, object, oneOf, passed, quiet, text, time, unread, type Shape } from "./shape.ts";
+import { byType, cannotTell, either, every, fields, filled, flag, harmless, isObject, list, note, nothing, num, object, oneOf, passed, quiet, says, text, time, unread, type Shape } from "./shape.ts";
 
 const TEXT = fields({ type: text, text, ...passed("citations") });
 const MEDIA = fields({ type: text, source: object, ...passed("title context citations") });
@@ -67,22 +67,35 @@ const USER = fields({
 	...LINE,
 	message: USER_MESSAGE,
 	"toolUseResult?": unread, // Judged against its call, in `fitsResult`.
-	// A permission that was given is no news; any other answer is.
-	"permissionDecision?": fields({ decision: oneOf("accept") }, unread),
-	...quiet("hookFeedback noCommandRan toolCallEnded toolResultRemedy toolResultScreened"),
+	// A permission that was given is no news, and one that was refused is said. Any other answer is unknown.
+	"permissionDecision?": either(fields({ decision: oneOf("accept") }, unread), says("denied", fields({ decision: oneOf("reject") }, unread))),
+	// A call that was denied, refused or stopped, and what was advised instead. See `holdsDeniedCall`.
+	"toolDenialKind?": says("denied"),
+	"toolDenialUnanswered?": says("denied"),
+	"toolDenialBeforeRun?": says("denied"),
+	"toolRefusal?": says("denied"),
+	"toolResultFileRefusal?": says("denied"),
+	"toolResultRemedy?": says("denied"),
+	"toolCallEnded?": says("denied"),
+	"noCommandRan?": says("denied"),
+	"hookFeedback?": says("hooks"),
+	"toolResultScreened?": says("screened", flag),
+	"interruptedByCancel?": says("aborted"),
+	"interruptedBySystem?": says("aborted"),
+	"interruptedMessageId?": says("aborted"),
 	"isMeta?": flag,
 	"isCompactSummary?": flag,
 	"origin?": fields({ kind: filled }, unread),
 	"permissionMode?": text,
 	...passed(
 		"bashEditDiff brief classifierBoundary classifierMetaLines clientPlatform commandAuthors executedInput fromConnector " +
-		"holdsPersonsWords hookKinds hookText hookTextLead hostSaysNotTyped imagePasteIds interruptedByCancel " +
-		"interruptedBySystem interruptedMessageId invokedSkill isVisibleInTranscriptOnly joinedNoticeLengths joinedNoticeOwn " +
+		"holdsPersonsWords hookKinds hookText hookTextLead hostSaysNotTyped imagePasteIds " +
+		"invokedSkill isVisibleInTranscriptOnly joinedNoticeLengths joinedNoticeOwn " +
 		"joinedNoticeRunIds mayBeFromLink mayNotBeTyped mcpCallNotReadOnly mcpMeta mergedSendUuids notificationsRead " +
 		"ownNote planContent pluginPrompt promptId promptRewritten promptSource queuePriority queueSkipAttachments " +
 		"queueSkipSlashCommands queueTranscriptOnly refusalRetry refusedMessageId rowSource sandboxViolations sandboxed senderMarks " +
 		"sentAtMs serverClassifierContext sourceToolAssistantUUID sourceToolUseID summarizedTurnPromptUuids textAuthors textNotTyped " +
-		"toolDenialKind toolDenialUnanswered toolEndsTurn toolRefusal toolResultFileRefusal toolResultForClaude " +
+		"toolEndsTurn toolResultForClaude " +
 		"toolResultParts toolResultWriteKind turnAttributionKey turnCompanion turnOrigin " +
 		"turnPosition turnPromptId wakeupSource wakeupText",
 	),
@@ -99,7 +112,8 @@ const ASSISTANT = fields({
 		"streamCutCause thinkingDisplay thinkingDurationMs toolInputStreamMs truncatedAfterOutput " +
 		"wireIngestContext wireToolInputs",
 	),
-	...quiet("quotaLimits supersedesUuids"),
+	"quotaLimits?": says("quota"),
+	...quiet("supersedesUuids"),
 	// What would become of a reply if it were cut, not that one was.
 	...cannotTell("staysIfReplyIsCut"),
 });
@@ -144,6 +158,17 @@ const ATTACHED = oneOf(...(
 	"total_tokens_reminder"
 ).split(" "));
 
+const HOOK_NEWS = oneOf("hook_blocking_error", "hook_non_blocking_error", "hook_cancelled", "async_hook_response");
+const attached = (kind: Shape): Shape => (value) => isObject(value) && kind(value["type"]);
+
+/** An attachment with no news of a failure, or one whose news is said on the screen. */
+const ATTACHMENT = either(
+	// `cutAtBoundary` is where a stored copy of the prompt is split.
+	fields({ type: ATTACHED, "failedMcpServers?": says("servers", list), ...cannotTell("cutAtBoundary") }, unread),
+	says("hooks", attached(HOOK_NEWS)),
+	says("diagnostics", attached(oneOf("diagnostics"))),
+);
+
 /** One that always says which line it is and when. */
 const timed = (names: string, spec: Record<string, Shape> = {}): Shape => aside(names, { uuid: filled, timestamp: time, ...spec });
 
@@ -168,8 +193,7 @@ const LINES: Record<string, Shape> = {
 	attachment: timed(
 		"agentId cwd dataFlowOn entrypoint entrypointInherited gitBranch isSidechain parentUuid rendered " +
 		"renderedBesideToolResult renderedInHumanTurn renderedRole senderMarks sessionKind session_id slug toolLimits userType version",
-		// `cutAtBoundary` is where a stored copy of the prompt is split.
-		{ "attachment?": fields({ type: ATTACHED, ...cannotTell("cutAtBoundary") }, unread) },
+		{ "attachment?": ATTACHMENT },
 	),
 	"bridge-session": aside("bridgeSessionId lastSequenceNum ownerAccountUuid ownerOrganizationUuid"),
 	"call-started": aside("input lastRowUuid name promptUuid toolUseId"),
@@ -206,8 +230,30 @@ const holdsResult = (line: Record<string, unknown>): boolean => {
 		message["content"].some((block) => isObject(block) && block["type"] === "tool_result");
 };
 
+/** A denial is only said of a call that reads as failed. One that reads as gone well is not understood. */
+const DENIAL = "toolDenialKind toolDenialUnanswered toolDenialBeforeRun toolRefusal toolResultFileRefusal toolResultRemedy toolCallEnded".split(" ");
+const holdsDeniedCall = (line: Record<string, unknown>): boolean => {
+	const decision = line["permissionDecision"];
+	const denied = DENIAL.some((name) => line[name] !== undefined && !harmless(line[name])) ||
+		(isObject(decision) && decision["decision"] === "reject");
+	const message = line["message"];
+	return denied && isObject(message) && Array.isArray(message["content"]) &&
+		message["content"].some((block) => isObject(block) && block["type"] === "tool_result" && block["is_error"] !== true);
+};
+
+/** What Claude Code writes in the person's name when a turn is stopped. */
+const STOPPED = /^\[Request interrupted/;
+const saysStopped = (line: Record<string, unknown>): boolean => {
+	const message = line["message"];
+	if (line["type"] !== "user" || !isObject(message)) return false;
+	const content = message["content"];
+	const parts = Array.isArray(content) ? content : [{ text: content }];
+	return parts.some((part) => isObject(part) && typeof part["text"] === "string" && STOPPED.test(part["text"]));
+};
+
 export function fitsClaudeLine(line: Record<string, unknown>): boolean {
-	if (!LINE_SHAPE(line)) return false;
+	if (!LINE_SHAPE(line) || holdsDeniedCall(line)) return false;
+	if (saysStopped(line)) note("aborted");
 	const type = line["type"];
 	if (type !== "user" && type !== "assistant" && type !== "system") return true;
 	// A record of what a tool gave back is read through its result block. Without one it is read by nobody.
@@ -229,10 +275,11 @@ const BASH_RESULT = fields({
 	// Still running, timed out, capped, or with output kept elsewhere: the call does not show how it ended.
 	...quiet(
 		"assistantAutoBackgrounded backgroundCwdHint backgroundLimitMs backgroundOutputPath backgroundTaskId backgroundedAfterJob " +
-		"backgroundedForAgentReport backgroundedToDeliverMessage ghRateLimitHint mainAgentCapApplied persistedOutputPath " +
+		"backgroundedForAgentReport backgroundedToDeliverMessage mainAgentCapApplied persistedOutputPath " +
 		"persistedOutputSize returnCodeInterpretation timedOutAfterMs",
 	),
 	// Not `hiddenRunFailure`: it reports a failure that nothing here reads.
+	"ghRateLimitHint?": says("quota"),
 	...passed("bashEditDiff dangerouslyDisableSandbox exitMeaning gitOperation isImage noOutputExpected savedMemories"),
 });
 

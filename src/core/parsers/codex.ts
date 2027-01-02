@@ -26,6 +26,7 @@ import { commitHeader, isCommitCommand } from "../shell-evidence.ts";
 import { parseJsonlWithStats } from "../jsonl.ts";
 import { repeatedItems } from "./codex.items.ts";
 import { fitsCodexLine } from "./codex.shape.ts";
+import { hear } from "./shape.ts";
 import { keepCall, ownTime } from "./times.ts";
 import { hasTestFailures, hasTestPasses } from "../test-signal.ts";
 import {
@@ -330,6 +331,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	const nextResponse = () => { response++; spoke = false; };
 
 	const repeats = repeatedItems(events);
+	const reports: NonNullable<Trace["reports"]> = {};
 	let orphan = false;
 	const mergeOutput = (
 		callId: string,
@@ -606,7 +608,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	events.forEach((ev, idx) => {
 		const firstStep = steps.length;
 		orphan = false;
-		const fits = fitsCodexLine(ev), counted = unsupportedRecords;
+		const fits = hear(() => fitsCodexLine(ev), reports), counted = unsupportedRecords;
 		readEvent(ev, idx);
 		if (orphan && fits) unsupportedRecords++;
 		// One line is counted once.
@@ -653,6 +655,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 		...(turns.length ? { turn_events: turns } : {}),
 		...(untimedLines ? { untimed_lines: untimedLines } : {}),
 		...(unknownLines ? { unknown_lines: unknownLines } : {}),
+		...(Object.keys(reports).length ? { reports } : {}),
 	};
 }
 

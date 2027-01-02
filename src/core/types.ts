@@ -98,7 +98,12 @@ export interface TurnEvent {
 	delay?: number; // how long the harness waits before it tries a failed request again
 }
 
+/** Things a transcript reports that the viewer understands and that do not decide how the run ended. */
+export type Note = "servers" | "denied" | "hooks" | "diagnostics" | "quota" | "screened" | "aborted";
+
 export interface Trace {
+	/** How often each such thing is reported, on lines that were read. The session screen says them. */
+	reports?: Partial<Record<Note, number>>;
 	plumbline_version: string;
 	run: Run;
 	steps: Step[];

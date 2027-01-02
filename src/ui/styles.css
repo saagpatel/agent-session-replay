@@ -914,6 +914,13 @@ button.lamp:focus-visible {
 .findings__empty--partial {
 	color: var(--sev-warning);
 }
+.findings__reports {
+	margin: 0;
+	padding: 10px 16px 0;
+	color: var(--muted);
+	font-size: 12px;
+	line-height: 1.45;
+}
 .findings__empty strong,
 .findings__empty span,
 .findings__empty code {

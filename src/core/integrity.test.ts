@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
-import { endingTold, linesSkipped, noFindings, readWhole, scope } from "./integrity.ts";
+import { alsoReports, endingTold, linesSkipped, noFindings, readWhole, scope } from "./integrity.ts";
 import { parseTranscript } from "./parse.ts";
 
 const at = "2027-01-01T00:00:00Z";
@@ -54,7 +54,6 @@ const SKIPPED: Record<string, Array<[kind: string, row: string]>> = {
 		["reply that reports an API error", line({ ...JSON.parse(said("e1", [{ type: "text", text: "API Error: 500" }])), isApiErrorMessage: true })],
 		["reply with an error status", line({ ...JSON.parse(said("e2", [{ type: "text", text: "made up" }])), apiErrorStatus: 500 })],
 		["reply cut off", said("e3", [{ type: "text", text: "made up" }], { stop_reason: "max_tokens" })],
-		["hook that blocked", line({ type: "attachment", uuid: "h", timestamp: at, attachment: { type: "hook_blocking_error" } })],
 		["system line that warns", line({ type: "system", uuid: "w1", parentUuid: null, isSidechain: false, timestamp: at, subtype: "away_summary", level: "warning" })],
 		["call in the user's line", got("p2", [{ type: "tool_use", id: "t9", name: "Bash", input: {} }])],
 		// Two reasons to skip one line still make one skipped line.
@@ -78,7 +77,6 @@ const SKIPPED: Record<string, Array<[kind: string, row: string]>> = {
 		["message that failed", row("response_item", { type: "message", role: "assistant", status: "failed", content: [{ type: "output_text", text: "made up" }] })],
 		["message left incomplete", row("response_item", { type: "message", role: "assistant", status: "incomplete", content: [{ type: "output_text", text: "made up" }] })],
 		["failed shell header inside a part", answered([{ type: "input_text", text: "Process exited with code 1\nOutput:\nboom" }])],
-		["usage limit reached", row("event_msg", { type: "token_count", info: null, rate_limits: { rate_limit_reached_type: "primary" } })],
 		["run that ended in an error", row("event_msg", { type: "task_complete", last_agent_message: null, error: { message: "made up" } })],
 		["unknown result part", answered([{ type: "brand_new_part", exit_code: 1 }])],
 		["unknown result part with no call", row("response_item", { type: "custom_tool_call_output", call_id: "gone", output: [{ type: "brand_new_part" }] })],
@@ -141,6 +139,52 @@ test("an ending is told the same way wherever it is told", () => {
 	const whole = parseTranscript(claude.join("\n")).trace;
 	assert.deepEqual(endingTold(whole), { value: "completed", sub: "" });
 	assert.deepEqual(endingTold(parseTranscript([...claude, "{cut"].join("\n")).trace), { value: "can't tell", sub: "completed in what was read" });
+});
+
+/** Each thing that is said rather than counted as skipped: one line holding it, and what the screen adds. */
+const attached = (attachment: object) => line({ type: "attachment", uuid: "att", timestamp: at, attachment });
+const refused = (more: object, failed = true) => line({
+	...JSON.parse(got("r5", [{ ...result("t1", "made up"), is_error: failed }])), ...more,
+});
+const SAID: Array<[tool: "claude" | "codex", what: string, row: string, says: string]> = [
+	["claude", "servers that did not connect", attached({ type: "deferred_tools_delta", failedMcpServers: ["a", "b", "c"] }), "3 servers not connected"],
+	["claude", "a denied call", refused({ toolDenialKind: "permission-rule", permissionDecision: { decision: "reject", source: "made-up" } }), "1 tool call denied or stopped"],
+	["claude", "a stopped call", refused({ toolCallEnded: "stopped_during_run" }), "1 tool call denied or stopped"],
+	["claude", "a blocking hook", attached({ type: "hook_blocking_error", blockingError: { error: "made up" } }), "1 hook that blocked or failed"],
+	["claude", "a hook that exited badly", attached({ type: "async_hook_response", exitCode: 2 }), "1 hook that blocked or failed"],
+	["claude", "editor diagnostics", attached({ type: "diagnostics", files: [] }), "1 set of editor diagnostics"],
+	["claude", "a usage limit", said("q1", [{ type: "text", text: "made up" }], { stop_reason: "end_turn" }).replace('"isSidechain":false', '"isSidechain":false,"quotaLimits":{"window":"made-up"}'), "1 note on a usage limit"],
+	["claude", "a screened result", refused({ toolResultScreened: true }, false), "1 tool result screened"],
+	["claude", "a turn that was stopped", got("s1", "[Request interrupted by user]").replace('"cwd":"/work",', '"cwd":"/work","interruptedMessageId":"m1",'), "1 turn aborted"],
+	["codex", "a turn that was stopped", row("event_msg", { type: "turn_aborted", reason: "interrupted" }), "1 turn aborted"],
+	["codex", "a usage limit", row("event_msg", { type: "token_count", info: null, rate_limits: { rate_limit_reached_type: "primary" } }), "1 note on a usage limit"],
+];
+
+for (const [tool, what, extra, says] of SAID) {
+	test(`${tool}: ${what} is said beside the verdict, and the run can still be clean`, () => {
+		// Before the last line, so that the session still ends as it did.
+		const whole = BASE[tool]!;
+		const { trace } = parseTranscript([...whole.slice(0, -1), extra, whole.at(-1)!].join("\n"));
+		assert.equal(linesSkipped(trace), 0);
+		assert.equal(noFindings(trace), "No findings — this run looks clean.");
+		assert.equal(alsoReports(trace), `This session also reports: ${says}.`);
+	});
+}
+
+test("nothing is repeated where there is nothing to say, or for a line that was skipped", () => {
+	for (const rows of Object.values(BASE)) assert.equal(alsoReports(parseTranscript(rows.join("\n")).trace), "");
+	// A denial on a call that reads as gone well is not understood.
+	const odd = parseTranscript([...claude, refused({ toolDenialKind: "user-rejected" }, false)].join("\n")).trace;
+	assert.equal(linesSkipped(odd), 1);
+	assert.equal(alsoReports(odd), "");
+	// A line that is skipped for another reason is not read in part.
+	const mixed = parseTranscript([...claude, line({ ...JSON.parse(attached({ type: "diagnostics" })), newKey: 1 })].join("\n")).trace;
+	assert.equal(linesSkipped(mixed), 1);
+	assert.equal(alsoReports(mixed), "");
+	// A later turn may finish: the run reads completed, and the abort is still said.
+	const resumed = parseTranscript([...codex, row("event_msg", { type: "turn_aborted" }), row("event_msg", { type: "task_started" }), row("event_msg", { type: "task_complete", last_agent_message: "Done." })].join("\n")).trace;
+	assert.equal(resumed.run.outcome?.status, "completed");
+	assert.equal(alsoReports(resumed), "This session also reports: 1 turn aborted.");
 });
 
 test("only one place in the code can call a run clean", () => {

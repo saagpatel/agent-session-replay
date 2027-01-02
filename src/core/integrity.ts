@@ -5,7 +5,7 @@
  * calls a run clean or finished. Claims and Run Diff do not ask yet.
  */
 
-import type { Trace } from "./types.ts";
+import type { Note, Trace } from "./types.ts";
 
 type Counts = Pick<Trace, "malformed_lines" | "unsupported_records" | "unknown_lines">;
 
@@ -30,6 +30,26 @@ export function endingTold(trace: Counts & Pick<Trace, "run">): { value: string;
 	const outcome = trace.run.outcome?.status ?? "unknown";
 	const within = scope(trace);
 	return outcome === "completed" && within ? { value: "can't tell", sub: `completed${within}` } : { value: outcome, sub: within.trim() };
+}
+
+/** One and several of each thing a transcript reports and the viewer repeats. */
+const REPORTED: Record<Note, [string, string]> = {
+	servers: ["server not connected", "servers not connected"],
+	denied: ["tool call denied or stopped", "tool calls denied or stopped"],
+	hooks: ["hook that blocked or failed", "hooks that blocked or failed"],
+	diagnostics: ["set of editor diagnostics", "sets of editor diagnostics"],
+	quota: ["note on a usage limit", "notes on a usage limit"],
+	screened: ["tool result screened", "tool results screened"],
+	aborted: ["turn aborted", "turns aborted"],
+};
+
+/** The line that stands beside every verdict on the session screen, or "" when there is nothing to add. */
+export function alsoReports(trace: Pick<Trace, "reports">): string {
+	const said = (Object.keys(REPORTED) as Note[]).flatMap((kind) => {
+		const count = trace.reports?.[kind] ?? 0;
+		return count ? [`${count} ${REPORTED[kind][count === 1 ? 0 : 1]}`] : [];
+	});
+	return said.length ? `This session also reports: ${said.join(", ")}.` : "";
 }
 
 /** What to say when there are no findings. Nothing else in the code may call a run clean. */
