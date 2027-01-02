@@ -241,18 +241,27 @@ const holdsDeniedCall = (line: Record<string, unknown>): boolean => {
 		message["content"].some((block) => isObject(block) && block["type"] === "tool_result" && block["is_error"] !== true);
 };
 
-/** What Claude Code writes in the person's name when a turn is stopped. */
-const STOPPED = /^\[Request interrupted/;
-const saysStopped = (line: Record<string, unknown>): boolean => {
-	const message = line["message"];
-	if (line["type"] !== "user" || !isObject(message)) return false;
-	const content = message["content"];
+/** The words a line carries as a message, a queued command or a queued message. */
+const saidIn = (line: Record<string, unknown>): string[] => {
+	const message = line["message"], attachment = line["attachment"];
+	const content = line["type"] === "user" && isObject(message) ? message["content"]
+		: line["type"] === "attachment" && isObject(attachment) && attachment["type"] === "queued_command" ? attachment["prompt"]
+		: line["type"] === "queue-operation" ? line["content"] : undefined;
 	const parts = Array.isArray(content) ? content : [{ text: content }];
-	return parts.some((part) => isObject(part) && typeof part["text"] === "string" && STOPPED.test(part["text"]));
+	return parts.flatMap((part) => (isObject(part) && typeof part["text"] === "string" ? [part["text"]] : []));
 };
 
+/** A background task that did not end well. Nothing shows that on the call that started it. */
+const announcesFailure = (line: Record<string, unknown>): boolean => saidIn(line).some((words) =>
+	words.startsWith("<task-notification>") && /<status>(?:failed|killed|stopped)<\/status>/.test(words.slice(0, 2_000)));
+
+/** What Claude Code writes in the person's name when a turn is stopped. */
+const STOPPED = /^\[Request interrupted/;
+const saysStopped = (line: Record<string, unknown>): boolean =>
+	line["type"] === "user" && saidIn(line).some((words) => STOPPED.test(words));
+
 export function fitsClaudeLine(line: Record<string, unknown>): boolean {
-	if (!LINE_SHAPE(line) || holdsDeniedCall(line)) return false;
+	if (!LINE_SHAPE(line) || holdsDeniedCall(line) || announcesFailure(line)) return false;
 	if (saysStopped(line)) note("aborted");
 	const type = line["type"];
 	if (type !== "user" && type !== "assistant" && type !== "system") return true;
@@ -266,22 +275,35 @@ export function fitsClaudeLine(line: Record<string, unknown>): boolean {
 	return !(type === "user" && line["isSidechain"] === false && !Object.hasOwn(line, "toolUseResult") && holdsResult(line));
 }
 
-const BASH_RESULT = fields({
+const BASH_FIELDS = fields({
 	interrupted: flag,
 	stdout: text,
 	stderr: text,
 	"exitCode?": num,
 	"staleReadFileStateHint?": text,
-	// Still running, timed out, capped, or with output kept elsewhere: the call does not show how it ended.
-	...quiet(
-		"assistantAutoBackgrounded backgroundCwdHint backgroundLimitMs backgroundOutputPath backgroundTaskId backgroundedAfterJob " +
-		"backgroundedForAgentReport backgroundedToDeliverMessage mainAgentCapApplied persistedOutputPath " +
-		"persistedOutputSize returnCodeInterpretation timedOutAfterMs",
-	),
+	// Still running when the line was written. How it ends is announced later: see `announcesFailure`.
+	"assistantAutoBackgrounded?": says("background"),
+	"backgroundCwdHint?": says("background"),
+	"backgroundLimitMs?": says("background"),
+	"backgroundOutputPath?": says("background"),
+	"backgroundTaskId?": says("background"),
+	"backgroundedAfterJob?": says("background"),
+	"backgroundedForAgentReport?": says("background"),
+	"backgroundedToDeliverMessage?": says("background"),
+	"mainAgentCapApplied?": says("background"),
+	"timedOutAfterMs?": says("background"),
+	"persistedOutputPath?": says("trimmed"),
+	"persistedOutputSize?": says("trimmed"),
+	// Claude Code's own reading of a nonzero code as no failure.
+	"returnCodeInterpretation?": says("nonzero"),
+	"exitMeaning?": says("nonzero"),
 	// Not `hiddenRunFailure`: it reports a failure that nothing here reads.
 	"ghRateLimitHint?": says("quota"),
-	...passed("bashEditDiff dangerouslyDisableSandbox exitMeaning gitOperation isImage noOutputExpected savedMemories"),
+	...passed("bashEditDiff dangerouslyDisableSandbox gitOperation isImage noOutputExpected savedMemories"),
 });
+/** A command that timed out and was not moved to the background was stopped, and does not say how. */
+const BASH_RESULT: Shape = (value) => BASH_FIELDS(value) && isObject(value) &&
+	(value["timedOutAfterMs"] === undefined || value["backgroundTaskId"] !== undefined);
 
 const AGENT_FIELDS = fields({
 	// Any other status is one this parser would show as a step that went well.
@@ -293,7 +315,8 @@ const AGENT_FIELDS = fields({
 	"totalTokens?": num,
 	"totalDurationMs?": num,
 	"interrupted?": flag,
-	...quiet("background result"),
+	"background?": says("background"),
+	...quiet("result"),
 	...passed(
 		"adviceNotes agentType canContinueAgent canReadOutputFile commandName content description harnessNoteCount " +
 		"harnessSectionHash harnessTailCount outputFile pageCounts prompt savedFilesNote toolStats toolsUsed " +

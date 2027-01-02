@@ -99,7 +99,7 @@ export interface TurnEvent {
 }
 
 /** Things a transcript reports that the viewer understands and that do not decide how the run ended. */
-export type Note = "servers" | "denied" | "hooks" | "diagnostics" | "quota" | "screened" | "aborted";
+export type Note = "servers" | "denied" | "hooks" | "diagnostics" | "quota" | "screened" | "aborted" | "background" | "trimmed" | "nonzero";
 
 export interface Trace {
 	/** How often each such thing is reported, on lines that were read. The session screen says them. */

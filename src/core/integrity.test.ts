@@ -55,6 +55,10 @@ const SKIPPED: Record<string, Array<[kind: string, row: string]>> = {
 		["reply with an error status", line({ ...JSON.parse(said("e2", [{ type: "text", text: "made up" }])), apiErrorStatus: 500 })],
 		["reply cut off", said("e3", [{ type: "text", text: "made up" }], { stop_reason: "max_tokens" })],
 		["system line that warns", line({ type: "system", uuid: "w1", parentUuid: null, isSidechain: false, timestamp: at, subtype: "away_summary", level: "warning" })],
+		["background task that failed, as a message", got("n1", "<task-notification>\n<status>failed</status>\n</task-notification>")],
+		["background task that was killed, queued", line({ type: "attachment", uuid: "n2", timestamp: at, attachment: { type: "queued_command", prompt: "<task-notification>\n<status>killed</status>" } })],
+		["background task that failed, not yet delivered", line({ type: "queue-operation", operation: "enqueue", content: "<task-notification>\n<status>failed</status>" })],
+		["command that timed out and was stopped", line({ ...JSON.parse(got("n3", [result("t1", "made up")])), toolUseResult: { interrupted: false, stdout: "", stderr: "", timedOutAfterMs: 5 } })],
 		["call in the user's line", got("p2", [{ type: "tool_use", id: "t9", name: "Bash", input: {} }])],
 		// Two reasons to skip one line still make one skipped line.
 		["unknown block beside a result with no call", got("w", [{ type: "brand_new_block" }, result("gone", "boom")])],
@@ -146,6 +150,9 @@ const attached = (attachment: object) => line({ type: "attachment", uuid: "att",
 const refused = (more: object, failed = true) => line({
 	...JSON.parse(got("r5", [{ ...result("t1", "made up"), is_error: failed }])), ...more,
 });
+const ran = (more: object) => line({
+	...JSON.parse(got("r6", [result("t1", "made up")])), toolUseResult: { interrupted: false, stdout: "", stderr: "", ...more },
+});
 const SAID: Array<[tool: "claude" | "codex", what: string, row: string, says: string]> = [
 	["claude", "servers that did not connect", attached({ type: "deferred_tools_delta", failedMcpServers: ["a", "b", "c"] }), "3 servers not connected"],
 	["claude", "a denied call", refused({ toolDenialKind: "permission-rule", permissionDecision: { decision: "reject", source: "made-up" } }), "1 tool call denied or stopped"],
@@ -156,6 +163,9 @@ const SAID: Array<[tool: "claude" | "codex", what: string, row: string, says: st
 	["claude", "a usage limit", said("q1", [{ type: "text", text: "made up" }], { stop_reason: "end_turn" }).replace('"isSidechain":false', '"isSidechain":false,"quotaLimits":{"window":"made-up"}'), "1 note on a usage limit"],
 	["claude", "a screened result", refused({ toolResultScreened: true }, false), "1 tool result screened"],
 	["claude", "a turn that was stopped", got("s1", "[Request interrupted by user]").replace('"cwd":"/work",', '"cwd":"/work","interruptedMessageId":"m1",'), "1 turn aborted"],
+	["claude", "a command left running", ran({ backgroundTaskId: "b1", timedOutAfterMs: 5 }), "1 command left running in the background"],
+	["claude", "output kept elsewhere", ran({ persistedOutputPath: "made-up", persistedOutputSize: 9 }), "1 command output kept outside the file"],
+	["claude", "a nonzero exit read as fine", ran({ returnCodeInterpretation: "No matches found" }), "1 nonzero exit read as no failure"],
 	["codex", "a turn that was stopped", row("event_msg", { type: "turn_aborted", reason: "interrupted" }), "1 turn aborted"],
 	["codex", "a usage limit", row("event_msg", { type: "token_count", info: null, rate_limits: { rate_limit_reached_type: "primary" } }), "1 note on a usage limit"],
 ];

@@ -41,6 +41,9 @@ const REPORTED: Record<Note, [string, string]> = {
 	quota: ["note on a usage limit", "notes on a usage limit"],
 	screened: ["tool result screened", "tool results screened"],
 	aborted: ["turn aborted", "turns aborted"],
+	background: ["command left running in the background", "commands left running in the background"],
+	trimmed: ["command output kept outside the file", "command outputs kept outside the file"],
+	nonzero: ["nonzero exit read as no failure", "nonzero exits read as no failure"],
 };
 
 /** The line that stands beside every verdict on the session screen, or "" when there is nothing to add. */
