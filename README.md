@@ -2,6 +2,8 @@
 
 Agent Session Replay is a local-first diagnostic viewer for coding-agent sessions. It parses Claude Code and Codex transcripts into a shared trace model, then presents timelines and findings. Transcript data stays on the device.
 
+I fix things here when I feel like it, with no schedule and no promised dates.
+
 ## Status
 
 The repository contains a browser app, a Tauri desktop shell, a TypeScript parsing and findings core, and an optional local watchdog. Desktop distribution uses the maintained macOS release lane. This repository does not collect transcripts in the background or upload them.
