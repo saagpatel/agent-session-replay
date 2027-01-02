@@ -50,7 +50,11 @@ export function ccEvents(
 					? { pattern: tool.pattern }
 					: tool.name === "TodoWrite"
 						? { todos: [] }
-						: { file_path: `${cwd}/${tool.file}` };
+						: {
+							file_path: `${cwd}/${tool.file}`,
+							// What a real edit or write also says about itself.
+							...(tool.name === "Edit" ? { old_string: "before", new_string: "after" } : tool.name === "Write" ? { content: "made up" } : {}),
+						};
 		out.push({
 			...base,
 			type: "assistant",

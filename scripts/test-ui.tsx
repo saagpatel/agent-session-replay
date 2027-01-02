@@ -65,19 +65,19 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 	assert.match(html, /1 edit has no step in the open files\./);
 	assert.equal(html.match(/aria-current="true"/g)?.length, 1);
 	assert.match(html, /aria-label="Edit 2, src\/file-2\.ts" aria-current="true"/);
-	assert.doesNotMatch(html, /before the session ended|not in the result|no remote|Every edit/);
+	assert.doesNotMatch(html, /before the session ended|not in the result|no remote|could follow/);
 
 	const all = steps.map((_, i) => edit(i + 1, kept)), good = draw(open(result(all)));
-	assert.match(good, /Every edit inside a project came to the default branch\./);
+	assert.match(good, /All 5 edits this viewer could follow inside a project came to the default branch\./);
 	// A skipped line may hold an edit, so the same result no longer says that every one landed.
 	const cut = renderToStaticMarkup(<LandedPanel landed={open(result(all))} trace={{ ...trace, unknown_lines: 1 }} onResults={() => {}} onSelect={() => {}} selectedStepId={null} />);
-	assert.doesNotMatch(cut, /Every edit inside/);
+	assert.doesNotMatch(cut, /could follow/);
 	assert.match(cut, /Can&#x27;t tell whether every edit landed/);
 	assert.doesNotMatch(good, /says nothing about other branches|landed__list"/);
-	assert.doesNotMatch(draw(open(result([edit(1, { mark: "outside", reason: "outside-every-project", project: null, path: null })]))), /Every edit/);
+	assert.doesNotMatch(draw(open(result([edit(1, { mark: "outside", reason: "outside-every-project", project: null, path: null })]))), /could follow/);
 	const partial = draw(open(result([all[0]!], { made: "2001-01-01T00:00:00.000Z", projects: [{ name: "app", branch: "checked-out", commit: "b".repeat(40) }, { name: "lib", branch: null, commit: null }] })));
 	for (const note of [/made before the session ended/, /4 edits of this session are not in the result/, /app has no remote/, /lib has no known default branch/]) assert.match(partial, note);
-	for (const page of [partial, draw(open(result([all[0]!]))), draw(open(result(all, { made: "2001-01-01T00:00:00.000Z" })))]) assert.doesNotMatch(page, /Every edit/, "an old result, or one that lacks edits, does not speak for all of them");
+	for (const page of [partial, draw(open(result([all[0]!]))), draw(open(result(all, { made: "2001-01-01T00:00:00.000Z" })))]) assert.doesNotMatch(page, /could follow/, "an old result, or one that lacks edits, does not speak for all of them");
 	assert.match(draw(open(result([], { projects: [] }))), /The result has no edits\. Only Edit, MultiEdit and Write calls are judged\./);
 	assert.match(draw(open(result([edit(1, {}), edit(2, {})], { projects: [{ name: "app", branch: null, commit: null }, { name: "lib", branch: null, commit: null }] }))), /<code>app: src\/file-1/);
 	assert.match(draw(open(result([edit(1, { mark: "unknown", reason: "call-without-result" })]))), /The session has no result for this call, so nobody knows whether the file was changed\./);
@@ -324,7 +324,8 @@ assert.doesNotMatch(start, /archive|flight deck|control-plane|afr/i);
 		/>,
 	);
 	assert.match(equivHtml, /rd-verdict-banner--equivalent/);
-	assert.match(equivHtml, />Equivalent</);
+	assert.match(equivHtml, />Same in what was read</);
+	assert.match(equivHtml, /Same work in what could be read on both sides \(\d+ and \d+ records\)\./);
 	assert.match(equivHtml, /class="rd-rule">search-dedupe/);
 	assert.match(equivHtml, /rd-rule__count">2/);
 	assert.match(equivHtml, /rd-eq-original__label">search \(grep\)/);
@@ -610,7 +611,7 @@ console.log("UI SSR replay checks passed");
 			header: renderToStaticMarkup(<RunHeader trace={trace} findings={findings} timeline={buildTimeline(trace, findings)} />),
 		};
 	};
-	const firm = /looks clean|stat--ok|stat__value">completed</;
+	const firm = /No failure found|stat--ok|stat__value">completed</;
 
 	// Read whole, a session may be called clean and completed.
 	for (const [tool, lines] of Object.entries(SESSIONS)) {
@@ -630,7 +631,7 @@ console.log("UI SSR replay checks passed");
 	}
 	// What is read and does not decide the outcome stands beside the word clean.
 	const denied = screen([SESSIONS.codex[0], { timestamp: at, type: "event_msg", payload: { type: "turn_aborted" } }, SESSIONS.codex.at(-1)].map((line) => JSON.stringify(line)).join("\n"));
-	assert.match(denied.panel, /findings__reports">This session also reports: 1 turn aborted\.<\/p>.*No findings — this run looks clean\./);
+	assert.match(denied.panel, /findings__reports">This session also reports: 1 turn aborted\.<\/p>.*No failure found in the \d+ records read\./);
 	assert.doesNotMatch(screen([SESSIONS.codex[0], SESSIONS.codex.at(-1)].map((line) => JSON.stringify(line)).join("\n")).panel, /also reports/);
 	const ending = screen([...SESSIONS.codex, { timestamp: at, type: "event_msg", payload: { type: "task_complete", last_agent_message: "All done.", error: { message: "made up" } } }].map((line) => JSON.stringify(line)).join("\n"));
 	assert.equal(ending.trace.run.outcome?.status, "completed", "the line is still read");

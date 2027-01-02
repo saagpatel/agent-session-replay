@@ -62,7 +62,9 @@ export function evaluate(pairs: readonly EquivalencePair[]): EquivalenceEvaluati
 	const perPair = pairs.map((pair): PairEvaluation => {
 		if (pair.label === "equivalent") equivalentLabeled++;
 		else divergentLabeled++;
-		const result = alignEquivalent(pair.left, pair.right);
+		// This measures the matching rules on made-up records that are bare on purpose, so how much of a
+		// record was understood is set aside here. In the viewer an unknown line blocks a match.
+		const result = alignEquivalent({ ...pair.left, unknown_lines: 0 }, { ...pair.right, unknown_lines: 0 });
 		const judged = result.incomplete ? "incomplete" : result.equivalent ? "equivalent" : "divergent";
 		if (judged === "incomplete") incomplete++;
 		else if (pair.label === "divergent" && judged === "equivalent") falseMatches++;

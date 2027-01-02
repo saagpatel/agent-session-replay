@@ -102,6 +102,8 @@ export interface TurnEvent {
 export type Note = "servers" | "denied" | "hooks" | "diagnostics" | "quota" | "screened" | "aborted" | "background" | "trimmed" | "nonzero";
 
 export interface Trace {
+	/** How many records of the transcript parsed, helpers' files included. */
+	records?: number;
 	/** How often each such thing is reported, on lines that were read. The session screen says them. */
 	reports?: Partial<Record<Note, number>>;
 	plumbline_version: string;

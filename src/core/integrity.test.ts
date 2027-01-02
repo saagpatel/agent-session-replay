@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
-import { alsoReports, endingTold, linesSkipped, noFindings, readWhole, scope } from "./integrity.ts";
+import { alignEquivalent } from "./diff/equiv/align.ts";
+import { alsoReports, endingTold, everyEditLanded, linesSkipped, noFindings, readWhole, sameWork, scope } from "./integrity.ts";
 import { parseTranscript } from "./parse.ts";
+import type { Trace } from "./types.ts";
 
 const at = "2027-01-01T00:00:00Z";
 const line = (value: unknown) => JSON.stringify(value);
@@ -96,7 +98,7 @@ for (const [tool, rows] of Object.entries(SKIPPED)) {
 		assert.equal(linesSkipped(trace), 0);
 		assert.equal(readWhole(trace), true);
 		assert.equal(scope(trace), "");
-		assert.equal(noFindings(trace), "No findings — this run looks clean.");
+		assert.equal(noFindings(trace), `No failure found in the ${whole.length} records read.`);
 	});
 
 	for (const [kind, row] of rows) {
@@ -105,7 +107,7 @@ for (const [tool, rows] of Object.entries(SKIPPED)) {
 			assert.equal(linesSkipped(trace), 1);
 			assert.equal(readWhole(trace), false);
 			assert.equal(scope(trace), " in what was read");
-			assert.doesNotMatch(noFindings(trace), /looks clean/);
+			assert.doesNotMatch(noFindings(trace), /No failure found/);
 			assert.match(noFindings(trace), /^No findings in what was read\./);
 		});
 	}
@@ -176,7 +178,7 @@ for (const [tool, what, extra, says] of SAID) {
 		const whole = BASE[tool]!;
 		const { trace } = parseTranscript([...whole.slice(0, -1), extra, whole.at(-1)!].join("\n"));
 		assert.equal(linesSkipped(trace), 0);
-		assert.equal(noFindings(trace), "No findings — this run looks clean.");
+		assert.equal(noFindings(trace), `No failure found in the ${whole.length + 1} records read.`);
 		assert.equal(alsoReports(trace), `This session also reports: ${says}.`);
 	});
 }
@@ -204,12 +206,76 @@ test("a copied line is said once, and another line under the same id is said too
 	assert.equal(alsoReports(trace), "This session also reports: 1 tool call denied or stopped, 1 hook that blocked or failed, 1 set of editor diagnostics.");
 });
 
-test("only one place in the code can call a run clean", () => {
+test("a run whose comparison input has an unknown line is never called the same work", () => {
+	const repeat = row("event_msg", { type: "item_completed", item: { type: "UserMessage", id: "um", content: [{ type: "text", text: "go" }] } });
+	const asked = row("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: "go" }] });
+	const whole = [codex[0]!, asked, ...codex.slice(2)];
+	const cut = [...whole, repeat, row("response_item", { type: "new_call", name: "write_file" })];
+	const [left, right] = [whole, cut].map((rows) => parseTranscript(rows.join("\n")).trace) as [Trace, Trace];
+	for (const pair of [[left, right], [right, left]] as const) {
+		const alignment = alignEquivalent(...pair);
+		assert.equal(alignment.equivalent, false);
+		assert.ok(alignment.incompleteReasons.includes("unknown-lines"));
+	}
+});
+
+test("an edit call that does not say what it changed is not read", () => {
+	const edit = (name: string, input: object) => linesSkipped(parseTranscript([...claude, said("e9", [{ type: "tool_use", id: "t9", name, input }])].join("\n")).trace);
+	const file_path = "/work/a.ts";
+	for (const [name, input] of [["Write", { file_path, content: "x" }], ["Edit", { file_path, old_string: "a", new_string: "b" }], ["MultiEdit", { file_path, edits: [{ old_string: "a", new_string: "b" }] }]] as const) {
+		assert.equal(edit(name, input), 0, name);
+		for (const key of Object.keys(input)) {
+			const { [key]: gone, ...rest } = input as Record<string, unknown>;
+			assert.equal(edit(name, rest), 1, `${name} without ${key}`);
+			assert.equal(edit(name, { ...rest, [key]: 7 }), 1, `${name} with a mistyped ${key}`);
+		}
+	}
+	assert.equal(edit("MultiEdit", { file_path, edits: [{ old_string: "a" }] }), 1);
+});
+
+test("a shell envelope that reports a failing code is not read as ordinary output", () => {
+	const envelope = (code: number) => JSON.stringify({ output: "boom", metadata: { exit_code: code, duration_seconds: 1 } });
+	const skipped = (output: unknown) => linesSkipped(parseTranscript([...codex, answered(output)].join("\n")).trace);
+	for (const output of [envelope(1), [{ type: "input_text", text: envelope(1) }]]) assert.equal(skipped(output), 1);
+	assert.equal(skipped(envelope(0)), 0);
+	// Output that only quotes such a field stays output.
+	assert.equal(skipped(JSON.stringify({ exit_code: 1 })), 0);
+	assert.equal(skipped('the log said {"metadata":{"exit_code":1}}'), 0);
+});
+
+test("a record that says it did not succeed is never harmless", () => {
+	const hook = parseTranscript([...claude, attached({ type: "async_hook_response", exitCode: 0, success: false })].join("\n")).trace;
+	assert.equal(alsoReports(hook), "This session also reports: 1 hook that blocked or failed.");
+});
+
+test("a timeout is a background run only when it names the task", () => {
+	const skipped = (more: object) => linesSkipped(parseTranscript([...claude, ran({ timedOutAfterMs: 5, ...more })].join("\n")).trace);
+	assert.equal(skipped({ backgroundTaskId: "b1" }), 0);
+	for (const id of [null, "", 7]) assert.equal(skipped({ backgroundTaskId: id }), 1, String(id));
+});
+
+test("a result is said once, and not at all when its line is not read", () => {
+	const left = ran({ backgroundTaskId: "b1" });
+	assert.equal(alsoReports(parseTranscript([...claude, left, left].join("\n")).trace), "This session also reports: 1 command left running in the background.");
+	const orphan = parseTranscript([...claude, line({ ...JSON.parse(got("o9", [result("gone", "made up")])), toolResultScreened: true })].join("\n")).trace;
+	assert.equal(linesSkipped(orphan), 1);
+	assert.equal(alsoReports(orphan), "");
+});
+
+test("the sentences that say a run went well say what was looked at", () => {
+	const { trace } = parseTranscript(claude.join("\n"));
+	assert.equal(noFindings(trace), "No failure found in the 4 records read.");
+	assert.equal(everyEditLanded(3), "All 3 edits this viewer could follow inside a project came to the default branch.");
+	assert.equal(everyEditLanded(1), "The one edit this viewer could follow inside a project came to the default branch.");
+	assert.equal(sameWork(trace, trace), "Same work in what could be read on both sides (4 and 4 records).");
+});
+
+test("only one place in the code says a run went well", () => {
 	const roots = [new URL("../", import.meta.url), new URL("../../scripts/", import.meta.url)];
 	const sayers = roots.flatMap((root) =>
 		(readdirSync(root, { recursive: true }) as string[])
 			.filter((name) => /\.tsx?$/.test(name) && !/(?:\.test\.ts|test-ui\.tsx)$/.test(name))
-			.filter((name) => /looks clean|clean run/.test(readFileSync(new URL(name, root), "utf8")))
+			.filter((name) => /looks clean|clean run|No failure found|could follow|Same work in|These runs do the same/.test(readFileSync(new URL(name, root), "utf8")))
 			.map((name) => name.split("/").at(-1)),
 	);
 	assert.deepEqual(sayers, ["integrity.ts"]);

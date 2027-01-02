@@ -650,7 +650,7 @@ export function parseCodexEvents(rawEvents: readonly unknown[]): Trace {
 	steps.sort((a, b) =>
 		a.started_at < b.started_at ? -1 : a.started_at > b.started_at ? 1 : 0,
 	);
-	return { plumbline_version: PLUMBLINE_VERSION, run, steps,
+	return { plumbline_version: PLUMBLINE_VERSION, run, steps, records: events.length,
 		...(unsupportedRecords ? { unsupported_records: unsupportedRecords } : {}),
 		...(turns.length ? { turn_events: turns } : {}),
 		...(untimedLines ? { untimed_lines: untimedLines } : {}),

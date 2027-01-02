@@ -55,9 +55,25 @@ export function alsoReports(trace: Pick<Trace, "reports">): string {
 	return said.length ? `This session also reports: ${said.join(", ")}.` : "";
 }
 
-/** What to say when there are no findings. Nothing else in the code may call a run clean. */
-export function noFindings(trace: Counts): string {
-	return readWhole(trace)
-		? "No findings — this run looks clean."
-		: "No findings in what was read. Some lines were skipped, so this cannot call the run clean.";
+/*
+ * The sentences that say a run went well. A reader of another program's format, which changes, cannot
+ * know that a run was clean. It can only say what it looked at, so each of these does, and nothing else
+ * in the code says such a thing.
+ */
+
+/** What to say when there are no findings. */
+export function noFindings(trace: Counts & Pick<Trace, "records">): string {
+	if (!readWhole(trace)) return "No findings in what was read. Some lines were skipped, so this cannot call the run clean.";
+	const records = trace.records === undefined ? "records" : trace.records === 1 ? "1 record" : `${trace.records} records`;
+	return `No failure found in the ${records} read.`;
 }
+
+/** For the edits inside a project, all of which the result says were kept. */
+export const everyEditLanded = (count: number): string =>
+	`${count === 1 ? "The one edit" : `All ${count} edits`} this viewer could follow inside a project came to the default branch.`;
+
+export const sameWork = (left: Pick<Trace, "records">, right: Pick<Trace, "records">): string =>
+	`Same work in what could be read on both sides (${left.records ?? "?"} and ${right.records ?? "?"} records).`;
+
+export const sameSteps = (left: string, right: string, count: number): string =>
+	`In what was read, ${left} and ${right} took the same ${count} steps in the same order, so there is no divergence to flag.`;

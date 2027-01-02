@@ -38,8 +38,12 @@ const tells = (name: string): boolean => name.split(/(?=[A-Z])|_/).some((word) =
 /** The only values such a field may hold and still be passed over: they say nothing went wrong. */
 export const harmless: Shape = (value) => value === null || value === false || value === "completed" || (Array.isArray(value) && value.length === 0);
 
-const told = (name: string, value: unknown): boolean => !tells(name) || harmless(value) ||
-	(/exit/i.test(name) && value === 0) || (/success/i.test(name) && value === true);
+const told = (name: string, value: unknown): boolean => {
+	if (!tells(name)) return true;
+	// For a field that tells of success, `false` is the failure.
+	if (/success/i.test(name)) return value === true || value === null;
+	return harmless(value) || (/exit/i.test(name) && value === 0);
+};
 
 type Fields = Record<string, Shape>;
 

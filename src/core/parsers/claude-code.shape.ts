@@ -11,6 +11,14 @@ const TEXT = fields({ type: text, text, ...passed("citations") });
 const MEDIA = fields({ type: text, source: object, ...passed("title context citations") });
 const PART = byType({ text: TEXT, image: MEDIA, document: MEDIA, tool_reference: fields({ type: text, tool_name: text }) });
 
+/** What an edit has to say for the edit to be followed into a result. */
+const CHANGE = fields({ old_string: text, new_string: text }, unread);
+const EDIT_INPUT: Partial<Record<string, Shape>> = {
+	Write: fields({ file_path: filled, content: text }, unread),
+	Edit: fields({ file_path: filled, old_string: text, new_string: text }, unread),
+	MultiEdit: fields({ file_path: filled, edits: every(CHANGE, 1) }, unread),
+};
+
 /** Each block only where the parser uses it: calls in the model's lines, results in the user's. */
 const USER_BLOCK = byType({
 	text: TEXT,
@@ -22,7 +30,8 @@ const ASSISTANT_BLOCK = byType({
 	text: TEXT,
 	thinking: fields({ type: text, thinking: text, ...passed("signature") }),
 	redacted_thinking: fields({ type: text, data: unread }),
-	tool_use: fields({ type: text, id: filled, name: filled, input: object, ...passed("caller") }),
+	tool_use: (value) => fields({ type: text, id: filled, name: filled, input: object, ...passed("caller") })(value) &&
+		isObject(value) && (EDIT_INPUT[value["name"] as string]?.(value["input"]) ?? true),
 });
 
 const content = (block: Shape): Shape => either(filled, every(block, 1));
@@ -286,7 +295,7 @@ const BASH_FIELDS = fields({
 	"backgroundCwdHint?": says("background"),
 	"backgroundLimitMs?": says("background"),
 	"backgroundOutputPath?": says("background"),
-	"backgroundTaskId?": says("background"),
+	"backgroundTaskId?": says("background", either(filled, nothing)),
 	"backgroundedAfterJob?": says("background"),
 	"backgroundedForAgentReport?": says("background"),
 	"backgroundedToDeliverMessage?": says("background"),
@@ -303,7 +312,7 @@ const BASH_FIELDS = fields({
 });
 /** A command that timed out and was not moved to the background was stopped, and does not say how. */
 const BASH_RESULT: Shape = (value) => BASH_FIELDS(value) && isObject(value) &&
-	(value["timedOutAfterMs"] === undefined || value["backgroundTaskId"] !== undefined);
+	(value["timedOutAfterMs"] === undefined || filled(value["backgroundTaskId"]));
 
 const AGENT_FIELDS = fields({
 	// Any other status is one this parser would show as a step that went well.

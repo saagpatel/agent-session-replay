@@ -164,7 +164,7 @@ const EXTRA: Record<"claude" | "codex", object[]> = {
 	].map(([type, payload]) => ({ timestamp: "2027-01-01T00:00:30Z", type, payload })),
 };
 
-test("every passed field, set to true, to \"failed\" or to an error, is counted, said, or on the harmless list", (t) => {
+test("every passed field, set to true, to \"failed\", to an error or to false, is counted, said, or on the harmless list", (t) => {
 	const free = new Set<string>();
 	const tally = { tried: 0, counted: 0, said: 0 };
 	const reported = (trace: Trace) => Object.values(trace.reports ?? {}).reduce((sum, count) => sum + count, 0);
@@ -181,13 +181,15 @@ test("every passed field, set to true, to \"failed\" or to an error, is counted,
 				const walk = (value: unknown, put: (next: unknown) => unknown): void => {
 					if (typeof value !== "object" || value === null) return;
 					for (const name of over.get(JSON.stringify(value)) ?? []) {
-						for (const probe of [true, "failed", { message: "made up" }]) {
+						for (const probe of [true, "failed", { message: "made up" }, false]) {
 							const damaged = rows.map((old, i) => JSON.stringify(i === index ? put({ ...value, [name]: probe }) : old));
 							tally.tried++;
 							const shown = read(damaged.join("\n"));
 							if (linesSkipped(shown) > 0) tally.counted++;
 							else if (reported(shown) > reported(whole)) tally.said++;
-							else free.add(name);
+							// `false` is the harmless value of most such fields, and never of one that tells of success.
+							else if (probe !== false) free.add(name);
+							else assert.doesNotMatch(name, /success/i, `${tool}: ${name} false`);
 						}
 					}
 					for (const [key, entry] of Object.entries(value)) {

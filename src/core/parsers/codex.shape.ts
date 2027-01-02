@@ -32,7 +32,7 @@ const SHELL_FAILED = /Process exited with code [1-9]|Process running with sessio
 
 /** A part that prints a command's result has to be the whole result: the parser drops any other. */
 const PRINTED: Shape = (value) => {
-	if (typeof value !== "string") return false;
+	if (typeof value !== "string" || failedEnvelope(value)) return false;
 	const record = resultRecord(value);
 	// A shell header is read only in an output that is one string. In a part, a failed or unfinished one is not.
 	if (record === undefined) return !SHELL_FAILED.test((value.split(/\nOutput:/)[0] ?? "").slice(0, 400));
@@ -40,8 +40,20 @@ const PRINTED: Shape = (value) => {
 	return record !== null && CHUNK(record) && ("exit_code" in record) !== ("session_id" in record);
 };
 const PRINTED_PART = fields({ type: text, text: PRINTED });
+/** An older shell result: `{"output": …, "metadata": {"exit_code": …}}`. The parser reads no code from it. */
+function failedEnvelope(printed: string): boolean {
+	if (!printed.trimStart().startsWith("{")) return false;
+	try {
+		const value: unknown = JSON.parse(printed);
+		const metadata = isObject(value) ? value["metadata"] : undefined;
+		return isObject(metadata) && "exit_code" in metadata && metadata["exit_code"] !== 0;
+	} catch {
+		return false;
+	}
+}
+
 /** The parser looks for results in parts only, so one written as the whole output is not read. */
-const PLAIN: Shape = (value) => typeof value === "string" && resultRecord(value) === undefined;
+const PLAIN: Shape = (value) => typeof value === "string" && resultRecord(value) === undefined && !failedEnvelope(value);
 const OUTPUT = either(PLAIN, every(byType({ input_text: PRINTED_PART, output_text: PRINTED_PART, text: PRINTED_PART, input_image: IMAGE })));
 
 const ARGUMENTS: Shape = (value) => {

@@ -537,17 +537,12 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 	let untimedLines = 0;
 	const local = localCommands(events);
 	const reports: NonNullable<Trace["reports"]> = {};
-	// A copy of a line, as resumed sessions hold, reports nothing new. Only the same line is a copy.
-	const heardFrom = new Set<string>();
+	// What each line reports is gathered here, and published once the whole line has passed.
+	const pending = new Map<Json, NonNullable<Trace["reports"]>>();
 	const unknown = new Set(events.filter((ev) => {
 		const said: NonNullable<Trace["reports"]> = {};
 		const fits = hear(() => fitsClaudeLine(ev), said);
-		const kinds = Object.entries(said) as Array<[keyof typeof said, number]>;
-		if (kinds.length) {
-			const line = JSON.stringify(ev);
-			if (!heardFrom.has(line)) for (const [kind, count] of kinds) reports[kind] = (reports[kind] ?? 0) + count;
-			heardFrom.add(line);
-		}
+		if (fits) pending.set(ev, said);
 		return !fits;
 	}));
 	let unsupportedRecords = 0;
@@ -621,9 +616,12 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 			const step = toolSteps.get(str(block["tool_use_id"]) ?? "");
 			if (!step) return true;
 			const tool = step.kind === "agent" ? "agent" : step.attributes[ATTR.TOOL_NAME] === "Bash" ? "bash" : "other";
-			return !hear(() => fitsResult(tool, block["is_error"], event["toolUseResult"]), reports);
+			return !hear(() => fitsResult(tool, block["is_error"], event["toolUseResult"]), pending.get(event) ?? {});
 		};
-		if (!unknown.has(event) && (results.some(unusable) || (results.length > 1 && event["toolUseResult"] !== undefined))) unsupportedRecords++;
+		if (!unknown.has(event) && (results.some(unusable) || (results.length > 1 && event["toolUseResult"] !== undefined))) {
+			unsupportedRecords++;
+			pending.delete(event);
+		}
 		if (!id || stepIds.has(id)) continue;
 		if (results.length) {
 			if (results.some((block) => !toolSteps.has(str(block["tool_use_id"]) ?? ""))) {
@@ -633,6 +631,16 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 			omittedEventKinds.set(id, kind);
 		}
 	}
+	// A copy of a line, as resumed sessions hold, reports nothing new. Only the same line is a copy.
+	const copies = new Set<string>();
+	for (const [event, said] of pending) {
+		const kinds = Object.entries(said) as Array<[keyof typeof said, number]>;
+		if (!kinds.length) continue;
+		const line = JSON.stringify(event);
+		if (copies.has(line)) continue;
+		copies.add(line);
+		for (const [kind, count] of kinds) reports[kind] = (reports[kind] ?? 0) + count;
+	}
 	for (const step of steps) {
 		const kind = step.parent_step_id ? omittedEventKinds.get(step.parent_step_id) : undefined;
 		if (kind) step.attributes[ATTR.CLAUDE_PARENT_EVENT_KIND] = kind;
@@ -641,7 +649,7 @@ export function parseClaudeCodeEvents(rawEvents: readonly unknown[]): Trace {
 		const id = str(event["uuid"]);
 		return id && !stepIds.has(id) ? [id] : [];
 	}))];
-	return { plumbline_version: PLUMBLINE_VERSION, run, steps,
+	return { plumbline_version: PLUMBLINE_VERSION, run, steps, records: events.length,
 		...(externalParents.length ? { external_parent_ids: externalParents } : {}),
 		...(turns.length ? { turn_events: turns } : {}),
 		...(untimedLines ? { untimed_lines: untimedLines } : {}),

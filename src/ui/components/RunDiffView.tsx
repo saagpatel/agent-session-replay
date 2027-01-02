@@ -8,6 +8,7 @@ import { expand } from "../../core/diff/equiv/expand.ts";
 import { RULES } from "../../core/diff/equiv/rules.ts";
 import type { CanonicalEvent, EquivalentAlignment } from "../../core/diff/equiv/types.ts";
 import { diffRunsEquivalent } from "../../core/diff/run-diff.ts";
+import { sameWork } from "../../core/integrity.ts";
 import type {
 	DiffAction,
 	DiffRow,
@@ -184,6 +185,7 @@ const INCOMPLETE_PLAIN: Record<string, string> = {
 	"alignment-truncated": "The runs are long enough that alignment stopped before the end.",
 	"unsupported-records": "The parser skipped one or more events or results.",
 	"malformed-transcript": "The transcript has lines that could not be parsed.",
+	"unknown-lines": "The transcript has lines this viewer does not fully understand.",
 	"exec-source-coverage-unknown": "A Codex exec cell may hide steps, so coverage is not proven.",
 };
 
@@ -303,7 +305,7 @@ function equivalenceVerdict(alignment: EquivalentAlignment): "equivalent" | "div
 }
 
 const VERDICT_LABEL = {
-	equivalent: "Equivalent",
+	equivalent: "Same in what was read",
 	divergent: "Divergent",
 	incomplete: "Incomplete",
 } as const;
@@ -328,7 +330,7 @@ function WorkEquivalence({
 			<section className={`rd-verdict-banner rd-verdict-banner--${verdict}`} aria-label="Work equivalence verdict">
 				<h2 className="rd-verdict-banner__title">{VERDICT_LABEL[verdict]}</h2>
 				{verdict === "equivalent" ? (
-					<p className="rd-verdict-banner__text">These runs do the same work under the equivalence rules.</p>
+					<p className="rd-verdict-banner__text">{sameWork(leftTrace, rightTrace)} Judged by the equivalence rules.</p>
 				) : null}
 				{verdict === "divergent" ? (
 					<p className="rd-verdict-banner__text">
@@ -664,9 +666,9 @@ export function RunDiffView({
 				<div className="rd-callout__head">
 					<span className="label" id="rd-callout-title">
 						{!flagged
-							? "No divergence"
+							? "No difference in what was read"
 							: flagged.cosmetic
-								? `Only cosmetic differences · first at row ${markRow + 1}`
+								? `Only cosmetic differences in what was read · first at row ${markRow + 1}`
 								: provenOutcome
 									? `Divergence that mattered · row ${markRow + 1}`
 									: `Biggest change in approach · row ${markRow + 1}`}

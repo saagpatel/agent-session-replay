@@ -11,6 +11,7 @@
  * after the first consequential fork is downstream of it.
  */
 
+import { sameSteps } from "../integrity.ts";
 import {
 	ACTION_WEIGHT,
 	clipForDisplay,
@@ -285,7 +286,7 @@ export function explainDivergence(
 	right: RunSide,
 ): string {
 	if (!block) {
-		return `${left.label} and ${right.label} took the same ${rows.length} steps in the same order, so there is no divergence to flag.`;
+		return sameSteps(left.label, right.label, rows.length);
 	}
 	// A cosmetic block is introduced by where it starts; a real fork by its pivot.
 	const r = rows[block.cosmetic ? block.startRow : block.pivotRow] as DiffRow;
